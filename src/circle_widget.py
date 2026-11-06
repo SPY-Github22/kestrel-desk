@@ -241,13 +241,13 @@ class AlexaLockscreenWidget(QWidget):
         self.center_on_screen()
 
     def center_on_screen(self) -> None:
-        """Position the widget pinned at the top-center of the screen."""
+        """Position the widget pinned neatly at the top-center of the screen."""
         self.setFixedSize(260, 95)
         screen = QApplication.primaryScreen()
         if screen:
             screen_geom = screen.geometry()
             x = (screen_geom.width() - 260) // 2
-            y = 15
+            y = 40
             self.move(x, y)
         self._ensure_kwin_wayland_rule()
 
@@ -260,11 +260,11 @@ class AlexaLockscreenWidget(QWidget):
                 return
             screen = QApplication.primaryScreen()
             x = 830
-            y = 15
+            y = 40
             if screen:
                 geom = screen.geometry()
                 x = (geom.width() - 260) // 2
-                y = 15
+                y = 40
 
             # Configure KWin rule so Wayland places overlay at top-center and stays above
             subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "General", "--key", "rules", "1"], check=False)
