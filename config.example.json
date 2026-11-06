@@ -1,4 +1,9 @@
 {
   "spotify_client_id": "",
-  "spotify_client_secret": ""
+  "spotify_client_secret": "",
+  "my_playlists": {
+    "workout": "spotify:playlist:37i9dQZF1DX76Wlfdnj7AP",
+    "chill": "https://open.spotify.com/playlist/37i9dQZF1DWWQRwui0ExPn",
+    "favorites": ""
+  }
 }

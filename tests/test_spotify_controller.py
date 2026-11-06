@@ -184,7 +184,8 @@ def test_get_volume():
 def test_search_and_play_fallback(mock_bus):
     controller = SpotifyController(dbus_bus=mock_bus)
     with patch.object(controller, "resolve_track_uri", return_value=None), \
-         patch.object(controller, "open_uri", return_value=True) as mock_open:
+         patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "minimize_window_async"):
         success = controller.search_and_play("stairway to heaven")
         assert success is True
         mock_open.assert_called_once_with("spotify:search:stairway%20to%20heaven")
@@ -193,7 +194,8 @@ def test_search_and_play_fallback(mock_bus):
 def test_search_and_play_resolved(mock_bus):
     controller = SpotifyController(dbus_bus=mock_bus)
     with patch.object(controller, "resolve_track_uri", return_value="spotify:track:xyz789"), \
-         patch.object(controller, "open_uri", return_value=True) as mock_open:
+         patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "minimize_window_async"):
         success = controller.search_and_play("stairway to heaven")
         assert success is True
         mock_open.assert_called_once_with("spotify:track:xyz789")
@@ -205,3 +207,36 @@ def test_minimize_window(mock_bus):
         mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="1\n")
         assert controller.minimize_window() is True
         assert mock_run.called
+
+
+def test_normalize_playlist_uri():
+    assert SpotifyController._normalize_playlist_uri("spotify:playlist:37i9dQZF1DWWQRwui0ExPn") == "spotify:playlist:37i9dQZF1DWWQRwui0ExPn"
+    assert SpotifyController._normalize_playlist_uri("https://open.spotify.com/playlist/37i9dQZF1DWWQRwui0ExPn?si=123") == "spotify:playlist:37i9dQZF1DWWQRwui0ExPn"
+    assert SpotifyController._normalize_playlist_uri("37i9dQZF1DWWQRwui0ExPn") == "spotify:playlist:37i9dQZF1DWWQRwui0ExPn"
+
+
+def test_resolve_personal_playlist(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    controller.my_playlists = {
+        "workout": "spotify:playlist:workout123456789012",
+        "chill vibes": "https://open.spotify.com/playlist/chill12345678901234567",
+    }
+
+    # Exact match
+    uri = controller.resolve_playlist_uri("workout")
+    assert uri == "spotify:playlist:workout123456789012"
+
+    # Substring match
+    uri2 = controller.resolve_playlist_uri("my chill vibes")
+    assert uri2 == "spotify:playlist:chill12345678901234567"
+
+
+def test_search_and_play_playlist(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    with patch.object(controller, "resolve_playlist_uri", return_value="spotify:playlist:lofi123456789012345678"), \
+         patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
+         patch.object(controller, "minimize_window_async"):
+        success = controller.search_and_play_playlist("lofi beats")
+        assert success is True
+        mock_open.assert_called_once_with("spotify:playlist:lofi123456789012345678")

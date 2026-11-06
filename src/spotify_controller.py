@@ -51,21 +51,27 @@ class SpotifyController:
         self.client_id = spotify_client_id or os.getenv("SPOTIFY_CLIENT_ID")
         self.client_secret = spotify_client_secret or os.getenv("SPOTIFY_CLIENT_SECRET")
         self._access_token: Optional[str] = None
+        self.my_playlists: Dict[str, str] = {}
 
-        # Load credentials from config.json if not already set
-        if not self.client_id or not self.client_secret:
-            cfg_path = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                "config.json",
-            )
-            if os.path.exists(cfg_path):
-                try:
-                    with open(cfg_path, "r", encoding="utf-8") as f:
-                        cfg = json.load(f)
-                        self.client_id = self.client_id or cfg.get("spotify_client_id")
-                        self.client_secret = self.client_secret or cfg.get("spotify_client_secret")
-                except Exception as exc:
-                    logger.debug("Failed to read config.json: %s", exc)
+        # Load credentials and personal playlists from config.json
+        cfg_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "config.json",
+        )
+        if os.path.exists(cfg_path):
+            try:
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+                    self.client_id = self.client_id or cfg.get("spotify_client_id")
+                    self.client_secret = self.client_secret or cfg.get("spotify_client_secret")
+                    raw_playlists = cfg.get("my_playlists", {})
+                    if isinstance(raw_playlists, dict):
+                        self.my_playlists = {
+                            str(k).lower().strip(): str(v).strip()
+                            for k, v in raw_playlists.items()
+                        }
+            except Exception as exc:
+                logger.debug("Failed to read config.json: %s", exc)
 
     def _get_bus(self) -> Any:
         """Lazily initialize and return the D-Bus session bus."""
@@ -510,6 +516,109 @@ class SpotifyController:
 
         # Fallback: Open search URI directly in Spotify client and trigger playback
         logger.info("Opening search in Spotify client for: '%s'", query)
+        fallback_uri = f"spotify:search:{urllib.parse.quote(query)}"
+        self.open_uri(fallback_uri)
+        time.sleep(0.4)
+        self.play()
+        self.minimize_window_async(delay_sec=0.8)
+        return True
+
+    # -------------------------------------------------------------------------
+    # Playlist Search & Resolution
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _normalize_playlist_uri(val: str) -> str:
+        """Convert a playlist URL or alphanumeric ID into a standard spotify:playlist:<id> URI."""
+        import re
+
+        val = val.strip()
+        if val.startswith("spotify:playlist:"):
+            return val
+        match = re.search(r"open\.spotify\.com/playlist/([a-zA-Z0-9]{22})", val)
+        if match:
+            return f"spotify:playlist:{match.group(1)}"
+        if len(val) == 22 and val.isalnum():
+            return f"spotify:playlist:{val}"
+        return val
+
+    def _resolve_public_playlist_uri(self, query: str) -> Optional[str]:
+        """Resolve a playlist name or topic to a Spotify playlist URI via DuckDuckGo Lite without API keys."""
+        import re
+
+        url = "https://lite.duckduckgo.com/lite/"
+        data = urllib.parse.urlencode({"q": f"spotify playlist {query}"}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                html = r.read().decode("utf-8", errors="ignore")
+                matches = re.findall(r"open\.spotify\.com/playlist/([a-zA-Z0-9]{22})", html)
+                if matches:
+                    return f"spotify:playlist:{matches[0]}"
+        except Exception as exc:
+            logger.debug("Public playlist resolver error for '%s': %s", query, exc)
+        return None
+
+    def resolve_playlist_uri(self, query: str) -> Optional[str]:
+        """Search Spotify or personal registry for the given playlist and return the playlist URI."""
+        query_clean = query.strip()
+        query_lower = query_clean.lower()
+
+        # 1. Check personal playlist mapping from config.json (exact or substring)
+        if self.my_playlists:
+            if query_lower in self.my_playlists:
+                return self._normalize_playlist_uri(self.my_playlists[query_lower])
+            for name, uri in self.my_playlists.items():
+                if name in query_lower or query_lower in name:
+                    return self._normalize_playlist_uri(uri)
+
+        # 2. Attempt official API resolution if credentials exist
+        if self.client_id and self.client_secret:
+            token = self._access_token or self._fetch_spotify_token()
+            if token:
+                encoded_query = urllib.parse.quote(query_clean)
+                url = f"https://api.spotify.com/v1/search?q={encoded_query}&type=playlist&limit=1"
+                req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as response:
+                        result = json.loads(response.read().decode())
+                        items = result.get("playlists", {}).get("items", [])
+                        if items and items[0].get("uri"):
+                            return str(items[0]["uri"])
+                except Exception as exc:
+                    logger.debug("Error searching Spotify playlist via API '%s': %s", query, exc)
+
+        # 3. Universal zero-credential public playlist resolver
+        return self._resolve_public_playlist_uri(query_clean)
+
+    def search_and_play_playlist(self, query: str) -> bool:
+        """Resolve a playlist query and trigger playback on Spotify."""
+        if not query.strip():
+            return False
+
+        if not self.ensure_running():
+            return False
+
+        playlist_uri = self.resolve_playlist_uri(query)
+        if playlist_uri:
+            logger.info("Resolved playlist '%s' -> %s", query, playlist_uri)
+            res = self.open_uri(playlist_uri)
+            # Ensure playback starts even if Spotify only navigates to the view
+            time.sleep(0.4)
+            if self.get_playback_status() != "Playing":
+                self.play()
+            self.minimize_window_async(delay_sec=0.8)
+            return res
+
+        # Fallback: Open search in Spotify client
+        logger.info("Opening playlist search in Spotify client for: '%s'", query)
         fallback_uri = f"spotify:search:{urllib.parse.quote(query)}"
         self.open_uri(fallback_uri)
         time.sleep(0.4)

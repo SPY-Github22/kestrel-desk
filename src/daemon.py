@@ -164,7 +164,14 @@ class MiniAlexaDaemon:
             self._notify(response_text, CircleState.RESPONDING)
             self.spotify.search_and_play(parsed.query)
 
-        # 2. Plain Play / Resume
+        # 2. Play Playlist (Personal or Public)
+        elif parsed.intent == IntentType.PLAY_PLAYLIST and parsed.query:
+            self._was_playing_before_wake = False
+            response_text = f"Playing playlist {parsed.query}"
+            self._notify(response_text, CircleState.RESPONDING)
+            self.spotify.search_and_play_playlist(parsed.query)
+
+        # 3. Plain Play / Resume
         elif parsed.intent == IntentType.PLAY:
             self._was_playing_before_wake = False
             self._notify("Resuming Spotify", CircleState.RESPONDING)

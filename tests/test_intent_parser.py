@@ -235,6 +235,29 @@ def test_fallback_song_search_intents(parser):
     assert res3.query == "tum hi ho"
 
 
+def test_playlist_intents(parser):
+    test_cases = [
+        ("play the playlist of arijit singh", "arijit singh"),
+        ("play playlist bollywood top 50", "bollywood top 50"),
+        ("play playlist of hans zimmer", "hans zimmer"),
+        ("play playlist by taylor swift", "taylor swift"),
+        ("play my playlist chill", "chill"),
+        ("play my workout playlist", "workout"),
+        ("play lofi beats playlist", "lofi beats"),
+        ("listen to my favorites playlist", "favorites"),
+        ("play playlist called punjabi party", "punjabi party"),
+        ("play a playlist of coldplay", "coldplay"),
+        ("play some playlist of jazz", "jazz"),
+        ("play my playlist", "favorites"),
+        ("play playlist", "favorites"),
+        ("put on the playlist of carrier", "Khairiyat"),
+    ]
+    for text, expected_query in test_cases:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PLAY_PLAYLIST, f"Failed for '{text}'"
+        assert res.query == expected_query, f"Expected '{expected_query}' but got '{res.query}'"
+
+
 def test_unknown_or_empty_intents(parser):
     assert parser.parse("").intent == IntentType.UNKNOWN
     assert parser.parse("   ").intent == IntentType.UNKNOWN

@@ -27,6 +27,7 @@ class IntentType(Enum):
     UNMUTE = auto()
     TOGGLE_MUTE = auto()
     SEARCH_AND_PLAY = auto()
+    PLAY_PLAYLIST = auto()
     WHAT_IS_PLAYING = auto()
     UNKNOWN = auto()
 
@@ -261,6 +262,45 @@ class IntentParser:
             normalized,
         ):
             return ParsedIntent(intent=IntentType.PREVIOUS, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Playback: Play Playlist (Personal or Public)
+        # ---------------------------------------------------------------------
+        # 1. Trailing format: e.g. "play my workout playlist", "play lofi beats playlist"
+        trailing_playlist = re.match(
+            r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:the\s+|a\s+|some\s+)?(?:my\s+)?(.+?)\s+playlist$",
+            normalized,
+        )
+        if trailing_playlist:
+            raw_q = trailing_playlist.group(1).strip()
+            if raw_q not in {"my", "a", "the", "some", "this", "play", ""}:
+                corrected = PHONETIC_SONG_CORRECTIONS.get(raw_q.lower(), raw_q)
+                return ParsedIntent(
+                    intent=IntentType.PLAY_PLAYLIST,
+                    raw_text=raw_transcript,
+                    query=corrected,
+                )
+
+        # 2. Leading format: e.g. "play playlist of arijit singh", "play my playlist chill"
+        leading_playlist = re.match(
+            r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:the\s+|a\s+|some\s+)?(?:my\s+)?playlist(?:\s+(?:of|by|called|named|for))?(?:\s+(.+))?$",
+            normalized,
+        )
+        if leading_playlist:
+            raw_q = (leading_playlist.group(1) or "").strip()
+            if raw_q:
+                corrected = PHONETIC_SONG_CORRECTIONS.get(raw_q.lower(), raw_q)
+                return ParsedIntent(
+                    intent=IntentType.PLAY_PLAYLIST,
+                    raw_text=raw_transcript,
+                    query=corrected,
+                )
+            else:
+                return ParsedIntent(
+                    intent=IntentType.PLAY_PLAYLIST,
+                    raw_text=raw_transcript,
+                    query="favorites",
+                )
 
         # ---------------------------------------------------------------------
         # Playback: Search & Play Specific Track / Artist
