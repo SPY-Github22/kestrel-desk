@@ -157,6 +157,10 @@ def test_search_and_play_intents(parser):
         ("listen to coldplay", "coldplay"),
         ("alexa please play radioactive by imagine dragons", "radioactive by imagine dragons"),
         ("can you play shape of you spotify", "shape of you"),
+        ("play song carrier", "Khairiyat"),
+        ("play khariyat", "Khairiyat"),
+        ("carrier", "Khairiyat"),
+        ("khariyat", "Khairiyat"),
     ]
     for text, expected_query in test_cases:
         res = parser.parse(text)
@@ -181,7 +185,7 @@ def test_fallback_song_search_intents(parser):
     # Direct song names without "play" (including Hindi/regional songs)
     res1 = parser.parse("channa mere ya")
     assert res1.intent == IntentType.SEARCH_AND_PLAY
-    assert res1.query == "channa mere ya"
+    assert res1.query == "Channa Mereya"
 
     res2 = parser.parse("kesariya")
     assert res2.intent == IntentType.SEARCH_AND_PLAY

@@ -123,6 +123,14 @@ class TTSFeedback:
             return True
 
 
+DEFAULT_WHISPER_PROMPT = (
+    "Bollywood Hindi Punjabi Indian songs, music, tracks, Arijit Singh, "
+    "Khairiyat, Channa Mereya, Kesariya, Bekhayali, Tum Hi Ho, Apna Bana Le, "
+    "Raataan Lambiyan, Maan Meri Jaan, Shayad, Dil Diyan Gallan, Pasoori, Kalank, "
+    "play song, volume up, volume down, next song, pause music"
+)
+
+
 class VoiceEngine:
     """Acoustic voice detector and multilingual command transcriber."""
 
@@ -133,6 +141,8 @@ class VoiceEngine:
         wake_phrases: Optional[List[str]] = None,
         command_timeout: float = 4.0,
         silence_timeout: float = 1.0,
+        whisper_model_size: str = "base",
+        whisper_prompt: Optional[str] = None,
         tts_feedback: Optional[TTSFeedback] = None,
         on_wake_detected: Optional[Callable[[], None]] = None,
         on_command_captured: Optional[Callable[[str], None]] = None,
@@ -144,6 +154,8 @@ class VoiceEngine:
         self.wake_phrases = wake_phrases or ["alexa", "hey alexa"]
         self.command_timeout = command_timeout
         self.silence_timeout = silence_timeout
+        self.whisper_model_size = whisper_model_size
+        self.whisper_prompt = whisper_prompt or DEFAULT_WHISPER_PROMPT
         self.tts = tts_feedback
 
         self.on_wake_detected = on_wake_detected
@@ -189,8 +201,13 @@ class VoiceEngine:
         try:
             from faster_whisper import WhisperModel
 
-            self._whisper_model = WhisperModel("tiny", device="cpu", compute_type="int8")
-            logger.info("faster-whisper multilingual model loaded successfully.")
+            self._whisper_model = WhisperModel(
+                self.whisper_model_size,
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=4,
+            )
+            logger.info("faster-whisper '%s' multilingual model loaded successfully.", self.whisper_model_size)
         except Exception as exc:
             logger.warning("Could not initialize faster-whisper: %s", exc)
 
@@ -290,8 +307,9 @@ class VoiceEngine:
                 audio_np = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
                 segments, _ = self._whisper_model.transcribe(
                     audio_np,
-                    beam_size=1,
+                    beam_size=3,
                     temperature=0.0,
+                    initial_prompt=self.whisper_prompt,
                     without_timestamps=True,
                 )
                 text = " ".join(seg.text for seg in segments).strip()

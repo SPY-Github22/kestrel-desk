@@ -77,6 +77,20 @@ WORD_TO_NUMBER: Dict[str, int] = {
 }
 
 
+PHONETIC_SONG_CORRECTIONS: Dict[str, str] = {
+    "carrier": "Khairiyat",
+    "carrier song": "Khairiyat",
+    "carrier ya": "Khairiyat",
+    "carrier yaa": "Khairiyat",
+    "kariyat": "Khairiyat",
+    "khariyat": "Khairiyat",
+    "khairiyat song": "Khairiyat",
+    "channa mere ya": "Channa Mereya",
+    "channa mereya": "Channa Mereya",
+    "kesariya song": "Kesariya",
+}
+
+
 def parse_spoken_number(text: str) -> Optional[int]:
     """Extract a percentage or numeric value (0-100) from digits or words."""
     # Check for direct digits first (e.g., "50", "50%", "75")
@@ -249,10 +263,11 @@ class IntentParser:
             query = search_match.group(1).strip()
             # If the remainder isn't just generic words
             if query and query not in {"music", "song", "audio", "it", "something", "anything", "a song", "some song", "some music"}:
+                corrected_query = PHONETIC_SONG_CORRECTIONS.get(query.lower(), query)
                 return ParsedIntent(
                     intent=IntentType.SEARCH_AND_PLAY,
                     raw_text=raw_transcript,
-                    query=query,
+                    query=corrected_query,
                 )
 
         # ---------------------------------------------------------------------
@@ -261,10 +276,11 @@ class IntentParser:
         # ---------------------------------------------------------------------
         candidate_query = re.sub(r"^(?:search\s+for|search|find|get|give\s+me|song|track)\s+", "", normalized).strip()
         if candidate_query and len(candidate_query) > 1:
+            corrected_candidate = PHONETIC_SONG_CORRECTIONS.get(candidate_query.lower(), candidate_query)
             return ParsedIntent(
                 intent=IntentType.SEARCH_AND_PLAY,
                 raw_text=raw_transcript,
-                query=candidate_query,
+                query=corrected_candidate,
             )
 
         return ParsedIntent(intent=IntentType.PLAY, raw_text=raw_transcript)
