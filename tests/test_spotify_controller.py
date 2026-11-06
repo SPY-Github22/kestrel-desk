@@ -33,6 +33,18 @@ def test_is_running(mock_bus):
     assert controller.is_running() is False
 
 
+def test_ensure_running(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    # When already running
+    assert controller.ensure_running() is True
+
+    # When not running initially, simulate launch
+    mock_bus.list_names.return_value = ["org.freedesktop.DBus"]
+    with patch.object(controller, "launch_spotify", return_value=True), \
+         patch.object(controller, "is_running", side_effect=[False, True]):
+        assert controller.ensure_running(timeout_sec=1.0) is True
+
+
 def test_playback_controls(mock_bus):
     controller = SpotifyController(dbus_bus=mock_bus)
     mock_player = MagicMock()

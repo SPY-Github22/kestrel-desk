@@ -107,9 +107,9 @@ def parse_spoken_number(text: str) -> Optional[int]:
 class IntentParser:
     """Parses spoken natural language commands into structured audio/media actions."""
 
-    # Leading prefixes to strip (wake words, pleasantries, conversational filler)
+    # Leading prefixes to strip (wake words, pleasantries, conversational filler, acoustic artifacts)
     STRIP_PREFIXES_REGEX = re.compile(
-        r"^(?:(?:hey\s+|hi\s+|ok\s+)?alexa|please|can\s+you|could\s+you|would\s+you|spotify|just)\s+",
+        r"^(?:(?:hey\s+|hi\s+|ok\s+)?alexa|please|can\s+you|could\s+you|would\s+you|spotify|just|the|a|an|to|and|uh|um|so)\s+",
         re.IGNORECASE,
     )
 
@@ -233,7 +233,7 @@ class IntentParser:
         # Playback: Plain Play / Resume
         # ---------------------------------------------------------------------
         if re.match(
-            r"^(?:play|resume|continue|unpause|start|start\s+music|play\s+music|resume\s+music)$",
+            r"^(?:play|resume|continue|unpause|start|start\s+music|play\s+music|play\s+a\s+song|play\s+song|play\s+some\s+music|play\s+something|play\s+anything|resume\s+music)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.PLAY, raw_text=raw_transcript)
@@ -241,13 +241,6 @@ class IntentParser:
         # ---------------------------------------------------------------------
         # Playback: Search & Play Specific Track / Artist
         # ---------------------------------------------------------------------
-        # Patterns like:
-        # "play bohemian rhapsody"
-        # "play song hotel california"
-        # "play track starboy"
-        # "play some queen"
-        # "put on daft punk"
-        # "listen to coldplay"
         search_match = re.match(
             r"^(?:play\s+(?:song\s+|track\s+|some\s+|artist\s+)?|put\s+on\s+|listen\s+to\s+)(.+)$",
             normalized,
@@ -255,7 +248,7 @@ class IntentParser:
         if search_match:
             query = search_match.group(1).strip()
             # If the remainder isn't just generic words
-            if query and query not in {"music", "song", "audio", "it"}:
+            if query and query not in {"music", "song", "audio", "it", "something", "anything", "a song", "some song", "some music"}:
                 return ParsedIntent(
                     intent=IntentType.SEARCH_AND_PLAY,
                     raw_text=raw_transcript,

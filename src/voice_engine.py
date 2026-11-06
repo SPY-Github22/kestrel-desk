@@ -56,6 +56,12 @@ class TTSFeedback:
             self._binary = shutil.which("espeak-ng") or shutil.which("espeak")
         self._current_process: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
+        self._is_speaking = False
+
+    def is_speaking(self) -> bool:
+        """Check if speech synthesis audio is currently actively playing."""
+        with self._lock:
+            return self._is_speaking
 
     def speak(self, text: str, non_blocking: bool = True) -> bool:
         """Synthesize and speak text aloud locally."""
@@ -79,6 +85,7 @@ class TTSFeedback:
 
         def _run_synthesis() -> None:
             with self._lock:
+                self._is_speaking = True
                 if self._current_process and self._current_process.poll() is None:
                     try:
                         self._current_process.terminate()
@@ -90,9 +97,20 @@ class TTSFeedback:
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
-                    self._current_process.wait()
                 except Exception as exc:
                     logger.error("TTS synthesis error: %s", exc)
+                    self._is_speaking = False
+                    return
+
+            try:
+                self._current_process.wait()
+            except Exception as exc:
+                logger.error("TTS wait error: %s", exc)
+            finally:
+                # Small echo-dissipation pause to ensure microphone doesn't capture tail
+                time.sleep(0.4)
+                with self._lock:
+                    self._is_speaking = False
 
         if non_blocking:
             thread = threading.Thread(target=_run_synthesis, daemon=True)
@@ -113,6 +131,7 @@ class VoiceEngine:
         wake_phrases: Optional[List[str]] = None,
         command_timeout: float = 4.0,
         silence_timeout: float = 1.2,
+        tts_feedback: Optional[TTSFeedback] = None,
         on_wake_detected: Optional[Callable[[], None]] = None,
         on_command_captured: Optional[Callable[[str], None]] = None,
         on_listening_timeout: Optional[Callable[[], None]] = None,
@@ -123,6 +142,7 @@ class VoiceEngine:
         self.wake_phrases = wake_phrases or ["alexa", "hey alexa"]
         self.command_timeout = command_timeout
         self.silence_timeout = silence_timeout
+        self.tts = tts_feedback
 
         self.on_wake_detected = on_wake_detected
         self.on_command_captured = on_command_captured
@@ -131,6 +151,7 @@ class VoiceEngine:
         self.state = VoiceState.LISTENING_FOR_WAKE_WORD
         self._command_start_time: float = 0.0
         self._last_speech_time: float = 0.0
+        self._mute_until: float = 0.0
         self._is_running = False
         self._audio_stream = None
         self._audio_queue: queue.Queue[bytes] = queue.Queue()
@@ -140,6 +161,12 @@ class VoiceEngine:
         self._wake_recognizer = None
         self._command_recognizer = None
         self._init_models()
+
+    def mute_for(self, duration_sec: float) -> None:
+        """Temporarily mute incoming microphone processing for duration_sec."""
+        self._mute_until = max(self._mute_until, time.monotonic() + duration_sec)
+        if self._wake_recognizer:
+            self._wake_recognizer.Reset()
 
     def _init_models(self) -> None:
         """Load the offline Vosk acoustic model and create recognizers."""
@@ -172,6 +199,12 @@ class VoiceEngine:
         Returns recognized command string when a command cycle completes, else None.
         """
         now = time.monotonic()
+
+        # Suppress processing while TTS is speaking or during acoustic cooldown
+        if now < self._mute_until or (self.tts and self.tts.is_speaking()):
+            if self._wake_recognizer:
+                self._wake_recognizer.Reset()
+            return None
 
         # ---------------------------------------------------------------------
         # Phase 1: Listening for Wake Word ("Alexa")

@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import subprocess
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -50,6 +51,21 @@ class SpotifyController:
         self.client_secret = spotify_client_secret or os.getenv("SPOTIFY_CLIENT_SECRET")
         self._access_token: Optional[str] = None
 
+        # Load credentials from config.json if not already set
+        if not self.client_id or not self.client_secret:
+            cfg_path = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "config.json",
+            )
+            if os.path.exists(cfg_path):
+                try:
+                    with open(cfg_path, "r", encoding="utf-8") as f:
+                        cfg = json.load(f)
+                        self.client_id = self.client_id or cfg.get("spotify_client_id")
+                        self.client_secret = self.client_secret or cfg.get("spotify_client_secret")
+                except Exception as exc:
+                    logger.debug("Failed to read config.json: %s", exc)
+
     def _get_bus(self) -> Any:
         """Lazily initialize and return the D-Bus session bus."""
         if self._bus is None:
@@ -81,6 +97,25 @@ class SpotifyController:
             logger.error("Failed to launch Spotify executable: %s", exc)
             return False
 
+    def ensure_running(self, timeout_sec: float = 4.0) -> bool:
+        """Ensure Spotify is running, launching it if necessary and waiting for D-Bus."""
+        if self.is_running():
+            return True
+
+        logger.info("Spotify client is not running. Launching Spotify in background...")
+        if not self.launch_spotify():
+            return False
+
+        start_time = time.monotonic()
+        while (time.monotonic() - start_time) < timeout_sec:
+            time.sleep(0.3)
+            if self.is_running():
+                logger.info("Spotify client launched and connected on D-Bus.")
+                return True
+
+        logger.warning("Timed out waiting for Spotify to appear on D-Bus.")
+        return False
+
     def _get_player_interface(self) -> Any:
         """Get the MPRIS Player interface proxy object."""
         import dbus
@@ -99,6 +134,8 @@ class SpotifyController:
 
     def play(self) -> bool:
         """Start or resume playback."""
+        if not self.ensure_running():
+            return False
         try:
             player = self._get_player_interface()
             player.Play()
@@ -109,6 +146,8 @@ class SpotifyController:
 
     def pause(self) -> bool:
         """Pause playback."""
+        if not self.is_running():
+            return True
         try:
             player = self._get_player_interface()
             player.Pause()
@@ -119,6 +158,8 @@ class SpotifyController:
 
     def play_pause(self) -> bool:
         """Toggle play/pause state."""
+        if not self.ensure_running():
+            return False
         try:
             player = self._get_player_interface()
             player.PlayPause()
@@ -129,6 +170,8 @@ class SpotifyController:
 
     def next(self) -> bool:
         """Skip to the next track."""
+        if not self.ensure_running():
+            return False
         try:
             player = self._get_player_interface()
             player.Next()
@@ -139,6 +182,8 @@ class SpotifyController:
 
     def previous(self) -> bool:
         """Skip to the previous track."""
+        if not self.ensure_running():
+            return False
         try:
             player = self._get_player_interface()
             player.Previous()
@@ -149,6 +194,8 @@ class SpotifyController:
 
     def stop(self) -> bool:
         """Stop playback."""
+        if not self.is_running():
+            return True
         try:
             player = self._get_player_interface()
             player.Stop()
@@ -159,6 +206,8 @@ class SpotifyController:
 
     def open_uri(self, uri: str) -> bool:
         """Open a Spotify URI (track, album, playlist, or search)."""
+        if not self.ensure_running():
+            return False
         try:
             player = self._get_player_interface()
             player.OpenUri(uri)
@@ -345,6 +394,9 @@ class SpotifyController:
     def search_and_play(self, query: str) -> bool:
         """Resolve a track query and trigger playback on Spotify."""
         if not query.strip():
+            return False
+
+        if not self.ensure_running():
             return False
 
         # Attempt exact API resolution if credentials exist

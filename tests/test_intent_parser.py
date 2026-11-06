@@ -25,7 +25,19 @@ def test_parse_spoken_number():
 
 def test_playback_intents(parser):
     # Plain play / resume
-    for text in ["play", "resume", "continue", "start music", "unpause", "alexa play please"]:
+    for text in [
+        "play",
+        "resume",
+        "continue",
+        "start music",
+        "unpause",
+        "alexa play please",
+        "the play",
+        "play a song",
+        "play some music",
+        "play something",
+        "uh play",
+    ]:
         res = parser.parse(text)
         assert res.intent == IntentType.PLAY, f"Failed for '{text}'"
 

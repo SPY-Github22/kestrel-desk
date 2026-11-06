@@ -31,6 +31,23 @@ def test_tts_speak_execution():
         )
 
 
+def test_voice_engine_suppression_while_speaking():
+    mock_tts = MagicMock()
+    mock_tts.is_speaking.return_value = True
+
+    engine = VoiceEngine(model_path="/nonexistent/model", tts_feedback=mock_tts)
+    mock_wake_rec = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+
+    dummy_chunk = b"\x00" * 3200
+    res = engine.process_audio_chunk(dummy_chunk)
+
+    assert res is None
+    # AcceptWaveform should not have been called because audio was suppressed while speaking
+    mock_wake_rec.AcceptWaveform.assert_not_called()
+    mock_wake_rec.Reset.assert_called_once()
+
+
 def test_voice_engine_wake_detection():
     engine = VoiceEngine(model_path="/nonexistent/model")
     # Mock internal recognizers

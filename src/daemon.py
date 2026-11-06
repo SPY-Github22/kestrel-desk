@@ -47,6 +47,7 @@ class MiniAlexaDaemon:
             kwargs["model_path"] = model_path
 
         self.voice_engine = VoiceEngine(
+            tts_feedback=self.tts,
             on_wake_detected=self.on_wake_detected,
             on_command_captured=self.on_command_captured,
             on_listening_timeout=self.on_listening_timeout,
