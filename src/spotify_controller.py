@@ -132,13 +132,22 @@ class SpotifyController:
         spotify_obj = bus.get_object(MPRIS_BUS_NAME, MPRIS_OBJECT_PATH)
         return dbus.Interface(spotify_obj, DBUS_PROPERTIES_INTERFACE)
 
+    def has_api_credentials(self) -> bool:
+        """Check whether Spotify Web API credentials are configured."""
+        return bool(self.client_id and self.client_secret)
+
     def play(self) -> bool:
         """Start or resume playback."""
         if not self.ensure_running():
             return False
         try:
+            status = self.get_playback_status()
             player = self._get_player_interface()
-            player.Play()
+            if status != "Playing":
+                player.PlayPause()
+                time.sleep(0.3)
+                if self.get_playback_status() != "Playing":
+                    player.Play()
             return True
         except Exception as exc:
             logger.error("Error executing Play: %s", exc)
@@ -402,8 +411,13 @@ class SpotifyController:
         # Attempt exact API resolution if credentials exist
         track_uri = self.resolve_track_uri(query)
         if track_uri:
+            logger.info("Resolved track '%s' -> %s", query, track_uri)
             return self.open_uri(track_uri)
 
-        # Fallback: Open search URI directly in Spotify client
+        # Fallback: Open search URI directly in Spotify client and trigger playback
+        logger.info("Opening search in Spotify client for: '%s'", query)
         fallback_uri = f"spotify:search:{urllib.parse.quote(query)}"
-        return self.open_uri(fallback_uri)
+        self.open_uri(fallback_uri)
+        time.sleep(0.4)
+        self.play()
+        return True

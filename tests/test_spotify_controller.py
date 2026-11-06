@@ -48,16 +48,19 @@ def test_ensure_running(mock_bus):
 def test_playback_controls(mock_bus):
     controller = SpotifyController(dbus_bus=mock_bus)
     mock_player = MagicMock()
+    mock_props = MagicMock()
+    mock_props.Get.return_value = "Paused"
 
-    with patch.object(controller, "_get_player_interface", return_value=mock_player):
+    with patch.object(controller, "_get_player_interface", return_value=mock_player), \
+         patch.object(controller, "_get_properties_interface", return_value=mock_props):
         assert controller.play() is True
-        mock_player.Play.assert_called_once()
+        mock_player.PlayPause.assert_called_once()
 
         assert controller.pause() is True
         mock_player.Pause.assert_called_once()
 
         assert controller.play_pause() is True
-        mock_player.PlayPause.assert_called_once()
+        mock_player.PlayPause.assert_called()
 
         assert controller.next() is True
         mock_player.Next.assert_called_once()
