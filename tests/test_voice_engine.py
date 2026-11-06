@@ -60,8 +60,8 @@ def test_voice_engine_wake_detection():
     mock_wake_rec.AcceptWaveform.return_value = True
     mock_wake_rec.Result.return_value = json.dumps({"text": "alexa"})
 
-    dummy_chunk = b"\x00" * 3200
-    res = engine.process_audio_chunk(dummy_chunk)
+    speech_chunk = b"\x50\x05" * 1600  # realistic speech amplitude
+    res = engine.process_audio_chunk(speech_chunk)
 
     assert res is None
     assert engine.state == VoiceState.RECORDING_COMMAND

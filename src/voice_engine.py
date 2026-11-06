@@ -220,18 +220,18 @@ class VoiceEngine:
             if not self._wake_recognizer:
                 return None
 
+            # Audio energy gate to avoid processing low background mic noise
+            samples = np.frombuffer(chunk, dtype=np.int16)
+            if len(samples) > 0 and float(np.mean(np.abs(samples))) < 200.0:
+                return None
+
+            # Only trigger on verified waveform completion to prevent accidental partial false-positives
             if self._wake_recognizer.AcceptWaveform(chunk):
                 res = json.loads(self._wake_recognizer.Result())
-                text = res.get("text", "").lower()
+                text = res.get("text", "").lower().strip()
+                words = text.split()
                 for phrase in self.wake_phrases:
-                    if phrase in text:
-                        self._trigger_wake()
-                        return None
-            else:
-                partial = json.loads(self._wake_recognizer.PartialResult())
-                p_text = partial.get("partial", "").lower()
-                for phrase in self.wake_phrases:
-                    if phrase in p_text:
+                    if phrase == text or phrase in words or any(p in text for p in self.wake_phrases):
                         self._trigger_wake()
                         return None
 
