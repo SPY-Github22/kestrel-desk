@@ -66,10 +66,17 @@ def test_volume_intents(parser):
         "raise the volume",
         "louder",
         "turn up the volume",
+        "turn volume up",
+        "turn the volume up",
+        "turn up",
+        "turn up volume",
+        "make it louder",
+        "sound up",
+        "boost volume",
     ]:
         res = parser.parse(text)
         assert res.intent == IntentType.VOLUME_UP, f"Failed for '{text}'"
-        assert res.value == 5
+        assert res.value == 10
 
     # Volume up with custom step
     res = parser.parse("volume up by 15 percent")
@@ -84,10 +91,17 @@ def test_volume_intents(parser):
         "lower volume",
         "quieter",
         "softer",
+        "turn volume down",
+        "turn the volume down",
+        "turn down",
+        "turn down volume",
+        "make it softer",
+        "make it quieter",
+        "sound down",
     ]:
         res = parser.parse(text)
         assert res.intent == IntentType.VOLUME_DOWN, f"Failed for '{text}'"
-        assert res.value == 5
+        assert res.value == 10
 
     # Volume down with custom step
     res = parser.parse("volume down by 10")
@@ -110,6 +124,14 @@ def test_volume_intents(parser):
     res4 = parser.parse("set volume to maximum")
     assert res4.intent == IntentType.SET_VOLUME
     assert res4.value == 100
+
+    res5 = parser.parse("change volume to 50")
+    assert res5.intent == IntentType.SET_VOLUME
+    assert res5.value == 50
+
+    res6 = parser.parse("set sound to 30")
+    assert res6.intent == IntentType.SET_VOLUME
+    assert res6.value == 30
 
 
 def test_mute_intents(parser):

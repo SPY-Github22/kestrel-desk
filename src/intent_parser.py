@@ -157,10 +157,10 @@ class IntentParser:
         # ---------------------------------------------------------------------
         # Volume: Mute / Unmute / Toggle
         # ---------------------------------------------------------------------
-        if re.match(r"^(?:unmute|unmute\s+(?:sound|volume|music|audio)|turn\s+sound\s+back\s+on)$", normalized):
+        if re.match(r"^(?:unmute|unmute\s+(?:the\s+)?(?:sound|volume|music|audio)|turn\s+(?:the\s+)?sound\s+back\s+on)$", normalized):
             return ParsedIntent(intent=IntentType.UNMUTE, raw_text=raw_transcript)
 
-        if re.match(r"^(?:mute|silence|mute\s+(?:sound|volume|music|audio)|quiet)$", normalized):
+        if re.match(r"^(?:mute|silence|mute\s+(?:the\s+)?(?:sound|volume|music|audio)|quiet)$", normalized):
             return ParsedIntent(intent=IntentType.MUTE, raw_text=raw_transcript)
 
         if re.match(r"^(?:toggle\s+mute)$", normalized):
@@ -170,11 +170,11 @@ class IntentParser:
         # Volume: Increase / Volume Up (evaluated before general volume setter)
         # ---------------------------------------------------------------------
         vol_up_match = re.match(
-            r"^(?:volume\s+up|increase\s+(?:the\s+)?volume|raise\s+(?:the\s+)?volume|turn\s+it\s+up|louder|turn\s+up\s+(?:the\s+)?volume)(?:\s+by\s+(.+))?$",
+            r"^(?:volume\s+up|turn\s+(?:the\s+)?volume\s+up|turn\s+up(?:\s+(?:the\s+)?(?:volume|sound))?|turn\s+it\s+up|increase\s+(?:the\s+)?(?:volume|sound)|raise\s+(?:the\s+)?(?:volume|sound)|boost\s+(?:the\s+)?(?:volume|sound)|louder|make\s+it\s+louder|sound\s+up)(?:\s+by\s+(.+))?$",
             normalized,
         )
         if vol_up_match:
-            step = 5
+            step = 10
             if vol_up_match.group(1):
                 extracted_step = parse_spoken_number(vol_up_match.group(1))
                 if extracted_step is not None:
@@ -185,11 +185,11 @@ class IntentParser:
         # Volume: Decrease / Volume Down (evaluated before general volume setter)
         # ---------------------------------------------------------------------
         vol_down_match = re.match(
-            r"^(?:volume\s+down|decrease\s+(?:the\s+)?volume|lower\s+(?:the\s+)?volume|turn\s+it\s+down|softer|quieter|turn\s+down\s+(?:the\s+)?volume)(?:\s+by\s+(.+))?$",
+            r"^(?:volume\s+down|turn\s+(?:the\s+)?volume\s+down|turn\s+down(?:\s+(?:the\s+)?(?:volume|sound))?|turn\s+it\s+down|decrease\s+(?:the\s+)?(?:volume|sound)|lower\s+(?:the\s+)?(?:volume|sound)|quieter|softer|make\s+it\s+(?:quieter|softer)|sound\s+down)(?:\s+by\s+(.+))?$",
             normalized,
         )
         if vol_down_match:
-            step = 5
+            step = 10
             if vol_down_match.group(1):
                 extracted_step = parse_spoken_number(vol_down_match.group(1))
                 if extracted_step is not None:
@@ -200,7 +200,7 @@ class IntentParser:
         # Volume: Set Specific Volume Level
         # ---------------------------------------------------------------------
         set_vol_match = re.match(
-            r"^(?:set\s+(?:the\s+)?volume\s+(?:to\s+)?|volume\s+to\s+|volume\s+(?=\d|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|half|max)|turn\s+(?:the\s+)?volume\s+to\s+)(.+)$",
+            r"^(?:(?:set|change|put|turn)\s+(?:the\s+)?(?:volume|sound)\s+(?:to\s+)?|volume\s+to\s+|volume\s+(?=\d|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|half|max)|sound\s+to\s+)(.+)$",
             normalized,
         )
         if set_vol_match:

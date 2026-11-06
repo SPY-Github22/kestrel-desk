@@ -99,7 +99,7 @@ def test_daemon_command_volume_controls(mock_components):
 
     # Volume down
     daemon.process_command("volume down")
-    mock_spotify.volume_down.assert_called_with(5)
+    mock_spotify.volume_down.assert_called_with(10)
 
     # Set volume
     daemon.process_command("set volume to 60 percent")

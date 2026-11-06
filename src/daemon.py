@@ -112,14 +112,14 @@ class MiniAlexaDaemon:
 
         # 6. Volume Up
         elif parsed.intent == IntentType.VOLUME_UP:
-            step = parsed.value or 5
+            step = parsed.value or 10
             self.spotify.volume_up(step)
             vol, _ = self.spotify.get_volume()
             self._notify(f"Volume {int(vol * 100)} percent", CircleState.RESPONDING)
 
         # 7. Volume Down
         elif parsed.intent == IntentType.VOLUME_DOWN:
-            step = parsed.value or 5
+            step = parsed.value or 10
             self.spotify.volume_down(step)
             vol, _ = self.spotify.get_volume()
             self._notify(f"Volume {int(vol * 100)} percent", CircleState.RESPONDING)
