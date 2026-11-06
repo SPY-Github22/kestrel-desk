@@ -225,8 +225,23 @@ class IntentParser:
         # ---------------------------------------------------------------------
         # Playback: Pause / Stop
         # ---------------------------------------------------------------------
-        if re.match(r"^(?:pause|stop|halt|freeze|pause\s+music|stop\s+music|hold\s+on)$", normalized):
+        if re.match(
+            r"^(?:pause(?:\s+(?:the|this)?\s*(?:music|song|track|playback|audio|it|playing))?"
+            r"|stop(?:\s+(?:the|this)?\s*(?:music|song|track|playback|audio|it|playing))?"
+            r"|halt|freeze|hold\s+on|shut\s+up|be\s+quiet|cut\s+(?:the\s+)?music|turn\s+off\s+(?:the\s+)?music)$",
+            normalized,
+        ):
             return ParsedIntent(intent=IntentType.PAUSE, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Playback: Plain Play / Resume
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:(?:play|resume|unpause|start|continue)(?:\s+(?:the|this|some|a)?\s*(?:music|song|track|playback|audio|it|playing))?"
+            r"|keep\s+playing|play\s+something|play\s+anything)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.PLAY, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
         # Playback: Next / Skip
@@ -242,15 +257,6 @@ class IntentParser:
             normalized,
         ):
             return ParsedIntent(intent=IntentType.PREVIOUS, raw_text=raw_transcript)
-
-        # ---------------------------------------------------------------------
-        # Playback: Plain Play / Resume
-        # ---------------------------------------------------------------------
-        if re.match(
-            r"^(?:play|resume|continue|unpause|start|start\s+music|play\s+music|play\s+a\s+song|play\s+song|play\s+some\s+music|play\s+something|play\s+anything|resume\s+music)$",
-            normalized,
-        ):
-            return ParsedIntent(intent=IntentType.PLAY, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
         # Playback: Search & Play Specific Track / Artist

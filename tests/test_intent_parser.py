@@ -30,11 +30,24 @@ def test_playback_intents(parser):
         "resume",
         "continue",
         "start music",
+        "start playing",
         "unpause",
+        "unpause music",
+        "unpause the music",
         "alexa play please",
         "the play",
         "play a song",
         "play some music",
+        "play the song",
+        "play the music",
+        "play it",
+        "resume music",
+        "resume the music",
+        "resume the song",
+        "resume it",
+        "continue playing",
+        "continue music",
+        "keep playing",
         "play something",
         "uh play",
     ]:
@@ -42,7 +55,27 @@ def test_playback_intents(parser):
         assert res.intent == IntentType.PLAY, f"Failed for '{text}'"
 
     # Pause / stop
-    for text in ["pause", "stop", "hold on", "pause music", "hey alexa stop"]:
+    for text in [
+        "pause",
+        "stop",
+        "hold on",
+        "pause music",
+        "pause the music",
+        "pause the song",
+        "pause it",
+        "pause playing",
+        "stop music",
+        "stop the music",
+        "stop the song",
+        "stop it",
+        "stop playing",
+        "shut up",
+        "be quiet",
+        "cut the music",
+        "turn off the music",
+        "hey alexa stop",
+        "please pause",
+    ]:
         res = parser.parse(text)
         assert res.intent == IntentType.PAUSE, f"Failed for '{text}'"
 

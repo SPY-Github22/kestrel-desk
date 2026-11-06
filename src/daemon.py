@@ -51,6 +51,7 @@ class MiniAlexaDaemon:
         self.tray = tray_icon
         self.lockscreen_monitor = lockscreen_monitor
         self.enable_tts = enable_tts
+        self._was_playing_before_wake = False
 
         if self.lockscreen_monitor:
             self.lockscreen_monitor.lock_state_changed.connect(self._on_lock_state_changed)
@@ -94,6 +95,17 @@ class MiniAlexaDaemon:
     def on_wake_detected(self) -> None:
         """Triggered immediately when wake word ('Alexa') is recognized."""
         logger.info("Wake word detected! Activating listening state...")
+        # Smart music ducking: pause music while listening so user voice is clear
+        try:
+            if self.spotify.is_running() and self.spotify.get_playback_status() == "Playing":
+                self._was_playing_before_wake = True
+                self.spotify.pause()
+            else:
+                self._was_playing_before_wake = False
+        except Exception as exc:
+            logger.debug("Playback status check error on wake: %s", exc)
+            self._was_playing_before_wake = False
+
         if self.widget and (self.lockscreen_monitor is None or self.lockscreen_monitor.is_locked):
             self.widget.update_state(CircleState.LISTENING)
         if self.tray:
@@ -102,6 +114,11 @@ class MiniAlexaDaemon:
     def on_listening_timeout(self) -> None:
         """Triggered if user stopped speaking or remained silent."""
         logger.info("Listening window timed out without valid speech.")
+        # Resume playback if we paused for wake word
+        if self._was_playing_before_wake:
+            self._was_playing_before_wake = False
+            self.spotify.play()
+
         if self.widget and (self.lockscreen_monitor is None or self.lockscreen_monitor.is_locked):
             self.widget.update_state(CircleState.IDLE)
         if self.tray:
@@ -129,17 +146,20 @@ class MiniAlexaDaemon:
 
         # 1. Search and Play Song/Artist
         if parsed.intent == IntentType.SEARCH_AND_PLAY and parsed.query:
+            self._was_playing_before_wake = False
             response_text = f"Playing {parsed.query}"
             self._notify(response_text, CircleState.RESPONDING)
             self.spotify.search_and_play(parsed.query)
 
         # 2. Plain Play / Resume
         elif parsed.intent == IntentType.PLAY:
+            self._was_playing_before_wake = False
             self._notify("Resuming Spotify", CircleState.RESPONDING)
             self.spotify.play()
 
         # 3. Pause / Stop
         elif parsed.intent == IntentType.PAUSE:
+            self._was_playing_before_wake = False
             self._notify("Paused", CircleState.RESPONDING)
             self.spotify.pause()
 

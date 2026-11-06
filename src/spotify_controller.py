@@ -218,8 +218,15 @@ class SpotifyController:
         if not self.is_running():
             return True
         try:
+            status = self.get_playback_status()
             player = self._get_player_interface()
-            player.Pause()
+            if status == "Playing":
+                player.PlayPause()
+                time.sleep(0.2)
+                if self.get_playback_status() == "Playing":
+                    player.Pause()
+            else:
+                player.Pause()
             return True
         except Exception as exc:
             logger.error("Error executing Pause: %s", exc)
