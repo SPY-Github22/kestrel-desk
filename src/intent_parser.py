@@ -28,6 +28,10 @@ class IntentType(Enum):
     TOGGLE_MUTE = auto()
     SEARCH_AND_PLAY = auto()
     PLAY_PLAYLIST = auto()
+    NEXT_VIDEO = auto()
+    PREVIOUS_VIDEO = auto()
+    NEXT_PLAYLIST = auto()
+    PREVIOUS_PLAYLIST = auto()
     WHAT_IS_PLAYING = auto()
     UNKNOWN = auto()
 
@@ -249,7 +253,43 @@ class IntentParser:
             return ParsedIntent(intent=IntentType.PLAY, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
-        # Playback: Next / Skip
+        # Playback: Next / Skip Video
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:next\s+(?:the\s+)?video|skip\s+(?:the\s+)?video|next\s+(?:the\s+)?clip|skip\s+(?:the\s+)?clip|play\s+next\s+video|go\s+to\s+next\s+video)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.NEXT_VIDEO, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Playback: Previous / Back Video
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:previous\s+(?:the\s+)?video|prev\s+(?:the\s+)?video|last\s+video|back\s+video|go\s+back\s+(?:to\s+)?(?:the\s+)?(?:last|previous)\s+video)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.PREVIOUS_VIDEO, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Playback: Next / Switch Playlist
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:next\s+(?:the\s+)?playlist|skip\s+(?:the\s+)?playlist|switch\s+(?:the\s+)?playlist|switch\s+to\s+next\s+playlist|change\s+(?:the\s+)?playlist|another\s+playlist|play\s+next\s+playlist)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.NEXT_PLAYLIST, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Playback: Previous / Back Playlist
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:previous\s+(?:the\s+)?playlist|prev\s+(?:the\s+)?playlist|last\s+playlist|go\s+back\s+(?:to\s+)?(?:the\s+)?(?:last|previous)\s+playlist|switch\s+to\s+previous\s+playlist)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.PREVIOUS_PLAYLIST, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Playback: Next / Skip Track
         # ---------------------------------------------------------------------
         if re.match(r"^(?:next|skip|next\s+song|skip\s+song|next\s+track|skip\s+track)$", normalized):
             return ParsedIntent(intent=IntentType.NEXT, raw_text=raw_transcript)

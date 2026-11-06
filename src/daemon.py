@@ -193,6 +193,28 @@ class MiniAlexaDaemon:
             self._notify("Previous track", CircleState.RESPONDING)
             self.spotify.previous()
 
+        # 6. Next Video
+        elif parsed.intent == IntentType.NEXT_VIDEO:
+            self._notify("Next video", CircleState.RESPONDING)
+            self.spotify.video_next()
+
+        # 7. Previous Video
+        elif parsed.intent == IntentType.PREVIOUS_VIDEO:
+            self._notify("Previous video", CircleState.RESPONDING)
+            self.spotify.video_previous()
+
+        # 8. Next Playlist
+        elif parsed.intent == IntentType.NEXT_PLAYLIST:
+            name = self.spotify.play_next_playlist()
+            msg = f"Playing {name}" if name else "Next playlist"
+            self._notify(msg, CircleState.RESPONDING)
+
+        # 9. Previous Playlist
+        elif parsed.intent == IntentType.PREVIOUS_PLAYLIST:
+            name = self.spotify.play_previous_playlist()
+            msg = f"Playing {name}" if name else "Previous playlist"
+            self._notify(msg, CircleState.RESPONDING)
+
         # 6. Volume Up
         elif parsed.intent == IntentType.VOLUME_UP:
             step = parsed.value or 10

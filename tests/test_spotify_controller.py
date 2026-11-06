@@ -240,3 +240,52 @@ def test_search_and_play_playlist(mock_bus):
         success = controller.search_and_play_playlist("lofi beats")
         assert success is True
         mock_open.assert_called_once_with("spotify:playlist:lofi123456789012345678")
+
+
+def test_playlist_rotation(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    controller.my_playlists = {
+        "workout": "spotify:playlist:1111111111111111111111",
+        "chill": "spotify:playlist:2222222222222222222222",
+    }
+    with patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
+         patch.object(controller, "minimize_window_async"):
+        # Next 1
+        name1 = controller.play_next_playlist()
+        assert name1 == "Workout"
+        mock_open.assert_called_with("spotify:playlist:1111111111111111111111")
+
+        # Next 2
+        name2 = controller.play_next_playlist()
+        assert name2 == "Chill"
+        mock_open.assert_called_with("spotify:playlist:2222222222222222222222")
+
+        # Wrap around
+        name3 = controller.play_next_playlist()
+        assert name3 == "Workout"
+
+        # Previous
+        name_prev = controller.play_previous_playlist()
+        assert name_prev == "Chill"
+
+
+def test_video_controls(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    mock_bus.list_names.return_value = [
+        "org.freedesktop.DBus",
+        "org.mpris.MediaPlayer2.plasma-browser-integration",
+        "org.mpris.MediaPlayer2.spotify",
+    ]
+
+    # Discover video player
+    assert controller.find_active_video_player() == "org.mpris.MediaPlayer2.plasma-browser-integration"
+
+    # Video next & previous
+    mock_player_iface = MagicMock()
+    with patch("dbus.Interface", return_value=mock_player_iface):
+        assert controller.video_next() is True
+        mock_player_iface.Next.assert_called_once()
+
+        assert controller.video_previous() is True
+        mock_player_iface.Previous.assert_called_once()

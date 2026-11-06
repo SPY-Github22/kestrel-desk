@@ -100,6 +100,28 @@ def test_daemon_command_playback_controls(mock_components):
     mock_spotify.previous.assert_called_once()
     mock_tts.speak.assert_called_with("Previous track", non_blocking=True)
 
+    # Next Video
+    daemon.process_command("next video")
+    mock_spotify.video_next.assert_called_once()
+    mock_tts.speak.assert_called_with("Next video", non_blocking=True)
+
+    # Previous Video
+    daemon.process_command("previous video")
+    mock_spotify.video_previous.assert_called_once()
+    mock_tts.speak.assert_called_with("Previous video", non_blocking=True)
+
+    # Next Playlist
+    mock_spotify.play_next_playlist.return_value = "Workout"
+    daemon.process_command("next playlist")
+    mock_spotify.play_next_playlist.assert_called_once()
+    mock_tts.speak.assert_called_with("Playing Workout", non_blocking=True)
+
+    # Previous Playlist
+    mock_spotify.play_previous_playlist.return_value = "Chill"
+    daemon.process_command("previous playlist")
+    mock_spotify.play_previous_playlist.assert_called_once()
+    mock_tts.speak.assert_called_with("Playing Chill", non_blocking=True)
+
 
 def test_daemon_command_volume_controls(mock_components):
     daemon, mock_spotify, mock_tts, mock_widget = mock_components

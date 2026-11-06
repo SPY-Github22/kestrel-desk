@@ -89,6 +89,61 @@ def test_playback_intents(parser):
         res = parser.parse(text)
         assert res.intent == IntentType.PREVIOUS, f"Failed for '{text}'"
 
+    # Next / skip video
+    for text in [
+        "next video",
+        "skip video",
+        "next the video",
+        "skip the video",
+        "next clip",
+        "skip clip",
+        "play next video",
+        "go to next video",
+        "alexa skip video",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.NEXT_VIDEO, f"Failed for '{text}'"
+
+    # Previous / back video
+    for text in [
+        "previous video",
+        "prev video",
+        "last video",
+        "back video",
+        "previous the video",
+        "go back to the previous video",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PREVIOUS_VIDEO, f"Failed for '{text}'"
+
+    # Next / switch playlist
+    for text in [
+        "next playlist",
+        "skip playlist",
+        "next the playlist",
+        "skip the playlist",
+        "switch playlist",
+        "switch the playlist",
+        "change playlist",
+        "another playlist",
+        "switch to next playlist",
+        "play next playlist",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.NEXT_PLAYLIST, f"Failed for '{text}'"
+
+    # Previous / back playlist
+    for text in [
+        "previous playlist",
+        "prev playlist",
+        "last playlist",
+        "previous the playlist",
+        "switch to previous playlist",
+        "go back to the previous playlist",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PREVIOUS_PLAYLIST, f"Failed for '{text}'"
+
 
 def test_volume_intents(parser):
     # Volume up

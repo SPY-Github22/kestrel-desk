@@ -52,6 +52,7 @@ class SpotifyController:
         self.client_secret = spotify_client_secret or os.getenv("SPOTIFY_CLIENT_SECRET")
         self._access_token: Optional[str] = None
         self.my_playlists: Dict[str, str] = {}
+        self._current_playlist_index: int = -1
 
         # Load credentials and personal playlists from config.json
         cfg_path = os.path.join(
@@ -625,3 +626,130 @@ class SpotifyController:
         self.play()
         self.minimize_window_async(delay_sec=0.8)
         return True
+
+    def play_next_playlist(self) -> Optional[str]:
+        """Rotate to and play the next playlist in personal rotation."""
+        if not self.ensure_running():
+            return None
+
+        if not self.my_playlists:
+            default_rotation = [
+                ("Bollywood Top 50", "spotify:playlist:4nNVfQ9eWidZXkBKZN5li4"),
+                ("Lofi Beats", "spotify:playlist:37i9dQZF1DWWQRwui0ExPn"),
+                ("Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
+            ]
+            self._current_playlist_index = (self._current_playlist_index + 1) % len(default_rotation)
+            name, uri = default_rotation[self._current_playlist_index]
+            self.open_uri(uri)
+            time.sleep(0.4)
+            if self.get_playback_status() != "Playing":
+                self.play()
+            self.minimize_window_async(delay_sec=0.8)
+            return name
+
+        playlist_items = list(self.my_playlists.items())
+        self._current_playlist_index = (self._current_playlist_index + 1) % len(playlist_items)
+        name, uri = playlist_items[self._current_playlist_index]
+        norm_uri = self._normalize_playlist_uri(uri)
+        self.open_uri(norm_uri)
+        time.sleep(0.4)
+        if self.get_playback_status() != "Playing":
+            self.play()
+        self.minimize_window_async(delay_sec=0.8)
+        return name.title()
+
+    def play_previous_playlist(self) -> Optional[str]:
+        """Rotate to and play the previous playlist in personal rotation."""
+        if not self.ensure_running():
+            return None
+
+        if not self.my_playlists:
+            default_rotation = [
+                ("Bollywood Top 50", "spotify:playlist:4nNVfQ9eWidZXkBKZN5li4"),
+                ("Lofi Beats", "spotify:playlist:37i9dQZF1DWWQRwui0ExPn"),
+                ("Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
+            ]
+            self._current_playlist_index = (self._current_playlist_index - 1) % len(default_rotation)
+            name, uri = default_rotation[self._current_playlist_index]
+            self.open_uri(uri)
+            time.sleep(0.4)
+            if self.get_playback_status() != "Playing":
+                self.play()
+            self.minimize_window_async(delay_sec=0.8)
+            return name
+
+        playlist_items = list(self.my_playlists.items())
+        self._current_playlist_index = (self._current_playlist_index - 1) % len(playlist_items)
+        name, uri = playlist_items[self._current_playlist_index]
+        norm_uri = self._normalize_playlist_uri(uri)
+        self.open_uri(norm_uri)
+        time.sleep(0.4)
+        if self.get_playback_status() != "Playing":
+            self.play()
+        self.minimize_window_async(delay_sec=0.8)
+        return name.title()
+
+    # -------------------------------------------------------------------------
+    # Multi-Player Video & Browser Controls (YouTube, Firefox, VLC, MPV)
+    # -------------------------------------------------------------------------
+
+    def find_active_video_player(self) -> Optional[str]:
+        """Discover an active video player or browser media session on D-Bus."""
+        try:
+            bus = self._get_bus()
+            names = bus.list_names()
+            video_prefixes = [
+                "org.mpris.MediaPlayer2.plasma-browser-integration",
+                "org.mpris.MediaPlayer2.vlc",
+                "org.mpris.MediaPlayer2.mpv",
+                "org.mpris.MediaPlayer2.firefox",
+                "org.mpris.MediaPlayer2.chromium",
+                "org.mpris.MediaPlayer2.google_chrome",
+                "org.mpris.MediaPlayer2.brave",
+                "org.mpris.MediaPlayer2.celluloid",
+            ]
+            for prefix in video_prefixes:
+                for name in names:
+                    if str(name).startswith(prefix):
+                        return str(name)
+            for name in names:
+                name_str = str(name)
+                if name_str.startswith("org.mpris.MediaPlayer2.") and "spotify" not in name_str:
+                    return name_str
+        except Exception as exc:
+            logger.debug("Error listing D-Bus names for video player: %s", exc)
+        return None
+
+    def video_next(self) -> bool:
+        """Skip to the next video on the active video/browser player."""
+        player_bus_name = self.find_active_video_player()
+        if not player_bus_name:
+            return self.next()
+        try:
+            import dbus
+
+            bus = self._get_bus()
+            player_obj = bus.get_object(player_bus_name, MPRIS_OBJECT_PATH)
+            player_iface = dbus.Interface(player_obj, MPRIS_PLAYER_INTERFACE)
+            player_iface.Next()
+            return True
+        except Exception as exc:
+            logger.error("Error executing video Next on %s: %s", player_bus_name, exc)
+            return False
+
+    def video_previous(self) -> bool:
+        """Go back to the previous video on the active video/browser player."""
+        player_bus_name = self.find_active_video_player()
+        if not player_bus_name:
+            return self.previous()
+        try:
+            import dbus
+
+            bus = self._get_bus()
+            player_obj = bus.get_object(player_bus_name, MPRIS_OBJECT_PATH)
+            player_iface = dbus.Interface(player_obj, MPRIS_PLAYER_INTERFACE)
+            player_iface.Previous()
+            return True
+        except Exception as exc:
+            logger.error("Error executing video Previous on %s: %s", player_bus_name, exc)
+            return False
