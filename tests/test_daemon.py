@@ -1,0 +1,136 @@
+"""Unit and integration tests for MiniAlexaDaemon."""
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+from PyQt6.QtWidgets import QApplication
+from src.circle_widget import CircleState
+from src.daemon import MiniAlexaDaemon
+from src.intent_parser import IntentParser
+from src.spotify_controller import TrackInfo
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    """Create a headless offscreen QApplication instance for testing."""
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(["-platform", "offscreen"])
+    return app
+
+
+@pytest.fixture
+def mock_components(qapp):
+    mock_spotify = MagicMock()
+    mock_spotify.get_volume.return_value = (0.75, False)
+    mock_spotify.get_current_track.return_value = TrackInfo(
+        title="Bohemian Rhapsody",
+        artist="Queen",
+        album="A Night at the Opera",
+        uri="spotify:track:123",
+        track_id="123",
+    )
+
+    mock_tts = MagicMock()
+    mock_widget = MagicMock()
+
+    daemon = MiniAlexaDaemon(
+        spotify_controller=mock_spotify,
+        intent_parser=IntentParser(),
+        tts=mock_tts,
+        widget=mock_widget,
+        model_path="/nonexistent/model",
+        enable_tts=True,
+    )
+    return daemon, mock_spotify, mock_tts, mock_widget
+
+
+def test_daemon_wake_and_timeout(mock_components):
+    daemon, _, _, mock_widget = mock_components
+
+    daemon.on_wake_detected()
+    mock_widget.update_state.assert_called_with(CircleState.LISTENING)
+
+    daemon.on_listening_timeout()
+    mock_widget.update_state.assert_called_with(CircleState.IDLE)
+
+
+def test_daemon_command_search_and_play(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    daemon.process_command("play bohemian rhapsody")
+
+    mock_spotify.search_and_play.assert_called_once_with("bohemian rhapsody")
+    mock_widget.show_status.assert_called_with("Playing bohemian rhapsody", state=CircleState.RESPONDING, duration_sec=4.0)
+    mock_tts.speak.assert_called_with("Playing bohemian rhapsody", non_blocking=True)
+
+
+def test_daemon_command_playback_controls(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    # Play / Resume
+    daemon.process_command("resume")
+    mock_spotify.play.assert_called_once()
+    mock_tts.speak.assert_called_with("Resuming Spotify", non_blocking=True)
+
+    # Pause
+    daemon.process_command("pause")
+    mock_spotify.pause.assert_called_once()
+    mock_tts.speak.assert_called_with("Paused", non_blocking=True)
+
+    # Next
+    daemon.process_command("next song")
+    mock_spotify.next.assert_called_once()
+    mock_tts.speak.assert_called_with("Next track", non_blocking=True)
+
+    # Previous
+    daemon.process_command("previous song")
+    mock_spotify.previous.assert_called_once()
+    mock_tts.speak.assert_called_with("Previous track", non_blocking=True)
+
+
+def test_daemon_command_volume_controls(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    # Volume up
+    daemon.process_command("volume up by 10")
+    mock_spotify.volume_up.assert_called_with(10)
+    mock_tts.speak.assert_called_with("Volume 75 percent", non_blocking=True)
+
+    # Volume down
+    daemon.process_command("volume down")
+    mock_spotify.volume_down.assert_called_with(5)
+
+    # Set volume
+    daemon.process_command("set volume to 60 percent")
+    mock_spotify.set_volume.assert_called_with(60)
+    mock_tts.speak.assert_called_with("Volume 60 percent", non_blocking=True)
+
+    # Mute
+    daemon.process_command("mute")
+    mock_spotify.set_mute.assert_called_with(True)
+    mock_tts.speak.assert_called_with("Muted", non_blocking=True)
+
+    # Unmute
+    daemon.process_command("unmute")
+    mock_spotify.set_mute.assert_called_with(False)
+    mock_tts.speak.assert_called_with("Unmuted", non_blocking=True)
+
+
+def test_daemon_command_what_is_playing(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    daemon.process_command("what is playing")
+    mock_spotify.get_current_track.assert_called_once()
+    mock_tts.speak.assert_called_with("Now playing Bohemian Rhapsody by Queen", non_blocking=True)
+    mock_widget.show_status.assert_called_with(
+        "Now playing Bohemian Rhapsody by Queen", state=CircleState.RESPONDING, duration_sec=4.0
+    )
+
+
+def test_daemon_command_unknown(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    daemon.process_command("how is the weather outside")
+    mock_tts.speak.assert_called_with("Sorry, I didn't catch that", non_blocking=True)
+    mock_widget.show_status.assert_called_with("Sorry, I didn't catch that", state=CircleState.IDLE, duration_sec=4.0)

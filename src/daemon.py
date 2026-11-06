@@ -1,0 +1,232 @@
+"""Mini Alexa Lockscreen Daemon.
+
+Integrates VoiceEngine, IntentParser, SpotifyController, TTSFeedback,
+and the circular lockscreen overlay widget into a unified background daemon.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import signal
+import sys
+import threading
+from typing import Optional
+
+from PyQt6.QtWidgets import QApplication
+
+from src.circle_widget import AlexaLockscreenWidget, CircleState
+from src.intent_parser import IntentParser, IntentType, ParsedIntent
+from src.spotify_controller import SpotifyController
+from src.voice_engine import TTSFeedback, VoiceEngine
+
+logger = logging.getLogger("mini_alexa")
+
+
+class MiniAlexaDaemon:
+    """Core daemon managing voice capture, intent parsing, playback, and overlay UI."""
+
+    def __init__(
+        self,
+        spotify_controller: Optional[SpotifyController] = None,
+        intent_parser: Optional[IntentParser] = None,
+        tts: Optional[TTSFeedback] = None,
+        widget: Optional[AlexaLockscreenWidget] = None,
+        model_path: Optional[str] = None,
+        enable_tts: bool = True,
+    ) -> None:
+        self.spotify = spotify_controller or SpotifyController()
+        self.parser = intent_parser or IntentParser()
+        self.tts = tts or TTSFeedback()
+        self.widget = widget
+        self.enable_tts = enable_tts
+
+        # Initialize VoiceEngine with event callbacks
+        kwargs = {}
+        if model_path:
+            kwargs["model_path"] = model_path
+
+        self.voice_engine = VoiceEngine(
+            on_wake_detected=self.on_wake_detected,
+            on_command_captured=self.on_command_captured,
+            on_listening_timeout=self.on_listening_timeout,
+            **kwargs,
+        )
+
+    def on_wake_detected(self) -> None:
+        """Triggered immediately when wake word ('Alexa') is recognized."""
+        logger.info("Wake word detected! Activating listening state...")
+        if self.widget:
+            self.widget.update_state(CircleState.LISTENING)
+
+    def on_listening_timeout(self) -> None:
+        """Triggered if user stopped speaking or remained silent."""
+        logger.info("Listening window timed out without valid speech.")
+        if self.widget:
+            self.widget.update_state(CircleState.IDLE)
+
+    def on_command_captured(self, raw_transcript: str) -> None:
+        """Triggered when user finishes speaking a command utterance."""
+        logger.info("Raw transcript captured: '%s'", raw_transcript)
+        if self.widget:
+            self.widget.update_state(CircleState.PROCESSING)
+
+        # Dispatch command processing in a worker thread so UI never blocks
+        threading.Thread(
+            target=self.process_command,
+            args=(raw_transcript,),
+            daemon=True,
+        ).start()
+
+    def process_command(self, raw_transcript: str) -> None:
+        """Parse spoken command and dispatch actions to Spotify and Audio controls."""
+        parsed: ParsedIntent = self.parser.parse(raw_transcript)
+        logger.info("Parsed intent: %s (query=%s, value=%s)", parsed.intent.name, parsed.query, parsed.value)
+
+        # 1. Search and Play Song/Artist
+        if parsed.intent == IntentType.SEARCH_AND_PLAY and parsed.query:
+            response_text = f"Playing {parsed.query}"
+            self._notify(response_text, CircleState.RESPONDING)
+            self.spotify.search_and_play(parsed.query)
+
+        # 2. Plain Play / Resume
+        elif parsed.intent == IntentType.PLAY:
+            self._notify("Resuming Spotify", CircleState.RESPONDING)
+            self.spotify.play()
+
+        # 3. Pause / Stop
+        elif parsed.intent == IntentType.PAUSE:
+            self._notify("Paused", CircleState.RESPONDING)
+            self.spotify.pause()
+
+        # 4. Next / Skip
+        elif parsed.intent == IntentType.NEXT:
+            self._notify("Next track", CircleState.RESPONDING)
+            self.spotify.next()
+
+        # 5. Previous / Back
+        elif parsed.intent == IntentType.PREVIOUS:
+            self._notify("Previous track", CircleState.RESPONDING)
+            self.spotify.previous()
+
+        # 6. Volume Up
+        elif parsed.intent == IntentType.VOLUME_UP:
+            step = parsed.value or 5
+            self.spotify.volume_up(step)
+            vol, _ = self.spotify.get_volume()
+            self._notify(f"Volume {int(vol * 100)} percent", CircleState.RESPONDING)
+
+        # 7. Volume Down
+        elif parsed.intent == IntentType.VOLUME_DOWN:
+            step = parsed.value or 5
+            self.spotify.volume_down(step)
+            vol, _ = self.spotify.get_volume()
+            self._notify(f"Volume {int(vol * 100)} percent", CircleState.RESPONDING)
+
+        # 8. Set Specific Volume Level
+        elif parsed.intent == IntentType.SET_VOLUME and parsed.value is not None:
+            self.spotify.set_volume(parsed.value)
+            self._notify(f"Volume {parsed.value} percent", CircleState.RESPONDING)
+
+        # 9. Mute
+        elif parsed.intent == IntentType.MUTE:
+            self.spotify.set_mute(True)
+            self._notify("Muted", CircleState.RESPONDING)
+
+        # 10. Unmute
+        elif parsed.intent == IntentType.UNMUTE:
+            self.spotify.set_mute(False)
+            self._notify("Unmuted", CircleState.RESPONDING)
+
+        # 11. Toggle Mute
+        elif parsed.intent == IntentType.TOGGLE_MUTE:
+            self.spotify.toggle_mute()
+            _, is_muted = self.spotify.get_volume()
+            text = "Muted" if is_muted else "Unmuted"
+            self._notify(text, CircleState.RESPONDING)
+
+        # 12. Query Current Track Info
+        elif parsed.intent == IntentType.WHAT_IS_PLAYING:
+            track = self.spotify.get_current_track()
+            if track and track.title:
+                info = f"{track.title} by {track.artist}"
+                self._notify(f"Now playing {info}", CircleState.RESPONDING)
+            else:
+                self._notify("Nothing is currently playing", CircleState.RESPONDING)
+
+        # 13. Unrecognized command
+        else:
+            self._notify("Sorry, I didn't catch that", CircleState.IDLE)
+
+    def _notify(self, message: str, state: CircleState) -> None:
+        """Display visual badge on the lockscreen widget and speak aloud via TTS."""
+        logger.info("Notification: %s", message)
+        if self.widget:
+            self.widget.show_status(message, state=state, duration_sec=4.0)
+
+        if self.enable_tts:
+            self.tts.speak(message, non_blocking=True)
+
+    def start(self) -> None:
+        """Start voice engine background listening."""
+        logger.info("Starting Mini Alexa background listening...")
+        self.voice_engine.start_listening()
+
+    def stop(self) -> None:
+        """Stop voice engine listening cleanly."""
+        logger.info("Stopping Mini Alexa daemon...")
+        self.voice_engine.stop_listening()
+
+
+def main() -> None:
+    """CLI entry point for running the Mini Alexa daemon."""
+    parser = argparse.ArgumentParser(description="Mini Alexa Lockscreen Daemon")
+    parser.add_argument("--headless", action="store_true", help="Run without graphical overlay widget")
+    parser.add_argument("--no-tts", action="store_true", help="Disable spoken voice feedback")
+    parser.add_argument("--debug", action="store_true", help="Enable verbose debug logging")
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
+
+    widget = None
+    if not args.headless:
+        widget = AlexaLockscreenWidget()
+        widget.show()
+
+    daemon = MiniAlexaDaemon(widget=widget, enable_tts=not args.no_tts)
+    daemon.start()
+
+    # Handle system termination signals gracefully
+    def _sig_handler(signum, frame):
+        logger.info("Received termination signal %s, shutting down...", signum)
+        daemon.stop()
+        QApplication.quit()
+
+    signal.signal(signal.SIGINT, _sig_handler)
+    signal.signal(signal.SIGTERM, _sig_handler)
+
+    # Periodic timer to allow Python signal handlers to run within the Qt event loop
+    timer = QApplication.instance()
+    sig_timer = None
+    if timer:
+        from PyQt6.QtCore import QTimer
+
+        sig_timer = QTimer()
+        sig_timer.timeout.connect(lambda: None)
+        sig_timer.start(500)
+
+    try:
+        sys.exit(app.exec())
+    finally:
+        daemon.stop()
+
+
+if __name__ == "__main__":
+    main()

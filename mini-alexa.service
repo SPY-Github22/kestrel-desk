@@ -1,0 +1,16 @@
+[Unit]
+Description=Mini Alexa Lockscreen Voice Service
+After=pipewire.service sound.target graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/home/sudpy/mini-alexa-lockscreen/.venv/bin/python -m src.daemon
+WorkingDirectory=/home/sudpy/mini-alexa-lockscreen
+Restart=on-failure
+RestartSec=3s
+Environment=PYTHONUNBUFFERED=1
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+
+[Install]
+WantedBy=default.target
