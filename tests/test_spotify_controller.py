@@ -1,0 +1,184 @@
+"""Unit tests for SpotifyController."""
+
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+from unittest.mock import MagicMock, patch
+
+import pytest
+from src.spotify_controller import (
+    MPRIS_BUS_NAME,
+    MPRIS_OBJECT_PATH,
+    MPRIS_PLAYER_INTERFACE,
+    SpotifyController,
+    TrackInfo,
+)
+
+
+@pytest.fixture
+def mock_bus():
+    """Mock D-Bus session bus."""
+    bus = MagicMock()
+    bus.list_names.return_value = [MPRIS_BUS_NAME, "org.freedesktop.DBus"]
+    return bus
+
+
+def test_is_running(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    assert controller.is_running() is True
+
+    mock_bus.list_names.return_value = ["org.freedesktop.DBus"]
+    assert controller.is_running() is False
+
+
+def test_playback_controls(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    mock_player = MagicMock()
+
+    with patch.object(controller, "_get_player_interface", return_value=mock_player):
+        assert controller.play() is True
+        mock_player.Play.assert_called_once()
+
+        assert controller.pause() is True
+        mock_player.Pause.assert_called_once()
+
+        assert controller.play_pause() is True
+        mock_player.PlayPause.assert_called_once()
+
+        assert controller.next() is True
+        mock_player.Next.assert_called_once()
+
+        assert controller.previous() is True
+        mock_player.Previous.assert_called_once()
+
+        assert controller.stop() is True
+        mock_player.Stop.assert_called_once()
+
+        assert controller.open_uri("spotify:track:12345") is True
+        mock_player.OpenUri.assert_called_once_with("spotify:track:12345")
+
+
+def test_get_playback_status(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    mock_props = MagicMock()
+    mock_props.Get.return_value = "Playing"
+
+    with patch.object(controller, "_get_properties_interface", return_value=mock_props):
+        status = controller.get_playback_status()
+        assert status == "Playing"
+        mock_props.Get.assert_called_once_with(MPRIS_PLAYER_INTERFACE, "PlaybackStatus")
+
+
+def test_get_current_track(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    mock_props = MagicMock()
+    mock_props.Get.return_value = {
+        "xesam:title": "Bohemian Rhapsody",
+        "xesam:artist": ["Queen"],
+        "xesam:album": "A Night at the Opera",
+        "xesam:url": "https://open.spotify.com/track/queen123",
+        "mpris:trackid": "spotify:track:queen123",
+    }
+
+    with patch.object(controller, "_get_properties_interface", return_value=mock_props):
+        track = controller.get_current_track()
+        assert track is not None
+        assert track.title == "Bohemian Rhapsody"
+        assert track.artist == "Queen"
+        assert track.album == "A Night at the Opera"
+        assert track.track_id == "spotify:track:queen123"
+
+
+def test_volume_controls():
+    controller = SpotifyController()
+
+    with patch("subprocess.run") as mock_run:
+        # Test volume up
+        assert controller.volume_up(5) is True
+        mock_run.assert_called_with(
+            ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"],
+            check=True,
+            capture_output=True,
+        )
+
+        # Test volume down
+        assert controller.volume_down(10) is True
+        mock_run.assert_called_with(
+            ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "10%-"],
+            check=True,
+            capture_output=True,
+        )
+
+        # Test set volume clamped
+        assert controller.set_volume(80) is True
+        mock_run.assert_called_with(
+            ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.80"],
+            check=True,
+            capture_output=True,
+        )
+
+        # Test mute
+        assert controller.set_mute(True) is True
+        mock_run.assert_called_with(
+            ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"],
+            check=True,
+            capture_output=True,
+        )
+
+        # Test unmute
+        assert controller.set_mute(False) is True
+        mock_run.assert_called_with(
+            ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"],
+            check=True,
+            capture_output=True,
+        )
+
+        # Test toggle mute
+        assert controller.toggle_mute() is True
+        mock_run.assert_called_with(
+            ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
+            check=True,
+            capture_output=True,
+        )
+
+
+def test_get_volume():
+    controller = SpotifyController()
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
+            returncode=0,
+            stdout="Volume: 0.72\n",
+        )
+        vol, muted = controller.get_volume()
+        assert vol == pytest.approx(0.72)
+        assert muted is False
+
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
+            returncode=0,
+            stdout="Volume: 0.50 [MUTED]\n",
+        )
+        vol, muted = controller.get_volume()
+        assert vol == pytest.approx(0.50)
+        assert muted is True
+
+
+def test_search_and_play_fallback(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    with patch.object(controller, "resolve_track_uri", return_value=None), \
+         patch.object(controller, "open_uri", return_value=True) as mock_open:
+        success = controller.search_and_play("stairway to heaven")
+        assert success is True
+        mock_open.assert_called_once_with("spotify:search:stairway%20to%20heaven")
+
+
+def test_search_and_play_resolved(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    with patch.object(controller, "resolve_track_uri", return_value="spotify:track:xyz789"), \
+         patch.object(controller, "open_uri", return_value=True) as mock_open:
+        success = controller.search_and_play("stairway to heaven")
+        assert success is True
+        mock_open.assert_called_once_with("spotify:track:xyz789")

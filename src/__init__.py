@@ -1,0 +1,1 @@
+"""Mini Alexa Lockscreen package."""

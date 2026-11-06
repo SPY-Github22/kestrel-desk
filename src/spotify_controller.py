@@ -1,0 +1,357 @@
+"""Spotify and System Audio Controller for Mini Alexa Lockscreen.
+
+Controls Spotify playback via the Linux MPRIS 2.0 D-Bus interface
+and controls audio volume/mute via PipeWire (wpctl).
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import subprocess
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Dict, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+MPRIS_BUS_NAME = "org.mpris.MediaPlayer2.spotify"
+MPRIS_OBJECT_PATH = "/org/mpris/MediaPlayer2"
+MPRIS_PLAYER_INTERFACE = "org.mpris.MediaPlayer2.Player"
+DBUS_PROPERTIES_INTERFACE = "org.freedesktop.DBus.Properties"
+
+
+@dataclass
+class TrackInfo:
+    """Represents metadata of the currently active track."""
+
+    title: str
+    artist: str
+    album: str
+    uri: str
+    track_id: str
+
+
+class SpotifyController:
+    """Controls Spotify playback over MPRIS D-Bus and manages audio volume."""
+
+    def __init__(
+        self,
+        dbus_bus: Any = None,
+        spotify_client_id: Optional[str] = None,
+        spotify_client_secret: Optional[str] = None,
+    ) -> None:
+        """Initialize SpotifyController with optional injected D-Bus or credentials."""
+        self._bus = dbus_bus
+        self.client_id = spotify_client_id or os.getenv("SPOTIFY_CLIENT_ID")
+        self.client_secret = spotify_client_secret or os.getenv("SPOTIFY_CLIENT_SECRET")
+        self._access_token: Optional[str] = None
+
+    def _get_bus(self) -> Any:
+        """Lazily initialize and return the D-Bus session bus."""
+        if self._bus is None:
+            import dbus
+
+            self._bus = dbus.SessionBus()
+        return self._bus
+
+    def is_running(self) -> bool:
+        """Check if the Spotify desktop application is currently running on D-Bus."""
+        try:
+            bus = self._get_bus()
+            return MPRIS_BUS_NAME in bus.list_names()
+        except Exception as exc:
+            logger.debug("Failed to query D-Bus bus names: %s", exc)
+            return False
+
+    def launch_spotify(self) -> bool:
+        """Attempt to launch the Spotify desktop client in the background."""
+        try:
+            subprocess.Popen(
+                ["spotify"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+        except Exception as exc:
+            logger.error("Failed to launch Spotify executable: %s", exc)
+            return False
+
+    def _get_player_interface(self) -> Any:
+        """Get the MPRIS Player interface proxy object."""
+        import dbus
+
+        bus = self._get_bus()
+        spotify_obj = bus.get_object(MPRIS_BUS_NAME, MPRIS_OBJECT_PATH)
+        return dbus.Interface(spotify_obj, MPRIS_PLAYER_INTERFACE)
+
+    def _get_properties_interface(self) -> Any:
+        """Get the D-Bus Properties interface proxy object."""
+        import dbus
+
+        bus = self._get_bus()
+        spotify_obj = bus.get_object(MPRIS_BUS_NAME, MPRIS_OBJECT_PATH)
+        return dbus.Interface(spotify_obj, DBUS_PROPERTIES_INTERFACE)
+
+    def play(self) -> bool:
+        """Start or resume playback."""
+        try:
+            player = self._get_player_interface()
+            player.Play()
+            return True
+        except Exception as exc:
+            logger.error("Error executing Play: %s", exc)
+            return False
+
+    def pause(self) -> bool:
+        """Pause playback."""
+        try:
+            player = self._get_player_interface()
+            player.Pause()
+            return True
+        except Exception as exc:
+            logger.error("Error executing Pause: %s", exc)
+            return False
+
+    def play_pause(self) -> bool:
+        """Toggle play/pause state."""
+        try:
+            player = self._get_player_interface()
+            player.PlayPause()
+            return True
+        except Exception as exc:
+            logger.error("Error executing PlayPause: %s", exc)
+            return False
+
+    def next(self) -> bool:
+        """Skip to the next track."""
+        try:
+            player = self._get_player_interface()
+            player.Next()
+            return True
+        except Exception as exc:
+            logger.error("Error executing Next: %s", exc)
+            return False
+
+    def previous(self) -> bool:
+        """Skip to the previous track."""
+        try:
+            player = self._get_player_interface()
+            player.Previous()
+            return True
+        except Exception as exc:
+            logger.error("Error executing Previous: %s", exc)
+            return False
+
+    def stop(self) -> bool:
+        """Stop playback."""
+        try:
+            player = self._get_player_interface()
+            player.Stop()
+            return True
+        except Exception as exc:
+            logger.error("Error executing Stop: %s", exc)
+            return False
+
+    def open_uri(self, uri: str) -> bool:
+        """Open a Spotify URI (track, album, playlist, or search)."""
+        try:
+            player = self._get_player_interface()
+            player.OpenUri(uri)
+            return True
+        except Exception as exc:
+            logger.error("Error opening URI '%s': %s", uri, exc)
+            return False
+
+    def get_playback_status(self) -> str:
+        """Return the current playback status: 'Playing', 'Paused', 'Stopped', or 'Not Running'."""
+        if not self.is_running():
+            return "Not Running"
+        try:
+            props = self._get_properties_interface()
+            status = props.Get(MPRIS_PLAYER_INTERFACE, "PlaybackStatus")
+            return str(status)
+        except Exception as exc:
+            logger.error("Error getting PlaybackStatus: %s", exc)
+            return "Unknown"
+
+    def get_current_track(self) -> Optional[TrackInfo]:
+        """Fetch current track metadata."""
+        if not self.is_running():
+            return None
+        try:
+            props = self._get_properties_interface()
+            metadata = props.Get(MPRIS_PLAYER_INTERFACE, "Metadata")
+            artists = metadata.get("xesam:artist", ["Unknown"])
+            artist_str = ", ".join(str(a) for a in artists) if isinstance(artists, (list, tuple)) else str(artists)
+            return TrackInfo(
+                title=str(metadata.get("xesam:title", "Unknown")),
+                artist=artist_str,
+                album=str(metadata.get("xesam:album", "Unknown")),
+                uri=str(metadata.get("xesam:url", "")),
+                track_id=str(metadata.get("mpris:trackid", "")),
+            )
+        except Exception as exc:
+            logger.error("Error reading track metadata: %s", exc)
+            return None
+
+    # -------------------------------------------------------------------------
+    # Audio Volume & Mute Controls (PipeWire wpctl)
+    # -------------------------------------------------------------------------
+
+    def get_volume(self) -> Tuple[float, bool]:
+        """Get default audio sink volume (0.0 to 1.0+) and mute status.
+
+        Returns (volume_float, is_muted).
+        """
+        try:
+            res = subprocess.run(
+                ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            # Example output: "Volume: 0.65" or "Volume: 0.65 [MUTED]"
+            output = res.stdout.strip()
+            is_muted = "[MUTED]" in output
+            parts = output.split()
+            vol = 0.0
+            if len(parts) >= 2:
+                vol = float(parts[1])
+            return vol, is_muted
+        except Exception as exc:
+            logger.error("Failed to query volume via wpctl: %s", exc)
+            return 0.0, False
+
+    def volume_up(self, step_percent: int = 5) -> bool:
+        """Increase volume by step_percent (default 5%)."""
+        try:
+            subprocess.run(
+                ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", f"{step_percent}%+"],
+                check=True,
+                capture_output=True,
+            )
+            return True
+        except Exception as exc:
+            logger.error("Failed to increase volume: %s", exc)
+            return False
+
+    def volume_down(self, step_percent: int = 5) -> bool:
+        """Decrease volume by step_percent (default 5%)."""
+        try:
+            subprocess.run(
+                ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{step_percent}%-"],
+                check=True,
+                capture_output=True,
+            )
+            return True
+        except Exception as exc:
+            logger.error("Failed to decrease volume: %s", exc)
+            return False
+
+    def set_volume(self, percent: int) -> bool:
+        """Set volume to specific percentage (0 to 100)."""
+        clamped = max(0, min(100, percent))
+        volume_float = clamped / 100.0
+        try:
+            subprocess.run(
+                ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{volume_float:.2f}"],
+                check=True,
+                capture_output=True,
+            )
+            return True
+        except Exception as exc:
+            logger.error("Failed to set volume to %d%%: %s", clamped, exc)
+            return False
+
+    def set_mute(self, mute: bool) -> bool:
+        """Mute (True) or unmute (False) default audio sink."""
+        arg = "1" if mute else "0"
+        try:
+            subprocess.run(
+                ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", arg],
+                check=True,
+                capture_output=True,
+            )
+            return True
+        except Exception as exc:
+            logger.error("Failed to set mute=%s: %s", mute, exc)
+            return False
+
+    def toggle_mute(self) -> bool:
+        """Toggle mute status on default audio sink."""
+        try:
+            subprocess.run(
+                ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"],
+                check=True,
+                capture_output=True,
+            )
+            return True
+        except Exception as exc:
+            logger.error("Failed to toggle mute: %s", exc)
+            return False
+
+    # -------------------------------------------------------------------------
+    # Song Search & Resolution
+    # -------------------------------------------------------------------------
+
+    def _fetch_spotify_token(self) -> Optional[str]:
+        """Fetch Client Credentials access token from Spotify Web API."""
+        if not self.client_id or not self.client_secret:
+            return None
+        url = "https://accounts.spotify.com/api/token"
+        auth_header = base64.b64encode(f"{self.client_id}:{self.client_secret}".encode()).decode()
+        data = urllib.parse.urlencode({"grant_type": "client_credentials"}).encode()
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "Authorization": f"Basic {auth_header}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                payload = json.loads(response.read().decode())
+                self._access_token = payload.get("access_token")
+                return self._access_token
+        except Exception as exc:
+            logger.error("Failed to fetch Spotify token: %s", exc)
+            return None
+
+    def resolve_track_uri(self, query: str) -> Optional[str]:
+        """Search Spotify for the given track query and return the track URI."""
+        token = self._access_token or self._fetch_spotify_token()
+        if not token:
+            logger.warning("No Spotify API token available for track search resolution.")
+            return None
+        encoded_query = urllib.parse.quote(query)
+        url = f"https://api.spotify.com/v1/search?q={encoded_query}&type=track&limit=1"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as response:
+                result = json.loads(response.read().decode())
+                items = result.get("tracks", {}).get("items", [])
+                if items:
+                    return str(items[0]["uri"])
+        except Exception as exc:
+            logger.error("Error searching Spotify track '%s': %s", query, exc)
+        return None
+
+    def search_and_play(self, query: str) -> bool:
+        """Resolve a track query and trigger playback on Spotify."""
+        if not query.strip():
+            return False
+
+        # Attempt exact API resolution if credentials exist
+        track_uri = self.resolve_track_uri(query)
+        if track_uri:
+            return self.open_uri(track_uri)
+
+        # Fallback: Open search URI directly in Spotify client
+        fallback_uri = f"spotify:search:{urllib.parse.quote(query)}"
+        return self.open_uri(fallback_uri)

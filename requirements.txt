@@ -1,0 +1,8 @@
+# Core voice detection dependencies (will be installed in upcoming milestones)
+# openwakeword
+# vosk
+# sounddevice
+# numpy
+
+# Testing
+pytest>=8.0.0
