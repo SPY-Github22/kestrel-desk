@@ -5,12 +5,15 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=/home/sudpy/mini-alexa-lockscreen/.venv/bin/python -m src.daemon
+ExecStart=/home/sudpy/mini-alexa-lockscreen/.venv/bin/python /home/sudpy/mini-alexa-lockscreen/src/daemon.py
 WorkingDirectory=/home/sudpy/mini-alexa-lockscreen
 Restart=on-failure
 RestartSec=3s
 Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/home/sudpy/mini-alexa-lockscreen
 Environment=XDG_RUNTIME_DIR=/run/user/%U
+Environment=WAYLAND_DISPLAY=wayland-1
+Environment=DISPLAY=:0
 
 [Install]
 WantedBy=default.target
