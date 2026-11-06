@@ -381,24 +381,49 @@ class SpotifyController:
             logger.error("Failed to fetch Spotify token: %s", exc)
             return None
 
+    def _resolve_public_track_uri(self, query: str) -> Optional[str]:
+        """Resolve a track name to a Spotify track URI without requiring API keys or Spotify Premium."""
+        url = "https://lite.duckduckgo.com/lite/"
+        data = urllib.parse.urlencode({"q": f"spotify track {query}"}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                import re
+                html = r.read().decode("utf-8", errors="ignore")
+                matches = re.findall(r"open\.spotify\.com/track/([a-zA-Z0-9]{22})", html)
+                if matches:
+                    return f"spotify:track:{matches[0]}"
+        except Exception as exc:
+            logger.debug("Public track resolver error for '%s': %s", query, exc)
+        return None
+
     def resolve_track_uri(self, query: str) -> Optional[str]:
         """Search Spotify for the given track query and return the track URI."""
-        token = self._access_token or self._fetch_spotify_token()
-        if not token:
-            logger.warning("No Spotify API token available for track search resolution.")
-            return None
-        encoded_query = urllib.parse.quote(query)
-        url = f"https://api.spotify.com/v1/search?q={encoded_query}&type=track&limit=1"
-        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-        try:
-            with urllib.request.urlopen(req, timeout=5) as response:
-                result = json.loads(response.read().decode())
-                items = result.get("tracks", {}).get("items", [])
-                if items:
-                    return str(items[0]["uri"])
-        except Exception as exc:
-            logger.error("Error searching Spotify track '%s': %s", query, exc)
-        return None
+        # 1. Attempt official API resolution if credentials exist
+        if self.client_id and self.client_secret:
+            token = self._access_token or self._fetch_spotify_token()
+            if token:
+                encoded_query = urllib.parse.quote(query)
+                url = f"https://api.spotify.com/v1/search?q={encoded_query}&type=track&limit=1"
+                req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as response:
+                        result = json.loads(response.read().decode())
+                        items = result.get("tracks", {}).get("items", [])
+                        if items:
+                            return str(items[0]["uri"])
+                except Exception as exc:
+                    logger.debug("Error searching Spotify track via API '%s': %s", query, exc)
+
+        # 2. Universal zero-credential public track resolver
+        return self._resolve_public_track_uri(query)
 
     def search_and_play(self, query: str) -> bool:
         """Resolve a track query and trigger playback on Spotify."""
