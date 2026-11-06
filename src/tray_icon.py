@@ -83,11 +83,12 @@ class LockscreenMonitor(QObject):
 
 
 class MiniAlexaTrayIcon(QSystemTrayIcon):
-    """System tray icon living in the desktop's top panel."""
+    """System tray icon living in the desktop's top panel with wake-word toggle."""
 
     def __init__(
         self,
         icon_path: str,
+        on_toggle_wake_word: Optional[Callable[[bool], None]] = None,
         on_toggle_overlay: Optional[Callable[[], None]] = None,
         on_open_spotify: Optional[Callable[[], None]] = None,
         on_quit: Optional[Callable[[], None]] = None,
@@ -95,21 +96,24 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
     ) -> None:
         super().__init__(parent)
         self.icon_path = icon_path
+        self._on_toggle_wake_word = on_toggle_wake_word
         self._on_toggle_overlay = on_toggle_overlay
         self._on_open_spotify = on_open_spotify
         self._on_quit = on_quit
+        self._wake_word_enabled = True
 
         if os.path.exists(icon_path):
             self.setIcon(QIcon(icon_path))
         self.setToolTip("Mini Alexa - Ready (Say 'Alexa')")
 
         self._build_menu()
+        self.activated.connect(self._on_tray_activated)
 
     def _build_menu(self) -> None:
         """Create the context menu accessible by right-clicking the top panel icon."""
         menu = QMenu()
 
-        # Title / status item
+        # Title / header item
         self.action_title = QAction("Mini Alexa Voice Assistant", menu)
         self.action_title.setEnabled(False)
         menu.addAction(self.action_title)
@@ -117,6 +121,15 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
         self.action_state = QAction("Status: Ready (Say 'Alexa')", menu)
         self.action_state.setEnabled(False)
         menu.addAction(self.action_state)
+
+        menu.addSeparator()
+
+        # Wake Word Detection ON/OFF Checkable Action
+        self.action_toggle_wake = QAction("Wake Word Detection ('Alexa')", menu)
+        self.action_toggle_wake.setCheckable(True)
+        self.action_toggle_wake.setChecked(True)
+        self.action_toggle_wake.triggered.connect(self._handle_menu_wake_toggle)
+        menu.addAction(self.action_toggle_wake)
 
         menu.addSeparator()
 
@@ -139,8 +152,44 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
 
         self.setContextMenu(menu)
 
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        """Handle mouse clicks on the top panel system tray icon."""
+        # Single left-click or double-click toggles wake word detection
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            new_state = not self._wake_word_enabled
+            self.set_wake_word_enabled(new_state)
+            if self._on_toggle_wake_word:
+                self._on_toggle_wake_word(new_state)
+
+    def _handle_menu_wake_toggle(self, checked: bool) -> None:
+        """Handle toggling wake word from context menu."""
+        self.set_wake_word_enabled(checked)
+        if self._on_toggle_wake_word:
+            self._on_toggle_wake_word(checked)
+
+    def set_wake_word_enabled(self, enabled: bool) -> None:
+        """Update UI and state when wake-word spotting is enabled or paused."""
+        self._wake_word_enabled = enabled
+        self.action_toggle_wake.setChecked(enabled)
+        if enabled:
+            self.action_state.setText("Status: Ready (Say 'Alexa')")
+            self.setToolTip("Mini Alexa - Ready (Say 'Alexa')")
+            self.show_message("Mini Alexa", "Wake word listening enabled ('Alexa').", msec=2500)
+        else:
+            self.action_state.setText("Status: Paused (Wake Word OFF)")
+            self.setToolTip("Mini Alexa - Paused (Click to Resume)")
+            self.show_message("Mini Alexa", "Wake word listening paused.", msec=2500)
+
     def update_state(self, state: CircleState) -> None:
         """Update the tooltip and status item according to voice engine state."""
+        if not self._wake_word_enabled:
+            self.action_state.setText("Status: Paused (Wake Word OFF)")
+            self.setToolTip("Mini Alexa - Paused (Click to Resume)")
+            return
+
         state_names = {
             CircleState.IDLE: "Ready (Say 'Alexa')",
             CircleState.LISTENING: "Listening...",

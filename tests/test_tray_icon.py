@@ -76,3 +76,19 @@ def test_tray_icon_menu_and_states(qapp, tmp_path):
 
     tray.update_state(CircleState.IDLE)
     assert "Ready" in tray.toolTip()
+
+    # Test wake word toggle
+    toggled_states = []
+    tray._on_toggle_wake_word = lambda st: toggled_states.append(st)
+
+    # Disable
+    tray.set_wake_word_enabled(False)
+    assert tray._wake_word_enabled is False
+    assert "Paused" in tray.toolTip()
+    assert tray.action_toggle_wake.isChecked() is False
+
+    # Simulate activation click
+    tray._on_tray_activated(tray.ActivationReason.Trigger)
+    assert tray._wake_word_enabled is True
+    assert "Ready" in tray.toolTip()
+    assert toggled_states == [True]
