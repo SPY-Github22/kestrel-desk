@@ -1,0 +1,150 @@
+"""Unit tests for IntentParser."""
+
+import pytest
+from src.intent_parser import IntentParser, IntentType, parse_spoken_number
+
+
+@pytest.fixture
+def parser():
+    return IntentParser()
+
+
+def test_parse_spoken_number():
+    assert parse_spoken_number("50") == 50
+    assert parse_spoken_number("85%") == 85
+    assert parse_spoken_number("0") == 0
+    assert parse_spoken_number("100") == 100
+    assert parse_spoken_number("150") == 100  # clamped
+    assert parse_spoken_number("twenty") == 20
+    assert parse_spoken_number("fifty") == 50
+    assert parse_spoken_number("half") == 50
+    assert parse_spoken_number("maximum") == 100
+    assert parse_spoken_number("seventy five") == 75
+    assert parse_spoken_number("something else") is None
+
+
+def test_playback_intents(parser):
+    # Plain play / resume
+    for text in ["play", "resume", "continue", "start music", "unpause", "alexa play please"]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PLAY, f"Failed for '{text}'"
+
+    # Pause / stop
+    for text in ["pause", "stop", "hold on", "pause music", "hey alexa stop"]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PAUSE, f"Failed for '{text}'"
+
+    # Next / skip
+    for text in ["next", "skip", "next song", "skip song", "next track", "skip track"]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.NEXT, f"Failed for '{text}'"
+
+    # Previous / back
+    for text in ["previous", "prev", "previous song", "go back", "last song", "back"]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PREVIOUS, f"Failed for '{text}'"
+
+
+def test_volume_intents(parser):
+    # Volume up
+    for text in [
+        "volume up",
+        "turn it up",
+        "increase volume",
+        "raise the volume",
+        "louder",
+        "turn up the volume",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.VOLUME_UP, f"Failed for '{text}'"
+        assert res.value == 5
+
+    # Volume up with custom step
+    res = parser.parse("volume up by 15 percent")
+    assert res.intent == IntentType.VOLUME_UP
+    assert res.value == 15
+
+    # Volume down
+    for text in [
+        "volume down",
+        "turn it down",
+        "decrease the volume",
+        "lower volume",
+        "quieter",
+        "softer",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.VOLUME_DOWN, f"Failed for '{text}'"
+        assert res.value == 5
+
+    # Volume down with custom step
+    res = parser.parse("volume down by 10")
+    assert res.intent == IntentType.VOLUME_DOWN
+    assert res.value == 10
+
+    # Set specific volume
+    res1 = parser.parse("set volume to 60 percent")
+    assert res1.intent == IntentType.SET_VOLUME
+    assert res1.value == 60
+
+    res2 = parser.parse("volume to 40")
+    assert res2.intent == IntentType.SET_VOLUME
+    assert res2.value == 40
+
+    res3 = parser.parse("turn volume to seventy")
+    assert res3.intent == IntentType.SET_VOLUME
+    assert res3.value == 70
+
+    res4 = parser.parse("set volume to maximum")
+    assert res4.intent == IntentType.SET_VOLUME
+    assert res4.value == 100
+
+
+def test_mute_intents(parser):
+    for text in ["mute", "silence", "mute sound", "mute volume", "quiet"]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.MUTE, f"Failed for '{text}'"
+
+    for text in ["unmute", "unmute sound", "turn sound back on"]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.UNMUTE, f"Failed for '{text}'"
+
+    res = parser.parse("toggle mute")
+    assert res.intent == IntentType.TOGGLE_MUTE
+
+
+def test_search_and_play_intents(parser):
+    test_cases = [
+        ("play bohemian rhapsody", "bohemian rhapsody"),
+        ("play song hotel california", "hotel california"),
+        ("play track starboy", "starboy"),
+        ("play some pink floyd", "pink floyd"),
+        ("put on daft punk", "daft punk"),
+        ("listen to coldplay", "coldplay"),
+        ("alexa please play radioactive by imagine dragons", "radioactive by imagine dragons"),
+        ("can you play shape of you spotify", "shape of you"),
+    ]
+    for text, expected_query in test_cases:
+        res = parser.parse(text)
+        assert res.intent == IntentType.SEARCH_AND_PLAY, f"Failed for '{text}'"
+        assert res.query == expected_query, f"Expected '{expected_query}' but got '{res.query}'"
+
+
+def test_what_is_playing_intents(parser):
+    for text in [
+        "what is playing",
+        "what's playing",
+        "what song is this",
+        "current song",
+        "song name",
+        "track info",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.WHAT_IS_PLAYING, f"Failed for '{text}'"
+
+
+def test_unknown_or_empty_intents(parser):
+    assert parser.parse("").intent == IntentType.UNKNOWN
+    assert parser.parse("   ").intent == IntentType.UNKNOWN
+    assert parser.parse("what is the weather today").intent == IntentType.UNKNOWN
+    assert parser.parse("tell me a joke").intent == IntentType.UNKNOWN

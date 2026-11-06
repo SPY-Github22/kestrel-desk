@@ -1,0 +1,265 @@
+"""Deterministic Rule-Based Intent Parser for Mini Alexa Lockscreen.
+
+Parses recognized voice strings into discrete, strongly-typed intents
+without relying on any LLM or external cloud service.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from enum import Enum, auto
+from typing import Dict, Optional, Tuple
+
+
+class IntentType(Enum):
+    """Categorized discrete playback and audio control intents."""
+
+    PLAY = auto()
+    PAUSE = auto()
+    PLAY_PAUSE = auto()
+    NEXT = auto()
+    PREVIOUS = auto()
+    VOLUME_UP = auto()
+    VOLUME_DOWN = auto()
+    SET_VOLUME = auto()
+    MUTE = auto()
+    UNMUTE = auto()
+    TOGGLE_MUTE = auto()
+    SEARCH_AND_PLAY = auto()
+    WHAT_IS_PLAYING = auto()
+    UNKNOWN = auto()
+
+
+@dataclass
+class ParsedIntent:
+    """Structured representation of a parsed voice instruction."""
+
+    intent: IntentType
+    raw_text: str
+    query: Optional[str] = None
+    value: Optional[int] = None
+
+
+WORD_TO_NUMBER: Dict[str, int] = {
+    "zero": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+    "hundred": 100,
+    "max": 100,
+    "maximum": 100,
+    "half": 50,
+}
+
+
+def parse_spoken_number(text: str) -> Optional[int]:
+    """Extract a percentage or numeric value (0-100) from digits or words."""
+    # Check for direct digits first (e.g., "50", "50%", "75")
+    digit_match = re.search(r"\b(\d{1,3})\b", text)
+    if digit_match:
+        val = int(digit_match.group(1))
+        return max(0, min(100, val))
+
+    # Check for spoken words (e.g. "twenty five", "eighty", "hundred")
+    words = re.findall(r"[a-z]+", text.lower())
+    total = 0
+    found_any = False
+    for word in words:
+        if word in WORD_TO_NUMBER:
+            val = WORD_TO_NUMBER[word]
+            if val == 100:
+                total = 100
+                found_any = True
+                break
+            total += val
+            found_any = True
+
+    if found_any:
+        return max(0, min(100, total))
+    return None
+
+
+class IntentParser:
+    """Parses spoken natural language commands into structured audio/media actions."""
+
+    # Leading prefixes to strip (wake words, pleasantries, conversational filler)
+    STRIP_PREFIXES_REGEX = re.compile(
+        r"^(?:(?:hey\s+|hi\s+|ok\s+)?alexa|please|can\s+you|could\s+you|would\s+you|spotify|just)\s+",
+        re.IGNORECASE,
+    )
+
+    # Trailing pleasantries
+    STRIP_SUFFIXES_REGEX = re.compile(
+        r"\s+(?:please|spotify|now|for\s+me)$",
+        re.IGNORECASE,
+    )
+
+    def normalize(self, text: str) -> str:
+        """Clean and normalize transcript text for deterministic matching."""
+        cleaned = text.strip().lower()
+        # Handle contractions before stripping punctuation
+        cleaned = re.sub(r"\bwhat's\b", "what is", cleaned)
+        cleaned = re.sub(r"\bit's\b", "it is", cleaned)
+        cleaned = re.sub(r"[^\w\s%]", " ", cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+        # Repeatedly strip leading prefixes
+        while True:
+            stripped = self.STRIP_PREFIXES_REGEX.sub("", cleaned).strip()
+            if stripped == cleaned:
+                break
+            cleaned = stripped
+
+        # Strip trailing pleasantries
+        cleaned = self.STRIP_SUFFIXES_REGEX.sub("", cleaned).strip()
+        return cleaned
+
+    def parse(self, raw_transcript: str) -> ParsedIntent:
+        """Parse raw speech transcript into a ParsedIntent."""
+        normalized = self.normalize(raw_transcript)
+        if not normalized:
+            return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Status / Track Info Query
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:what\s+is\s+(?:playing|this\s+song|current\s+song|this\s+track)|what\s+(?:song|track)\s+is\s+this|which\s+(?:song|track)\s+is\s+this|current\s+song|song\s+name|track\s+info)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.WHAT_IS_PLAYING, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Volume: Mute / Unmute / Toggle
+        # ---------------------------------------------------------------------
+        if re.match(r"^(?:unmute|unmute\s+(?:sound|volume|music|audio)|turn\s+sound\s+back\s+on)$", normalized):
+            return ParsedIntent(intent=IntentType.UNMUTE, raw_text=raw_transcript)
+
+        if re.match(r"^(?:mute|silence|mute\s+(?:sound|volume|music|audio)|quiet)$", normalized):
+            return ParsedIntent(intent=IntentType.MUTE, raw_text=raw_transcript)
+
+        if re.match(r"^(?:toggle\s+mute)$", normalized):
+            return ParsedIntent(intent=IntentType.TOGGLE_MUTE, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Volume: Increase / Volume Up (evaluated before general volume setter)
+        # ---------------------------------------------------------------------
+        vol_up_match = re.match(
+            r"^(?:volume\s+up|increase\s+(?:the\s+)?volume|raise\s+(?:the\s+)?volume|turn\s+it\s+up|louder|turn\s+up\s+(?:the\s+)?volume)(?:\s+by\s+(.+))?$",
+            normalized,
+        )
+        if vol_up_match:
+            step = 5
+            if vol_up_match.group(1):
+                extracted_step = parse_spoken_number(vol_up_match.group(1))
+                if extracted_step is not None:
+                    step = extracted_step
+            return ParsedIntent(intent=IntentType.VOLUME_UP, raw_text=raw_transcript, value=step)
+
+        # ---------------------------------------------------------------------
+        # Volume: Decrease / Volume Down (evaluated before general volume setter)
+        # ---------------------------------------------------------------------
+        vol_down_match = re.match(
+            r"^(?:volume\s+down|decrease\s+(?:the\s+)?volume|lower\s+(?:the\s+)?volume|turn\s+it\s+down|softer|quieter|turn\s+down\s+(?:the\s+)?volume)(?:\s+by\s+(.+))?$",
+            normalized,
+        )
+        if vol_down_match:
+            step = 5
+            if vol_down_match.group(1):
+                extracted_step = parse_spoken_number(vol_down_match.group(1))
+                if extracted_step is not None:
+                    step = extracted_step
+            return ParsedIntent(intent=IntentType.VOLUME_DOWN, raw_text=raw_transcript, value=step)
+
+        # ---------------------------------------------------------------------
+        # Volume: Set Specific Volume Level
+        # ---------------------------------------------------------------------
+        set_vol_match = re.match(
+            r"^(?:set\s+(?:the\s+)?volume\s+(?:to\s+)?|volume\s+to\s+|volume\s+(?=\d|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|half|max)|turn\s+(?:the\s+)?volume\s+to\s+)(.+)$",
+            normalized,
+        )
+        if set_vol_match:
+            num = parse_spoken_number(set_vol_match.group(1))
+            if num is not None:
+                return ParsedIntent(intent=IntentType.SET_VOLUME, raw_text=raw_transcript, value=num)
+
+        # ---------------------------------------------------------------------
+        # Playback: Pause / Stop
+        # ---------------------------------------------------------------------
+        if re.match(r"^(?:pause|stop|halt|freeze|pause\s+music|stop\s+music|hold\s+on)$", normalized):
+            return ParsedIntent(intent=IntentType.PAUSE, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Playback: Next / Skip
+        # ---------------------------------------------------------------------
+        if re.match(r"^(?:next|skip|next\s+song|skip\s+song|next\s+track|skip\s+track)$", normalized):
+            return ParsedIntent(intent=IntentType.NEXT, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Playback: Previous / Back
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:previous|prev|previous\s+song|previous\s+track|go\s+back|last\s+song|back)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.PREVIOUS, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Playback: Plain Play / Resume
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:play|resume|continue|unpause|start|start\s+music|play\s+music|resume\s+music)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.PLAY, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Playback: Search & Play Specific Track / Artist
+        # ---------------------------------------------------------------------
+        # Patterns like:
+        # "play bohemian rhapsody"
+        # "play song hotel california"
+        # "play track starboy"
+        # "play some queen"
+        # "put on daft punk"
+        # "listen to coldplay"
+        search_match = re.match(
+            r"^(?:play\s+(?:song\s+|track\s+|some\s+|artist\s+)?|put\s+on\s+|listen\s+to\s+)(.+)$",
+            normalized,
+        )
+        if search_match:
+            query = search_match.group(1).strip()
+            # If the remainder isn't just generic words
+            if query and query not in {"music", "song", "audio", "it"}:
+                return ParsedIntent(
+                    intent=IntentType.SEARCH_AND_PLAY,
+                    raw_text=raw_transcript,
+                    query=query,
+                )
+
+        return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
