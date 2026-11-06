@@ -121,3 +121,41 @@ def test_voice_engine_timeout():
     assert res is None
     assert engine.state == VoiceState.LISTENING_FOR_WAKE_WORD
     assert len(timeouts) == 1
+
+
+def test_voice_engine_wake_word_toggle():
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    mock_wake_rec = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+
+    assert engine.is_wake_word_enabled is True
+
+    # Disable wake word
+    engine.set_wake_word_enabled(False)
+    assert engine.is_wake_word_enabled is False
+    assert engine.state == VoiceState.IDLE
+
+    # Audio chunk should be ignored when disabled
+    speech_chunk = b"\x50\x05" * 1600
+    res = engine.process_audio_chunk(speech_chunk)
+    assert res is None
+    mock_wake_rec.AcceptWaveform.assert_not_called()
+
+    # Re-enable wake word
+    engine.set_wake_word_enabled(True)
+    assert engine.is_wake_word_enabled is True
+    assert engine.state == VoiceState.LISTENING_FOR_WAKE_WORD
+
+
+def test_voice_engine_play_chime(tmp_path):
+    dummy_chime = str(tmp_path / "chime.wav")
+    with open(dummy_chime, "wb") as f:
+        f.write(b"RIFFdummyWAVE")
+
+    engine = VoiceEngine(model_path="/nonexistent/model", chime_path=dummy_chime)
+    with patch("subprocess.run") as mock_run:
+        engine.play_chime()
+        import time
+        time.sleep(0.05)  # allow background thread
+        # Verify mute_for was called
+        assert engine._mute_until > 0

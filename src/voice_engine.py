@@ -143,6 +143,7 @@ class VoiceEngine:
         silence_timeout: float = 1.0,
         whisper_model_size: str = "base",
         whisper_prompt: Optional[str] = None,
+        chime_path: Optional[str] = None,
         tts_feedback: Optional[TTSFeedback] = None,
         on_wake_detected: Optional[Callable[[], None]] = None,
         on_command_captured: Optional[Callable[[str], None]] = None,
@@ -156,12 +157,16 @@ class VoiceEngine:
         self.silence_timeout = silence_timeout
         self.whisper_model_size = whisper_model_size
         self.whisper_prompt = whisper_prompt or DEFAULT_WHISPER_PROMPT
+        self.chime_path = chime_path or os.path.join(
+            os.path.dirname(os.path.dirname(__file__)), "assets", "wake_chime.wav"
+        )
         self.tts = tts_feedback
 
         self.on_wake_detected = on_wake_detected
         self.on_command_captured = on_command_captured
         self.on_listening_timeout = on_listening_timeout
 
+        self._wake_word_enabled = True
         self.state = VoiceState.LISTENING_FOR_WAKE_WORD
         self._command_start_time: float = 0.0
         self._last_speech_time: float = 0.0
@@ -178,6 +183,47 @@ class VoiceEngine:
         self._wake_recognizer = None
         self._whisper_model = None
         self._init_models()
+
+    @property
+    def is_wake_word_enabled(self) -> bool:
+        """Return True if wake-word detection is currently active."""
+        return self._wake_word_enabled
+
+    def set_wake_word_enabled(self, enabled: bool) -> None:
+        """Enable or disable active wake-word spotting from the microphone."""
+        logger.info("Wake word detection toggled: enabled=%s", enabled)
+        self._wake_word_enabled = enabled
+        if not enabled:
+            self.state = VoiceState.IDLE
+            self._command_audio_buffer.clear()
+            if self._wake_recognizer:
+                self._wake_recognizer.Reset()
+        else:
+            self.state = VoiceState.LISTENING_FOR_WAKE_WORD
+            self._mute_until = time.monotonic() + 0.2
+
+    def play_chime(self) -> None:
+        """Play wake acknowledgement chime asynchronously and mute mic during playback."""
+        if not self.chime_path or not os.path.exists(self.chime_path):
+            return
+
+        # Suppress mic processing for 250ms so chime is not ingested as speech
+        self.mute_for(0.25)
+
+        def _play() -> None:
+            try:
+                player = shutil.which("paplay") or shutil.which("pw-play") or shutil.which("aplay")
+                if player:
+                    subprocess.run(
+                        [player, self.chime_path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
+            except Exception as exc:
+                logger.debug("Failed to play wake chime: %s", exc)
+
+        threading.Thread(target=_play, daemon=True).start()
 
     def _init_models(self) -> None:
         """Load Vosk for low-CPU wake-word spotting and Whisper for multilingual STT."""
@@ -222,6 +268,10 @@ class VoiceEngine:
 
         Returns recognized command string when a command cycle completes, else None.
         """
+        # Return immediately if wake-word detection is disabled
+        if not self._wake_word_enabled and self.state != VoiceState.RECORDING_COMMAND:
+            return None
+
         now = time.monotonic()
 
         # Suppress processing while TTS is speaking or during acoustic cooldown
@@ -283,7 +333,8 @@ class VoiceEngine:
 
     def _trigger_wake(self) -> None:
         """Handle wake-word detection event."""
-        logger.info("Wake word detected! Activating multilingual command recording...")
+        logger.info("Wake word detected! Playing chime and activating command recording...")
+        self.play_chime()
         self.state = VoiceState.RECORDING_COMMAND
         self._command_start_time = time.monotonic()
         self._last_speech_time = time.monotonic()
