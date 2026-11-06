@@ -1,6 +1,6 @@
 """Compact circular Alexa lockscreen overlay widget.
 
-Renders an antialiased, glowing Alexa icon at the top of the screen with
+Renders an antialiased, glowing Alexa emblem at the top of the screen with
 animated state pulses (Idle, Listening, Processing, Responding) and playback badges.
 """
 
@@ -34,7 +34,7 @@ class CircleState(Enum):
 class GlowingCircle(QWidget):
     """A compact glowing circular Alexa emblem with animated pulses and light sweeps."""
 
-    def __init__(self, parent: Optional[QWidget] = None, diameter: int = 52) -> None:
+    def __init__(self, parent: Optional[QWidget] = None, diameter: int = 50) -> None:
         super().__init__(parent)
         self.diameter = diameter
         self.state = CircleState.IDLE
@@ -69,7 +69,7 @@ class GlowingCircle(QWidget):
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
-        """Draw the compact glowing ring, inner disc, and the Alexa emblem icon."""
+        """Draw the compact glowing ring, inner disc, and the authentic Alexa speech-bubble emblem."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
@@ -79,28 +79,28 @@ class GlowingCircle(QWidget):
 
         pulse_factor = 0.5 + 0.5 * math.sin(self.pulse_phase)
 
-        # Color palette
+        # Color palette based on state
         if self.state == CircleState.LISTENING:
             glow_color = QColor(0, 212, 255, int(180 + 75 * pulse_factor))
             ring_color = QColor(0, 190, 255)
-            emblem_color = QColor(0, 230, 255)
-            ring_width = 4.0
+            emblem_color = QColor(0, 235, 255)
+            ring_width = 3.5
         elif self.state == CircleState.PROCESSING:
             glow_color = QColor(138, 43, 226, int(180 + 75 * pulse_factor))
             ring_color = QColor(180, 100, 255)
             emblem_color = QColor(210, 150, 255)
-            ring_width = 4.5
+            ring_width = 4.0
         elif self.state == CircleState.RESPONDING:
             glow_color = QColor(0, 255, 170, int(200 + 55 * pulse_factor))
             ring_color = QColor(0, 230, 140)
             emblem_color = QColor(0, 255, 180)
-            ring_width = 4.0
+            ring_width = 3.5
         else:
             # IDLE: Ambient dark azure
-            glow_color = QColor(0, 140, 255, 70)
-            ring_color = QColor(0, 160, 240, 180)
-            emblem_color = QColor(0, 200, 255, 210)
-            ring_width = 3.0
+            glow_color = QColor(0, 140, 255, 60)
+            ring_color = QColor(0, 160, 240, 160)
+            emblem_color = QColor(0, 210, 255, 220)
+            ring_width = 2.5
 
         # 1. Soft outer glow halo
         glow_radius = radius + 6.0
@@ -147,42 +147,52 @@ class GlowingCircle(QWidget):
         else:
             painter.drawEllipse(ring_rect)
 
-        # 4. Render Iconic Alexa Emblem (Speech-bubble loop) inside the disc
-        emblem_pen = QPen(emblem_color, 2.5)
-        emblem_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        emblem_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(emblem_pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
+        # 4. Render Authentic Alexa Speech-Bubble Icon
+        # Smooth circular speech bubble with rounded wedge notch at bottom-right (~4:30)
+        emblem_scale = (radius * 0.52) / 40.0
+        painter.save()
+        painter.translate(center_x, center_y)
+        painter.scale(emblem_scale, emblem_scale)
 
-        emblem_r = radius * 0.44
-        emblem_rect = QRectF(center_x - emblem_r, center_y - emblem_r - 1.0, emblem_r * 2, emblem_r * 2)
+        path = QPainterPath()
+        # Draw outer contour of Alexa speech bubble centered around (0, 0)
+        # Main circle with notch at 45 degrees below horizontal
+        path.moveTo(0, -32)
+        path.cubicTo(17.67, -32, 32, -17.67, 32, 0)
+        path.cubicTo(32, 10.5, 26.9, 19.8, 19.0, 25.5)
+        path.lineTo(26.0, 32.5)  # Speech bubble tip
+        path.lineTo(17.0, 29.5)  # Return to bubble contour
+        path.cubicTo(12.2, 31.2, 6.3, 32, 0, 32)
+        path.cubicTo(-17.67, 32, -32, 17.67, -32, 0)
+        path.cubicTo(-32, -17.67, -17.67, -32, 0, -32)
+        path.closeSubpath()
 
-        # Alexa speech bubble arc (approx 300 degrees from 140 to 80 deg)
-        painter.drawArc(emblem_rect, int(-40 * 16), int(310 * 16))
+        # Inner cutout circle
+        inner_path = QPainterPath()
+        inner_path.addEllipse(QPointF(0, 0), 18, 18)
+        alexa_emblem = path.subtracted(inner_path)
 
-        # Bottom-right tail notch of the speech bubble
-        tail_start_x = center_x + emblem_r * math.cos(math.radians(40))
-        tail_start_y = center_y - 1.0 + emblem_r * math.sin(math.radians(40))
-        tail_tip_x = center_x + emblem_r * 1.35
-        tail_tip_y = center_y + emblem_r * 1.05
-        painter.drawLine(QPointF(tail_start_x, tail_start_y), QPointF(tail_tip_x, tail_tip_y))
+        painter.setBrush(QBrush(emblem_color))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawPath(alexa_emblem)
+        painter.restore()
 
 
 class AlexaLockscreenWidget(QWidget):
-    """Compact always-on-top transparent lockscreen overlay positioned at top-center."""
+    """Top-anchored transparent lockscreen overlay widget."""
 
     state_changed_signal = pyqtSignal(object)
     status_text_signal = pyqtSignal(str, int)
 
-    def __init__(self, diameter: int = 52, auto_hide_idle: bool = False) -> None:
+    def __init__(self, diameter: int = 50, auto_hide_idle: bool = False) -> None:
         super().__init__()
         self.auto_hide_idle = auto_hide_idle
 
-        # Frameless, translucent, always-on-top window
+        # Frameless, translucent, stays-on-top, click-through window
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
+            | Qt.WindowType.ToolTip
             | Qt.WindowType.BypassWindowManagerHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -201,8 +211,8 @@ class AlexaLockscreenWidget(QWidget):
                 font-family: 'Inter', 'Noto Sans', sans-serif;
                 font-size: 11px;
                 font-weight: 600;
-                background-color: rgba(12, 16, 26, 220);
-                border: 1px solid rgba(0, 212, 255, 120);
+                background-color: rgba(10, 14, 24, 230);
+                border: 1px solid rgba(0, 212, 255, 140);
                 border-radius: 9px;
                 padding: 4px 12px;
             }
@@ -211,10 +221,10 @@ class AlexaLockscreenWidget(QWidget):
         self.label.hide()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setContentsMargins(0, 12, 0, 6)
         layout.setSpacing(4)
-        layout.addWidget(self.circle, alignment=Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(self.label, alignment=Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.circle, alignment=Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.label, alignment=Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
 
         # Text auto-reset timer
         self._text_timer = QTimer(self)
@@ -228,14 +238,13 @@ class AlexaLockscreenWidget(QWidget):
         self.center_on_screen()
 
     def center_on_screen(self) -> None:
-        """Position the widget near the top center of the primary display."""
+        """Position the widget pinned at the top-center of the screen."""
         screen = QApplication.primaryScreen()
         if screen:
             screen_geom = screen.geometry()
-            self.adjustSize()
-            x = int(screen_geom.x() + (screen_geom.width() - self.width()) / 2)
-            y = int(screen_geom.y() + 28)  # Positioned at top of screen
-            self.move(x, y)
+            # Set window width to screen width, height to 110px anchored at y=0
+            # This ensures KWin Wayland positions it at the top of the monitor without centering
+            self.setGeometry(screen_geom.x(), screen_geom.y(), screen_geom.width(), 120)
 
     @pyqtSlot(object)
     def _handle_state_changed(self, state: CircleState) -> None:
@@ -256,8 +265,6 @@ class AlexaLockscreenWidget(QWidget):
 
         self.label.setText(text)
         self.label.show()
-        self.adjustSize()
-        self.center_on_screen()
         if self.auto_hide_idle:
             self.show()
 
@@ -268,8 +275,6 @@ class AlexaLockscreenWidget(QWidget):
         """Hide status text and return circle to IDLE."""
         self.label.hide()
         self.circle.set_state(CircleState.IDLE)
-        self.adjustSize()
-        self.center_on_screen()
         if self.auto_hide_idle:
             self.hide()
 

@@ -155,8 +155,21 @@ def test_what_is_playing_intents(parser):
         assert res.intent == IntentType.WHAT_IS_PLAYING, f"Failed for '{text}'"
 
 
+def test_fallback_song_search_intents(parser):
+    # Direct song names without "play" (including Hindi/regional songs)
+    res1 = parser.parse("channa mere ya")
+    assert res1.intent == IntentType.SEARCH_AND_PLAY
+    assert res1.query == "channa mere ya"
+
+    res2 = parser.parse("kesariya")
+    assert res2.intent == IntentType.SEARCH_AND_PLAY
+    assert res2.query == "kesariya"
+
+    res3 = parser.parse("tum hi ho")
+    assert res3.intent == IntentType.SEARCH_AND_PLAY
+    assert res3.query == "tum hi ho"
+
+
 def test_unknown_or_empty_intents(parser):
     assert parser.parse("").intent == IntentType.UNKNOWN
     assert parser.parse("   ").intent == IntentType.UNKNOWN
-    assert parser.parse("what is the weather today").intent == IntentType.UNKNOWN
-    assert parser.parse("tell me a joke").intent == IntentType.UNKNOWN

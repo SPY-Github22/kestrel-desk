@@ -131,6 +131,6 @@ def test_daemon_command_what_is_playing(mock_components):
 def test_daemon_command_unknown(mock_components):
     daemon, mock_spotify, mock_tts, mock_widget = mock_components
 
-    daemon.process_command("how is the weather outside")
+    daemon.process_command("")
     mock_tts.speak.assert_called_with("Sorry, I didn't catch that", non_blocking=True)
     mock_widget.show_status.assert_called_with("Sorry, I didn't catch that", state=CircleState.IDLE, duration_sec=4.0)

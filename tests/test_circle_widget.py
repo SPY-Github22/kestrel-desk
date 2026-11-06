@@ -15,11 +15,11 @@ def qapp():
 
 
 def test_glowing_circle_initialization(qapp):
-    circle = GlowingCircle(diameter=52)
-    assert circle.diameter == 52
+    circle = GlowingCircle(diameter=50)
+    assert circle.diameter == 50
     assert circle.state == CircleState.IDLE
-    assert circle.width() == 68
-    assert circle.height() == 68
+    assert circle.width() == 66
+    assert circle.height() == 66
 
     # Test state changes
     circle.set_state(CircleState.LISTENING)

@@ -255,4 +255,16 @@ class IntentParser:
                     query=query,
                 )
 
-        return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
+        # ---------------------------------------------------------------------
+        # Universal Fallback for Hindi / Regional / Direct Song Names:
+        # If the user spoke words that weren't volume/pause/mute, treat as track search!
+        # ---------------------------------------------------------------------
+        candidate_query = re.sub(r"^(?:search\s+for|search|find|get|give\s+me|song|track)\s+", "", normalized).strip()
+        if candidate_query and len(candidate_query) > 1:
+            return ParsedIntent(
+                intent=IntentType.SEARCH_AND_PLAY,
+                raw_text=raw_transcript,
+                query=candidate_query,
+            )
+
+        return ParsedIntent(intent=IntentType.PLAY, raw_text=raw_transcript)
