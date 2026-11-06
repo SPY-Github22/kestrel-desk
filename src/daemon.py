@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import QApplication
 from src.circle_widget import AlexaLockscreenWidget, CircleState
 from src.intent_parser import IntentParser, IntentType, ParsedIntent
 from src.spotify_controller import SpotifyController
+from src.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
 from src.voice_engine import TTSFeedback, VoiceEngine
 
 logger = logging.getLogger("mini_alexa")
@@ -38,6 +39,8 @@ class MiniAlexaDaemon:
         intent_parser: Optional[IntentParser] = None,
         tts: Optional[TTSFeedback] = None,
         widget: Optional[AlexaLockscreenWidget] = None,
+        tray_icon: Optional[MiniAlexaTrayIcon] = None,
+        lockscreen_monitor: Optional[LockscreenMonitor] = None,
         model_path: Optional[str] = None,
         enable_tts: bool = True,
     ) -> None:
@@ -45,7 +48,13 @@ class MiniAlexaDaemon:
         self.parser = intent_parser or IntentParser()
         self.tts = tts or TTSFeedback()
         self.widget = widget
+        self.tray = tray_icon
+        self.lockscreen_monitor = lockscreen_monitor
         self.enable_tts = enable_tts
+
+        if self.lockscreen_monitor:
+            self.lockscreen_monitor.lock_state_changed.connect(self._on_lock_state_changed)
+            self._on_lock_state_changed(self.lockscreen_monitor.is_locked)
 
         # Initialize VoiceEngine with event callbacks
         kwargs = {}
@@ -60,23 +69,40 @@ class MiniAlexaDaemon:
             **kwargs,
         )
 
+    def _on_lock_state_changed(self, is_locked: bool) -> None:
+        """Show overlay on lockscreen; keep screen clean while on the desktop."""
+        if not self.widget:
+            return
+        if is_locked:
+            logger.info("Screen is locked. Showing Alexa overlay.")
+            self.widget.show()
+        else:
+            logger.info("Screen is unlocked. Keeping desktop clean (overlay hidden).")
+            self.widget.hide()
+
     def on_wake_detected(self) -> None:
         """Triggered immediately when wake word ('Alexa') is recognized."""
         logger.info("Wake word detected! Activating listening state...")
-        if self.widget:
+        if self.widget and (self.lockscreen_monitor is None or self.lockscreen_monitor.is_locked):
             self.widget.update_state(CircleState.LISTENING)
+        if self.tray:
+            self.tray.update_state(CircleState.LISTENING)
 
     def on_listening_timeout(self) -> None:
         """Triggered if user stopped speaking or remained silent."""
         logger.info("Listening window timed out without valid speech.")
-        if self.widget:
+        if self.widget and (self.lockscreen_monitor is None or self.lockscreen_monitor.is_locked):
             self.widget.update_state(CircleState.IDLE)
+        if self.tray:
+            self.tray.update_state(CircleState.IDLE)
 
     def on_command_captured(self, raw_transcript: str) -> None:
         """Triggered when user finishes speaking a command utterance."""
         logger.info("Raw transcript captured: '%s'", raw_transcript)
-        if self.widget:
+        if self.widget and (self.lockscreen_monitor is None or self.lockscreen_monitor.is_locked):
             self.widget.update_state(CircleState.PROCESSING)
+        if self.tray:
+            self.tray.update_state(CircleState.PROCESSING)
 
         # Dispatch command processing in a worker thread so UI never blocks
         threading.Thread(
@@ -168,8 +194,10 @@ class MiniAlexaDaemon:
     def _notify(self, message: str, state: CircleState) -> None:
         """Display visual badge on the lockscreen widget and speak aloud via TTS."""
         logger.info("Notification: %s", message)
-        if self.widget:
+        if self.widget and (self.lockscreen_monitor is None or self.lockscreen_monitor.is_locked):
             self.widget.show_status(message, state=state, duration_sec=4.0)
+        if self.tray:
+            self.tray.update_state(state)
 
         if self.enable_tts:
             self.tts.speak(message, non_blocking=True)
@@ -187,6 +215,7 @@ class MiniAlexaDaemon:
 
 def main() -> None:
     """CLI entry point for running the Mini Alexa daemon."""
+    import os
     parser = argparse.ArgumentParser(description="Mini Alexa Lockscreen Daemon")
     parser.add_argument("--headless", action="store_true", help="Run without graphical overlay widget")
     parser.add_argument("--no-tts", action="store_true", help="Disable spoken voice feedback")
@@ -203,11 +232,35 @@ def main() -> None:
         app = QApplication(sys.argv)
 
     widget = None
+    tray = None
+    monitor = None
     if not args.headless:
         widget = AlexaLockscreenWidget()
-        widget.show()
+        monitor = LockscreenMonitor()
 
-    daemon = MiniAlexaDaemon(widget=widget, enable_tts=not args.no_tts)
+        # Hide floating widget on desktop by default; only show on lockscreen
+        if not monitor.is_locked:
+            widget.hide()
+        else:
+            widget.show()
+
+        icon_path = os.path.join(_PROJECT_ROOT, "assets", "alexa.png")
+        tray = MiniAlexaTrayIcon(
+            icon_path=icon_path,
+            on_toggle_overlay=lambda: widget.show() if widget.isHidden() else widget.hide(),
+            on_quit=QApplication.quit,
+        )
+        tray.show()
+
+    daemon = MiniAlexaDaemon(
+        widget=widget,
+        tray_icon=tray,
+        lockscreen_monitor=monitor,
+        enable_tts=not args.no_tts,
+    )
+    if tray:
+        tray._on_open_spotify = lambda: daemon.spotify.ensure_running()
+
     daemon.start()
 
     # Handle system termination signals gracefully

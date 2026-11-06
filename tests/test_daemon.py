@@ -134,3 +134,26 @@ def test_daemon_command_unknown(mock_components):
     daemon.process_command("")
     mock_tts.speak.assert_called_with("Sorry, I didn't catch that", non_blocking=True)
     mock_widget.show_status.assert_called_with("Sorry, I didn't catch that", state=CircleState.IDLE, duration_sec=4.0)
+
+
+def test_daemon_lockscreen_transition():
+    mock_widget = MagicMock()
+    mock_monitor = MagicMock()
+    mock_monitor.is_locked = False
+
+    daemon = MiniAlexaDaemon(
+        widget=mock_widget,
+        lockscreen_monitor=mock_monitor,
+        model_path="/nonexistent/model",
+    )
+
+    # Initial state should hide widget on desktop
+    mock_widget.hide.assert_called()
+
+    # When screen locks
+    daemon._on_lock_state_changed(True)
+    mock_widget.show.assert_called()
+
+    # When screen unlocks
+    daemon._on_lock_state_changed(False)
+    assert mock_widget.hide.call_count >= 2
