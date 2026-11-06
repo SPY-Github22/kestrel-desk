@@ -28,6 +28,7 @@ class IntentType(Enum):
     TOGGLE_MUTE = auto()
     SEARCH_AND_PLAY = auto()
     PLAY_PLAYLIST = auto()
+    PLAY_RANDOM_MUSIC = auto()
     NEXT_VIDEO = auto()
     PREVIOUS_VIDEO = auto()
     NEXT_PLAYLIST = auto()
@@ -243,11 +244,39 @@ class IntentParser:
             return ParsedIntent(intent=IntentType.PAUSE, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
+        # Playback: Random Music Stream (Hindi / English / Auto)
+        # ---------------------------------------------------------------------
+        # Hindi / Bollywood random music
+        if re.match(
+            r"^(?:(?:play|start|put\s+on)\s+)?(?:some\s+|random\s+)?(?:hindi|bollywood|punjabi|desi|indian)\s+(?:music|songs?|gaane|gana|gaana|tunes?|tracks?)(?:\s+in\s+hindi)?$"
+            r"|^(?:kuch|koi)?\s*(?:gaane|gaana|gana|geet|music)\s*(?:bajao|lagao|sunao)$"
+            r"|^(?:bajao|lagao|sunao)\s+(?:kuch|koi)?\s*(?:gaane|gaana|gana|geet|music)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.PLAY_RANDOM_MUSIC, raw_text=raw_transcript, query="hindi")
+
+        # English random music
+        if re.match(
+            r"^(?:(?:play|start|put\s+on)\s+)?(?:some\s+|random\s+)?english\s+(?:music|songs?|tunes?|tracks?)(?:\s+in\s+english)?$"
+            r"|^(?:(?:play|start|put\s+on)\s+)?(?:some\s+|random\s+)?(?:music|songs?|tunes?|tracks?)\s+in\s+english$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.PLAY_RANDOM_MUSIC, raw_text=raw_transcript, query="english")
+
+        # Generic random music / shuffle
+        if re.match(
+            r"^(?:(?:play|start|put\s+on)\s+)?(?:some\s+|random\s+)(?:music|songs?|tunes?|tracks?)$"
+            r"|^(?:play\s+music|play\s+songs|play\s+something|play\s+anything|shuffle\s+music|shuffle\s+some\s+music)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.PLAY_RANDOM_MUSIC, raw_text=raw_transcript, query="auto")
+
+        # ---------------------------------------------------------------------
         # Playback: Plain Play / Resume
         # ---------------------------------------------------------------------
         if re.match(
-            r"^(?:(?:play|resume|unpause|start|continue)(?:\s+(?:the|this|some|a)?\s*(?:music|song|track|playback|audio|it|playing))?"
-            r"|keep\s+playing|play\s+something|play\s+anything)$",
+            r"^(?:resume|unpause|continue|keep\s+playing)(?:\s+(?:the|this|some|a)?\s*(?:music|song|track|playback|audio|it|playing))?$"
+            r"|^play(?:\s+(?:the|this|a)?\s*(?:music|song|track|playback|audio|it))?$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.PLAY, raw_text=raw_transcript)

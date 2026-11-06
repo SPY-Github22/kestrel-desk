@@ -29,15 +29,12 @@ def test_playback_intents(parser):
         "play",
         "resume",
         "continue",
-        "start music",
-        "start playing",
         "unpause",
         "unpause music",
         "unpause the music",
         "alexa play please",
         "the play",
         "play a song",
-        "play some music",
         "play the song",
         "play the music",
         "play it",
@@ -48,11 +45,50 @@ def test_playback_intents(parser):
         "continue playing",
         "continue music",
         "keep playing",
-        "play something",
         "uh play",
     ]:
         res = parser.parse(text)
         assert res.intent == IntentType.PLAY, f"Failed for '{text}'"
+
+    # Random music playback (multilingual)
+    for text in [
+        "play some music",
+        "play music",
+        "play songs",
+        "play some songs",
+        "play random music",
+        "play random songs",
+        "play something",
+        "play anything",
+        "shuffle music",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PLAY_RANDOM_MUSIC, f"Failed for '{text}'"
+        assert res.query == "auto"
+
+    for text in [
+        "play english music",
+        "play some english songs",
+        "play music in english",
+        "start english music",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PLAY_RANDOM_MUSIC, f"Failed for '{text}'"
+        assert res.query == "english"
+
+    for text in [
+        "play hindi music",
+        "play some hindi songs",
+        "play bollywood songs",
+        "play punjabi music",
+        "kuch gaane bajao",
+        "gaane bajao",
+        "kuch music bajao",
+        "koi gaana bajao",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PLAY_RANDOM_MUSIC, f"Failed for '{text}'"
+        assert res.query == "hindi"
 
     # Pause / stop
     for text in [

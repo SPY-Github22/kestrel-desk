@@ -171,7 +171,15 @@ class MiniAlexaDaemon:
             self._notify(response_text, CircleState.RESPONDING)
             self.spotify.search_and_play_playlist(parsed.query)
 
-        # 3. Plain Play / Resume
+        # 3. Play Random Music (Hindi / English / Auto)
+        elif parsed.intent == IntentType.PLAY_RANDOM_MUSIC:
+            self._was_playing_before_wake = False
+            lang = parsed.query or "auto"
+            name, resolved_lang = self.spotify.play_random_music(language=lang)
+            text = f"Playing {name}" if name else f"Playing {resolved_lang} music"
+            self._notify(text, CircleState.RESPONDING)
+
+        # 4. Plain Play / Resume
         elif parsed.intent == IntentType.PLAY:
             self._was_playing_before_wake = False
             self._notify("Resuming Spotify", CircleState.RESPONDING)

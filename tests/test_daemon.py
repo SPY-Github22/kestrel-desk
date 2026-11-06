@@ -77,6 +77,28 @@ def test_daemon_command_play_playlist(mock_components):
     mock_tts.speak.assert_called_with("Playing playlist arijit singh", non_blocking=True)
 
 
+def test_daemon_command_play_random_music(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    # Random music in Hindi
+    mock_spotify.play_random_music.return_value = ("Bollywood Top 50", "Hindi")
+    daemon.process_command("kuch gaane bajao")
+    mock_spotify.play_random_music.assert_called_with(language="hindi")
+    mock_tts.speak.assert_called_with("Playing Bollywood Top 50", non_blocking=True)
+
+    # Random music in English
+    mock_spotify.play_random_music.return_value = ("Today's Top Hits", "English")
+    daemon.process_command("play some english songs")
+    mock_spotify.play_random_music.assert_called_with(language="english")
+    mock_tts.speak.assert_called_with("Playing Today's Top Hits", non_blocking=True)
+
+    # Random music auto
+    mock_spotify.play_random_music.return_value = ("Global Top 50", "English")
+    daemon.process_command("play some music")
+    mock_spotify.play_random_music.assert_called_with(language="auto")
+    mock_tts.speak.assert_called_with("Playing Global Top 50", non_blocking=True)
+
+
 def test_daemon_command_playback_controls(mock_components):
     daemon, mock_spotify, mock_tts, mock_widget = mock_components
 

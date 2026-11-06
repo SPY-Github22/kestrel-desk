@@ -289,3 +289,25 @@ def test_video_controls(mock_bus):
 
         assert controller.video_previous() is True
         mock_player_iface.Previous.assert_called_once()
+
+
+def test_play_random_music(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    with patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
+         patch.object(controller, "minimize_window_async"):
+
+        # Hindi pool
+        name_hi, lang_hi = controller.play_random_music(language="hindi")
+        assert lang_hi == "Hindi"
+        assert any(name_hi == p[0] for p in controller.HINDI_RANDOM_POOLS)
+        assert mock_open.called
+
+        # English pool
+        name_en, lang_en = controller.play_random_music(language="english")
+        assert lang_en == "English"
+        assert any(name_en == p[0] for p in controller.ENGLISH_RANDOM_POOLS)
+
+        # Auto pool
+        name_auto, lang_auto = controller.play_random_music(language="auto")
+        assert lang_auto in ("Hindi", "English")

@@ -753,3 +753,55 @@ class SpotifyController:
         except Exception as exc:
             logger.error("Error executing video Previous on %s: %s", player_bus_name, exc)
             return False
+
+    # -------------------------------------------------------------------------
+    # Multilingual Random Music Pools
+    # -------------------------------------------------------------------------
+
+    HINDI_RANDOM_POOLS = [
+        ("Bollywood Top 50", "spotify:playlist:4nNVfQ9eWidZXkBKZN5li4"),
+        ("Hindi Hits", "spotify:playlist:37i9dQZF1DX0XUfTFmNBRM"),
+        ("Bollywood Butter", "spotify:playlist:37i9dQZF1DWZNJXX2UeBij"),
+        ("Hot Hits Hindi", "spotify:playlist:37i9dQZF1DXdFesNN9TzQT"),
+        ("Punjabi 101", "spotify:playlist:37i9dQZF1DX5cZuAhlNjGz"),
+        ("Romantic Hindi Hits", "spotify:playlist:37i9dQZF1DWVqfgj8NZEp1"),
+    ]
+
+    ENGLISH_RANDOM_POOLS = [
+        ("Today's Top Hits", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
+        ("Mega Hit Mix", "spotify:playlist:37i9dQZF1DXbYM3nMM0oPk"),
+        ("Global Top 50", "spotify:playlist:37i9dQZF1DX0KBkV284v1O"),
+        ("Pop Rising", "spotify:playlist:37i9dQZF1DWUa8ZRTfalHk"),
+        ("Chill Hits", "spotify:playlist:37i9dQZF1DX4WYpdgoIcn6"),
+        ("All Out 2010s", "spotify:playlist:37i9dQZF1DX5Ejj0EkURtP"),
+    ]
+
+    def play_random_music(self, language: str = "auto") -> Tuple[str, str]:
+        """Play a random curated playlist from English or Hindi pools.
+
+        Returns (playlist_title, resolved_language).
+        """
+        import random
+
+        if not self.ensure_running():
+            return "", ""
+
+        lang = language.lower().strip()
+        if lang == "hindi":
+            pool = self.HINDI_RANDOM_POOLS
+            resolved_lang = "Hindi"
+        elif lang == "english":
+            pool = self.ENGLISH_RANDOM_POOLS
+            resolved_lang = "English"
+        else:
+            resolved_lang = random.choice(["Hindi", "English"])
+            pool = self.HINDI_RANDOM_POOLS if resolved_lang == "Hindi" else self.ENGLISH_RANDOM_POOLS
+
+        chosen_name, chosen_uri = random.choice(pool)
+        logger.info("Playing random %s music: '%s' (%s)", resolved_lang, chosen_name, chosen_uri)
+        self.open_uri(chosen_uri)
+        time.sleep(0.4)
+        if self.get_playback_status() != "Playing":
+            self.play()
+        self.minimize_window_async(delay_sec=0.8)
+        return chosen_name, resolved_lang
