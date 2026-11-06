@@ -56,6 +56,9 @@ class MiniAlexaDaemon:
             self.lockscreen_monitor.lock_state_changed.connect(self._on_lock_state_changed)
             self._on_lock_state_changed(self.lockscreen_monitor.is_locked)
 
+        if self.tray:
+            self.tray._on_toggle_wake_word = self.set_wake_word_enabled
+
         # Initialize VoiceEngine with event callbacks
         kwargs = {}
         if model_path:
@@ -69,6 +72,13 @@ class MiniAlexaDaemon:
             **kwargs,
         )
 
+    def set_wake_word_enabled(self, enabled: bool) -> None:
+        """Enable or pause wake word spotting."""
+        logger.info("Setting daemon wake word enabled: %s", enabled)
+        self.voice_engine.set_wake_word_enabled(enabled)
+        if self.tray and self.tray._wake_word_enabled != enabled:
+            self.tray.set_wake_word_enabled(enabled)
+
     def _on_lock_state_changed(self, is_locked: bool) -> None:
         """Show overlay on lockscreen; keep screen clean while on the desktop."""
         if not self.widget:
@@ -76,6 +86,7 @@ class MiniAlexaDaemon:
         if is_locked:
             logger.info("Screen is locked. Showing Alexa overlay.")
             self.widget.show()
+            self.widget.center_on_screen()
         else:
             logger.info("Screen is unlocked. Keeping desktop clean (overlay hidden).")
             self.widget.hide()
@@ -259,6 +270,7 @@ def main() -> None:
         enable_tts=not args.no_tts,
     )
     if tray:
+        tray._on_toggle_wake_word = daemon.set_wake_word_enabled
         tray._on_open_spotify = lambda: daemon.spotify.ensure_running()
 
     daemon.start()

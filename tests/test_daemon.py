@@ -157,3 +157,19 @@ def test_daemon_lockscreen_transition():
     # When screen unlocks
     daemon._on_lock_state_changed(False)
     assert mock_widget.hide.call_count >= 2
+
+
+def test_daemon_wake_word_toggle():
+    mock_tray = MagicMock()
+    daemon = MiniAlexaDaemon(
+        tray_icon=mock_tray,
+        model_path="/nonexistent/model",
+    )
+
+    daemon.set_wake_word_enabled(False)
+    assert daemon.voice_engine.is_wake_word_enabled is False
+    mock_tray.set_wake_word_enabled.assert_called_with(False)
+
+    daemon.set_wake_word_enabled(True)
+    assert daemon.voice_engine.is_wake_word_enabled is True
+    mock_tray.set_wake_word_enabled.assert_called_with(True)
