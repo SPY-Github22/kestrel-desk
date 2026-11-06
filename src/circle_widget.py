@@ -1,7 +1,7 @@
-"""Circular Alexa-style lockscreen overlay widget.
+"""Compact circular Alexa lockscreen overlay widget.
 
-Renders an antialiased, glowing circular ring with animated state pulses
-(Idle, Listening, Processing, Responding) and displays live playback status.
+Renders an antialiased, glowing Alexa icon at the top of the screen with
+animated state pulses (Idle, Listening, Processing, Responding) and playback badges.
 """
 
 from __future__ import annotations
@@ -10,12 +10,10 @@ import math
 from enum import Enum, auto
 from typing import Optional
 
-from PyQt6.QtCore import QPoint, QRectF, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import (
     QBrush,
     QColor,
-    QFont,
-    QLinearGradient,
     QPainter,
     QPainterPath,
     QPen,
@@ -34,16 +32,17 @@ class CircleState(Enum):
 
 
 class GlowingCircle(QWidget):
-    """A glowing, pulsing circular ring mimicking the Alexa light ring."""
+    """A compact glowing circular Alexa emblem with animated pulses and light sweeps."""
 
-    def __init__(self, parent: Optional[QWidget] = None, diameter: int = 140) -> None:
+    def __init__(self, parent: Optional[QWidget] = None, diameter: int = 52) -> None:
         super().__init__(parent)
         self.diameter = diameter
         self.state = CircleState.IDLE
         self.pulse_phase = 0.0
         self.angle_offset = 0.0
 
-        self.setFixedSize(self.diameter + 40, self.diameter + 40)
+        self.padding = 16
+        self.setFixedSize(self.diameter + self.padding, self.diameter + self.padding)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
 
         # 60 FPS animation timer for smooth glow and rotation
@@ -70,7 +69,7 @@ class GlowingCircle(QWidget):
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
-        """Draw the antialiased glowing ring and inner disc."""
+        """Draw the compact glowing ring, inner disc, and the Alexa emblem icon."""
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
@@ -78,33 +77,35 @@ class GlowingCircle(QWidget):
         center_y = self.height() / 2.0
         radius = self.diameter / 2.0
 
-        # Determine color palette based on active state
         pulse_factor = 0.5 + 0.5 * math.sin(self.pulse_phase)
+
+        # Color palette
         if self.state == CircleState.LISTENING:
-            # Electric cyan / Alexa blue
             glow_color = QColor(0, 212, 255, int(180 + 75 * pulse_factor))
-            ring_color = QColor(0, 170, 255)
-            ring_width = 8.0
+            ring_color = QColor(0, 190, 255)
+            emblem_color = QColor(0, 230, 255)
+            ring_width = 4.0
         elif self.state == CircleState.PROCESSING:
-            # Deep purple / vibrant blue pulsing
             glow_color = QColor(138, 43, 226, int(180 + 75 * pulse_factor))
             ring_color = QColor(180, 100, 255)
-            ring_width = 9.0
+            emblem_color = QColor(210, 150, 255)
+            ring_width = 4.5
         elif self.state == CircleState.RESPONDING:
-            # Vibrant emerald green / teal confirmation
             glow_color = QColor(0, 255, 170, int(200 + 55 * pulse_factor))
             ring_color = QColor(0, 230, 140)
-            ring_width = 8.0
+            emblem_color = QColor(0, 255, 180)
+            ring_width = 4.0
         else:
-            # IDLE: Subtle ambient dark azure
-            glow_color = QColor(0, 100, 200, 60)
-            ring_color = QColor(0, 140, 220, 140)
-            ring_width = 5.0
+            # IDLE: Ambient dark azure
+            glow_color = QColor(0, 140, 255, 70)
+            ring_color = QColor(0, 160, 240, 180)
+            emblem_color = QColor(0, 200, 255, 210)
+            ring_width = 3.0
 
-        # 1. Draw outer soft glow halo
-        glow_radius = radius + 14.0
+        # 1. Soft outer glow halo
+        glow_radius = radius + 6.0
         radial = QRadialGradient(center_x, center_y, glow_radius)
-        radial.setColorAt(0.7, glow_color)
+        radial.setColorAt(0.65, glow_color)
         radial.setColorAt(1.0, QColor(0, 0, 0, 0))
         painter.setBrush(QBrush(radial))
         painter.setPen(Qt.PenStyle.NoPen)
@@ -115,16 +116,16 @@ class GlowingCircle(QWidget):
             int(glow_radius * 2),
         )
 
-        # 2. Draw dark inner disc
+        # 2. Dark inner disc
         inner_rect = QRectF(center_x - radius, center_y - radius, radius * 2, radius * 2)
         disc_gradient = QRadialGradient(center_x, center_y, radius)
-        disc_gradient.setColorAt(0.0, QColor(18, 22, 34, 235))
-        disc_gradient.setColorAt(1.0, QColor(10, 12, 20, 245))
+        disc_gradient.setColorAt(0.0, QColor(15, 20, 32, 245))
+        disc_gradient.setColorAt(1.0, QColor(8, 10, 18, 255))
         painter.setBrush(QBrush(disc_gradient))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(inner_rect)
 
-        # 3. Draw high-intensity glowing boundary ring
+        # 3. Outer glowing Alexa ring
         pen = QPen(ring_color, ring_width)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
@@ -146,18 +147,38 @@ class GlowingCircle(QWidget):
         else:
             painter.drawEllipse(ring_rect)
 
+        # 4. Render Iconic Alexa Emblem (Speech-bubble loop) inside the disc
+        emblem_pen = QPen(emblem_color, 2.5)
+        emblem_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        emblem_pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(emblem_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        emblem_r = radius * 0.44
+        emblem_rect = QRectF(center_x - emblem_r, center_y - emblem_r - 1.0, emblem_r * 2, emblem_r * 2)
+
+        # Alexa speech bubble arc (approx 300 degrees from 140 to 80 deg)
+        painter.drawArc(emblem_rect, int(-40 * 16), int(310 * 16))
+
+        # Bottom-right tail notch of the speech bubble
+        tail_start_x = center_x + emblem_r * math.cos(math.radians(40))
+        tail_start_y = center_y - 1.0 + emblem_r * math.sin(math.radians(40))
+        tail_tip_x = center_x + emblem_r * 1.35
+        tail_tip_y = center_y + emblem_r * 1.05
+        painter.drawLine(QPointF(tail_start_x, tail_start_y), QPointF(tail_tip_x, tail_tip_y))
+
 
 class AlexaLockscreenWidget(QWidget):
-    """Always-on-top transparent lockscreen overlay with glowing Alexa ring and text."""
+    """Compact always-on-top transparent lockscreen overlay positioned at top-center."""
 
     state_changed_signal = pyqtSignal(object)
     status_text_signal = pyqtSignal(str, int)
 
-    def __init__(self, diameter: int = 130, auto_hide_idle: bool = False) -> None:
+    def __init__(self, diameter: int = 52, auto_hide_idle: bool = False) -> None:
         super().__init__()
         self.auto_hide_idle = auto_hide_idle
 
-        # Setup frameless, translucent, always-on-top window flags
+        # Frameless, translucent, always-on-top window
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -178,20 +199,20 @@ class AlexaLockscreenWidget(QWidget):
             QLabel {
                 color: #FFFFFF;
                 font-family: 'Inter', 'Noto Sans', sans-serif;
-                font-size: 13px;
+                font-size: 11px;
                 font-weight: 600;
-                background-color: rgba(15, 20, 30, 210);
+                background-color: rgba(12, 16, 26, 220);
                 border: 1px solid rgba(0, 212, 255, 120);
-                border-radius: 12px;
-                padding: 6px 14px;
+                border-radius: 9px;
+                padding: 4px 12px;
             }
             """
         )
         self.label.hide()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(8)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(4)
         layout.addWidget(self.circle, alignment=Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.label, alignment=Qt.AlignmentFlag.AlignCenter)
 
@@ -207,13 +228,13 @@ class AlexaLockscreenWidget(QWidget):
         self.center_on_screen()
 
     def center_on_screen(self) -> None:
-        """Position the widget near the bottom center of the active display."""
+        """Position the widget near the top center of the primary display."""
         screen = QApplication.primaryScreen()
         if screen:
             screen_geom = screen.geometry()
             self.adjustSize()
             x = int(screen_geom.x() + (screen_geom.width() - self.width()) / 2)
-            y = int(screen_geom.y() + screen_geom.height() - self.height() - 80)
+            y = int(screen_geom.y() + 28)  # Positioned at top of screen
             self.move(x, y)
 
     @pyqtSlot(object)
