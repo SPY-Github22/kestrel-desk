@@ -1,7 +1,8 @@
 """Acoustic Voice Engine and TTS Feedback for Mini Alexa Lockscreen.
 
-Handles offline wake-word detection ("Alexa"), command transcription (Vosk),
-and acoustic spoken responses (espeak-ng), strictly without using any LLMs.
+Handles low-CPU wake-word detection ("Alexa" via Vosk) and high-accuracy
+multilingual acoustic speech-to-text (Whisper tiny) supporting all languages (Hindi, English, etc.)
+strictly without using any LLMs.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ import threading
 import time
 from enum import Enum, auto
 from typing import Callable, List, Optional
+
+import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +110,6 @@ class TTSFeedback:
             except Exception as exc:
                 logger.error("TTS wait error: %s", exc)
             finally:
-                # Small echo-dissipation pause to ensure microphone doesn't capture tail
                 time.sleep(0.4)
                 with self._lock:
                     self._is_speaking = False
@@ -122,7 +124,7 @@ class TTSFeedback:
 
 
 class VoiceEngine:
-    """Acoustic voice detector and command transcriber powered by Vosk."""
+    """Acoustic voice detector and multilingual command transcriber."""
 
     def __init__(
         self,
@@ -130,13 +132,13 @@ class VoiceEngine:
         sample_rate: int = 16000,
         wake_phrases: Optional[List[str]] = None,
         command_timeout: float = 4.0,
-        silence_timeout: float = 1.2,
+        silence_timeout: float = 1.0,
         tts_feedback: Optional[TTSFeedback] = None,
         on_wake_detected: Optional[Callable[[], None]] = None,
         on_command_captured: Optional[Callable[[str], None]] = None,
         on_listening_timeout: Optional[Callable[[], None]] = None,
     ) -> None:
-        """Initialize Vosk recognizers and audio processing state."""
+        """Initialize Vosk wake recognizer, Whisper multilingual STT, and audio state."""
         self.sample_rate = sample_rate
         self.model_path = model_path
         self.wake_phrases = wake_phrases or ["alexa", "hey alexa"]
@@ -151,7 +153,10 @@ class VoiceEngine:
         self.state = VoiceState.LISTENING_FOR_WAKE_WORD
         self._command_start_time: float = 0.0
         self._last_speech_time: float = 0.0
+        self._has_speech = False
+        self._command_audio_buffer = bytearray()
         self._mute_until: float = 0.0
+
         self._is_running = False
         self._audio_stream = None
         self._audio_queue: queue.Queue[bytes] = queue.Queue()
@@ -159,39 +164,41 @@ class VoiceEngine:
 
         self._model = None
         self._wake_recognizer = None
-        self._command_recognizer = None
+        self._whisper_model = None
         self._init_models()
+
+    def _init_models(self) -> None:
+        """Load Vosk for low-CPU wake-word spotting and Whisper for multilingual STT."""
+        # 1. Initialize Vosk keyword recognizer
+        if os.path.exists(self.model_path):
+            try:
+                import vosk
+
+                vosk.SetLogLevel(-1)
+                self._model = vosk.Model(self.model_path)
+                grammar_list = list(self.wake_phrases) + ["[unk]"]
+                self._wake_recognizer = vosk.KaldiRecognizer(
+                    self._model,
+                    float(self.sample_rate),
+                    json.dumps(grammar_list),
+                )
+            except Exception as exc:
+                logger.warning("Failed to initialize Vosk: %s", exc)
+
+        # 2. Initialize faster-whisper for all-language command recognition
+        try:
+            from faster_whisper import WhisperModel
+
+            self._whisper_model = WhisperModel("tiny", device="cpu", compute_type="int8")
+            logger.info("faster-whisper multilingual model loaded successfully.")
+        except Exception as exc:
+            logger.warning("Could not initialize faster-whisper: %s", exc)
 
     def mute_for(self, duration_sec: float) -> None:
         """Temporarily mute incoming microphone processing for duration_sec."""
         self._mute_until = max(self._mute_until, time.monotonic() + duration_sec)
         if self._wake_recognizer:
             self._wake_recognizer.Reset()
-
-    def _init_models(self) -> None:
-        """Load the offline Vosk acoustic model and create recognizers."""
-        if not os.path.exists(self.model_path):
-            logger.warning("Vosk acoustic model directory not found at: %s", self.model_path)
-            return
-
-        import vosk
-
-        vosk.SetLogLevel(-1)  # suppress verbose C++ debug logs
-        self._model = vosk.Model(self.model_path)
-
-        # Grammar-restricted recognizer for ultra-low CPU wake word spotting
-        grammar_list = list(self.wake_phrases) + ["[unk]"]
-        self._wake_recognizer = vosk.KaldiRecognizer(
-            self._model,
-            float(self.sample_rate),
-            json.dumps(grammar_list),
-        )
-
-        # Open-vocabulary recognizer for speech-to-text command transcription
-        self._command_recognizer = vosk.KaldiRecognizer(
-            self._model,
-            float(self.sample_rate),
-        )
 
     def process_audio_chunk(self, chunk: bytes) -> Optional[str]:
         """Process a single PCM 16kHz 16-bit mono audio chunk.
@@ -218,80 +225,93 @@ class VoiceEngine:
                 text = res.get("text", "").lower()
                 for phrase in self.wake_phrases:
                     if phrase in text:
-                        logger.info("Wake word detected: '%s'", phrase)
-                        self.state = VoiceState.RECORDING_COMMAND
-                        self._command_start_time = now
-                        self._last_speech_time = now
-                        self._command_recognizer.Reset()
-                        if self.on_wake_detected:
-                            self.on_wake_detected()
+                        self._trigger_wake()
                         return None
             else:
                 partial = json.loads(self._wake_recognizer.PartialResult())
                 p_text = partial.get("partial", "").lower()
                 for phrase in self.wake_phrases:
                     if phrase in p_text:
-                        logger.info("Wake word detected in partial stream: '%s'", phrase)
-                        self.state = VoiceState.RECORDING_COMMAND
-                        self._command_start_time = now
-                        self._last_speech_time = now
-                        self._wake_recognizer.Reset()
-                        self._command_recognizer.Reset()
-                        if self.on_wake_detected:
-                            self.on_wake_detected()
+                        self._trigger_wake()
                         return None
 
             return None
 
         # ---------------------------------------------------------------------
-        # Phase 2: Recording and Transcribing Command
+        # Phase 2: Recording Multilingual Audio for Command Utterance
         # ---------------------------------------------------------------------
         if self.state == VoiceState.RECORDING_COMMAND:
-            if not self._command_recognizer:
-                self.state = VoiceState.LISTENING_FOR_WAKE_WORD
-                return None
+            self._command_audio_buffer.extend(chunk)
 
-            # Check overall command timeout
-            if (now - self._command_start_time) > self.command_timeout:
-                logger.info("Command recording timed out after %.1fs", self.command_timeout)
-                final_res = json.loads(self._command_recognizer.FinalResult())
-                cmd_text = final_res.get("text", "").strip()
+            # Energy check to detect active voice
+            samples = np.frombuffer(chunk, dtype=np.int16)
+            if len(samples) > 0:
+                energy = float(np.mean(np.abs(samples)))
+                if energy > 350.0:
+                    self._last_speech_time = now
+                    self._has_speech = True
+
+            # Determine if utterance is ready to transcribe
+            is_timeout = (now - self._command_start_time) > self.command_timeout
+            is_silence_after_speech = self._has_speech and (now - self._last_speech_time) > self.silence_timeout and (now - self._command_start_time) > 1.2
+
+            if is_timeout or is_silence_after_speech:
+                cmd_text = self._transcribe_command_buffer()
                 self._finish_command(cmd_text)
                 return cmd_text if cmd_text else None
-
-            # Feed chunk to open-vocabulary recognizer
-            if self._command_recognizer.AcceptWaveform(chunk):
-                res = json.loads(self._command_recognizer.Result())
-                cmd_text = res.get("text", "").strip()
-                if cmd_text:
-                    self._finish_command(cmd_text)
-                    return cmd_text
-            else:
-                partial = json.loads(self._command_recognizer.PartialResult())
-                partial_text = partial.get("partial", "").strip()
-                if partial_text:
-                    self._last_speech_time = now
-                elif (now - self._last_speech_time) > self.silence_timeout and (
-                    now - self._command_start_time
-                ) > 1.5:
-                    # Trailing silence after speech detected -> end command capture early
-                    final_res = json.loads(self._command_recognizer.FinalResult())
-                    cmd_text = final_res.get("text", "").strip()
-                    self._finish_command(cmd_text)
-                    return cmd_text if cmd_text else None
 
             return None
 
         return None
 
+    def _trigger_wake(self) -> None:
+        """Handle wake-word detection event."""
+        logger.info("Wake word detected! Activating multilingual command recording...")
+        self.state = VoiceState.RECORDING_COMMAND
+        self._command_start_time = time.monotonic()
+        self._last_speech_time = time.monotonic()
+        self._has_speech = False
+        self._command_audio_buffer.clear()
+        if self._wake_recognizer:
+            self._wake_recognizer.Reset()
+        if self.on_wake_detected:
+            self.on_wake_detected()
+
+    def _transcribe_command_buffer(self) -> str:
+        """Transcribe accumulated audio buffer using Whisper across any language."""
+        if len(self._command_audio_buffer) < (self.sample_rate * 2 * 0.4):  # < 0.4s
+            return ""
+
+        raw_bytes = bytes(self._command_audio_buffer)
+        self._command_audio_buffer.clear()
+
+        if self._whisper_model:
+            try:
+                audio_np = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                segments, _ = self._whisper_model.transcribe(
+                    audio_np,
+                    beam_size=1,
+                    temperature=0.0,
+                    without_timestamps=True,
+                )
+                text = " ".join(seg.text for seg in segments).strip()
+                # Clean leading punctuation from Whisper (e.g. "... Channa Mereya")
+                text = text.lstrip(".,!?¡¿-—_ ").strip()
+                return text
+            except Exception as exc:
+                logger.error("Whisper transcription error: %s", exc)
+                return ""
+        return ""
+
     def _finish_command(self, cmd_text: str) -> None:
         """Reset state back to wake-word detection and trigger callback."""
         self.state = VoiceState.LISTENING_FOR_WAKE_WORD
+        self._command_audio_buffer.clear()
         if self._wake_recognizer:
             self._wake_recognizer.Reset()
 
         if cmd_text:
-            logger.info("Command captured: '%s'", cmd_text)
+            logger.info("Multilingual command captured: '%s'", cmd_text)
             if self.on_command_captured:
                 self.on_command_captured(cmd_text)
         else:

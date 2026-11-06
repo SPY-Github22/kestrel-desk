@@ -50,11 +50,8 @@ def test_voice_engine_suppression_while_speaking():
 
 def test_voice_engine_wake_detection():
     engine = VoiceEngine(model_path="/nonexistent/model")
-    # Mock internal recognizers
     mock_wake_rec = MagicMock()
-    mock_cmd_rec = MagicMock()
     engine._wake_recognizer = mock_wake_rec
-    engine._command_recognizer = mock_cmd_rec
 
     wake_called = []
     engine.on_wake_detected = lambda: wake_called.append(True)
@@ -69,15 +66,14 @@ def test_voice_engine_wake_detection():
     assert res is None
     assert engine.state == VoiceState.RECORDING_COMMAND
     assert len(wake_called) == 1
-    mock_cmd_rec.Reset.assert_called_once()
 
 
 def test_voice_engine_command_capture():
     engine = VoiceEngine(model_path="/nonexistent/model")
     mock_wake_rec = MagicMock()
-    mock_cmd_rec = MagicMock()
+    mock_whisper = MagicMock()
     engine._wake_recognizer = mock_wake_rec
-    engine._command_recognizer = mock_cmd_rec
+    engine._whisper_model = mock_whisper
 
     commands_captured = []
     engine.on_command_captured = lambda cmd: commands_captured.append(cmd)
@@ -87,35 +83,39 @@ def test_voice_engine_command_capture():
     engine._command_start_time = 100.0
     engine._last_speech_time = 100.0
 
-    # Simulate command "play hotel california" recognized
-    mock_cmd_rec.AcceptWaveform.return_value = True
-    mock_cmd_rec.Result.return_value = json.dumps({"text": "play hotel california"})
+    # Mock whisper transcribe returning "channa mere ya"
+    mock_segment = MagicMock()
+    mock_segment.text = "channa mere ya"
+    mock_whisper.transcribe.return_value = ([mock_segment], None)
 
-    dummy_chunk = b"\x00" * 3200
-    with patch("time.monotonic", return_value=101.0):
-        res = engine.process_audio_chunk(dummy_chunk)
+    # Feed enough audio (>0.4s) with simulated speech amplitude
+    speech_chunk = b"\x50\x05" * 8000  # amplitude ~1360
+    engine._command_audio_buffer.extend(speech_chunk)
 
-    assert res == "play hotel california"
+    with patch("time.monotonic", return_value=105.0):  # trigger timeout
+        res = engine.process_audio_chunk(speech_chunk)
+
+    assert res == "channa mere ya"
     assert engine.state == VoiceState.LISTENING_FOR_WAKE_WORD
-    assert commands_captured == ["play hotel california"]
+    assert commands_captured == ["channa mere ya"]
 
 
 def test_voice_engine_timeout():
     engine = VoiceEngine(model_path="/nonexistent/model", command_timeout=3.0)
     mock_wake_rec = MagicMock()
-    mock_cmd_rec = MagicMock()
+    mock_whisper = MagicMock()
     engine._wake_recognizer = mock_wake_rec
-    engine._command_recognizer = mock_cmd_rec
+    engine._whisper_model = mock_whisper
 
     timeouts = []
     engine.on_listening_timeout = lambda: timeouts.append(True)
 
     engine.state = VoiceState.RECORDING_COMMAND
     engine._command_start_time = 100.0
-    mock_cmd_rec.FinalResult.return_value = json.dumps({"text": ""})
+    mock_whisper.transcribe.return_value = ([], None)
 
     dummy_chunk = b"\x00" * 3200
-    with patch("time.monotonic", return_value=105.0):  # 5 seconds elapsed > 3.0s timeout
+    with patch("time.monotonic", return_value=105.0):  # 5s elapsed > 3.0s timeout
         res = engine.process_audio_chunk(dummy_chunk)
 
     assert res is None
