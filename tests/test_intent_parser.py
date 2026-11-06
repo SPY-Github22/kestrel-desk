@@ -106,6 +106,9 @@ def test_volume_intents(parser):
         "make it louder",
         "sound up",
         "boost volume",
+        "crank up volume",
+        "change volume",
+        "adjust volume",
     ]:
         res = parser.parse(text)
         assert res.intent == IntentType.VOLUME_UP, f"Failed for '{text}'"
@@ -122,6 +125,9 @@ def test_volume_intents(parser):
         "turn it down",
         "decrease the volume",
         "lower volume",
+        "drop volume",
+        "drop the volume",
+        "reduce volume",
         "quieter",
         "softer",
         "turn volume down",

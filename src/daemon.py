@@ -12,6 +12,7 @@ from pathlib import Path
 import signal
 import sys
 import threading
+import time
 from typing import Optional
 
 # Ensure project root is in sys.path
@@ -221,6 +222,13 @@ class MiniAlexaDaemon:
         # 13. Unrecognized command
         else:
             self._notify("Sorry, I didn't catch that", CircleState.IDLE)
+
+        # Resume playback if music was active before wake word ducking
+        if self._was_playing_before_wake:
+            self._was_playing_before_wake = False
+            if parsed.intent != IntentType.PAUSE:
+                time.sleep(0.3)
+                self.spotify.play()
 
     def _notify(self, message: str, state: CircleState) -> None:
         """Display visual badge on the lockscreen widget and speak aloud via TTS."""

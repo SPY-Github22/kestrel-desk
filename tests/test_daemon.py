@@ -117,6 +117,26 @@ def test_daemon_command_volume_controls(mock_components):
     mock_tts.speak.assert_called_with("Unmuted", non_blocking=True)
 
 
+def test_daemon_resumes_playback_after_volume_command(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    # Simulate music ducking on wake
+    daemon._was_playing_before_wake = True
+    daemon.process_command("volume up by 10")
+
+    mock_spotify.volume_up.assert_called_with(10)
+    mock_spotify.play.assert_called_once()
+    assert daemon._was_playing_before_wake is False
+
+    # Verify pause does not resume playback
+    mock_spotify.play.reset_mock()
+    daemon._was_playing_before_wake = True
+    daemon.process_command("pause")
+    mock_spotify.pause.assert_called_once()
+    mock_spotify.play.assert_not_called()
+    assert daemon._was_playing_before_wake is False
+
+
 def test_daemon_command_what_is_playing(mock_components):
     daemon, mock_spotify, mock_tts, mock_widget = mock_components
 
