@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import QApplication
 
 from src.circle_widget import AlexaLockscreenWidget, CircleState
 from src.intent_parser import IntentParser, IntentType, ParsedIntent
+from src.ipc_server import AlexaIPCServer
 from src.spotify_controller import SpotifyController
 from src.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
 from src.voice_engine import TTSFeedback, VoiceEngine
@@ -54,6 +55,9 @@ class MiniAlexaDaemon:
         self.enable_tts = enable_tts
         self._was_playing_before_wake = False
 
+        # Initialize real-time IPC server for Quickshell lockscreen widget
+        self.ipc = AlexaIPCServer(on_wake_requested=self.trigger_manual_wake)
+
         if self.lockscreen_monitor:
             self.lockscreen_monitor.lock_state_changed.connect(self._on_lock_state_changed)
             self._on_lock_state_changed(self.lockscreen_monitor.is_locked)
@@ -81,6 +85,11 @@ class MiniAlexaDaemon:
         if self.tray and self.tray._wake_word_enabled != enabled:
             self.tray.set_wake_word_enabled(enabled)
 
+    def trigger_manual_wake(self) -> None:
+        """Trigger wake word manually (e.g. from lockscreen UI click)."""
+        logger.info("Manual wake triggered via IPC.")
+        self.voice_engine._trigger_wake()
+
     def _on_lock_state_changed(self, is_locked: bool) -> None:
         """Show overlay on lockscreen; keep screen clean while on the desktop."""
         if not self.widget:
@@ -96,6 +105,7 @@ class MiniAlexaDaemon:
     def on_wake_detected(self) -> None:
         """Triggered immediately when wake word ('Alexa') is recognized."""
         logger.info("Wake word detected! Activating listening state...")
+        self.ipc.broadcast("LISTENING", "Listening...")
         # Smart music ducking: pause music while listening so user voice is clear
         try:
             if self.spotify.is_running() and self.spotify.get_playback_status() == "Playing":
@@ -115,6 +125,7 @@ class MiniAlexaDaemon:
     def on_listening_timeout(self) -> None:
         """Triggered if user stopped speaking or remained silent."""
         logger.info("Listening window timed out without valid speech.")
+        self.ipc.broadcast("IDLE", "")
         # Resume playback if we paused for wake word
         if self._was_playing_before_wake:
             self._was_playing_before_wake = False
@@ -128,6 +139,7 @@ class MiniAlexaDaemon:
     def on_command_captured(self, raw_transcript: str) -> None:
         """Triggered when user finishes speaking a command utterance."""
         logger.info("Raw transcript captured: '%s'", raw_transcript)
+        self.ipc.broadcast("PROCESSING", "Thinking...")
         if self.widget and (self.lockscreen_monitor is None or self.lockscreen_monitor.is_locked):
             self.widget.update_state(CircleState.PROCESSING)
         if self.tray:
@@ -233,6 +245,13 @@ class MiniAlexaDaemon:
     def _notify(self, message: str, state: CircleState) -> None:
         """Display visual badge on the lockscreen widget and speak aloud via TTS."""
         logger.info("Notification: %s", message)
+        self.ipc.broadcast(state.name, message)
+        # Revert lockscreen widget back to IDLE after notification expires (4s)
+        def _revert_idle():
+            if self.ipc.current_state == state.name:
+                self.ipc.broadcast("IDLE", "")
+        threading.Timer(4.0, _revert_idle).start()
+
         if self.widget and (self.lockscreen_monitor is None or self.lockscreen_monitor.is_locked):
             self.widget.show_status(message, state=state, duration_sec=4.0)
         if self.tray:
@@ -244,11 +263,13 @@ class MiniAlexaDaemon:
     def start(self) -> None:
         """Start voice engine background listening."""
         logger.info("Starting Mini Alexa background listening...")
+        self.ipc.start()
         self.voice_engine.start_listening()
 
     def stop(self) -> None:
         """Stop voice engine listening cleanly."""
         logger.info("Stopping Mini Alexa daemon...")
+        self.ipc.stop()
         self.voice_engine.stop_listening()
 
 
