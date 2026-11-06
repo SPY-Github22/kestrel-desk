@@ -197,3 +197,11 @@ def test_search_and_play_resolved(mock_bus):
         success = controller.search_and_play("stairway to heaven")
         assert success is True
         mock_open.assert_called_once_with("spotify:track:xyz789")
+
+
+def test_minimize_window(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="1\n")
+        assert controller.minimize_window() is True
+        assert mock_run.called

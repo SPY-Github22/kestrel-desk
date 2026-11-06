@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -111,10 +112,69 @@ class SpotifyController:
             time.sleep(0.3)
             if self.is_running():
                 logger.info("Spotify client launched and connected on D-Bus.")
+                self.minimize_window_async(delay_sec=1.0)
                 return True
 
         logger.warning("Timed out waiting for Spotify to appear on D-Bus.")
         return False
+
+    def minimize_window(self) -> bool:
+        """Minimize Spotify desktop window via KWin scripting on Wayland or D-Bus."""
+        try:
+            import os
+            import tempfile
+            script = """
+            var clients = workspace.windowList();
+            for (var i = 0; i < clients.length; i++) {
+                var c = clients[i];
+                if ((c.desktopFileName && c.desktopFileName.indexOf("spotify") !== -1) ||
+                    (c.caption && c.caption.toLowerCase().indexOf("spotify") !== -1)) {
+                    c.minimized = true;
+                }
+            }
+            """
+            with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+                f.write(script)
+                f.flush()
+                script_path = f.name
+
+            load_res = subprocess.run(
+                ["qdbus", "org.kde.KWin", "/Scripting", "loadScript", script_path, "spotify_minimizer"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            script_id = load_res.stdout.strip()
+            if script_id:
+                subprocess.run(
+                    ["qdbus", "org.kde.KWin", f"/Scripting/Script{script_id}", "run"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                time.sleep(0.1)
+                subprocess.run(
+                    ["qdbus", "org.kde.KWin", "/Scripting", "unloadScript", "spotify_minimizer"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            try:
+                os.unlink(script_path)
+            except OSError:
+                pass
+            return True
+        except Exception as exc:
+            logger.debug("Failed to minimize Spotify window: %s", exc)
+            return False
+
+    def minimize_window_async(self, delay_sec: float = 0.8) -> None:
+        """Schedule Spotify window minimization in background after delay_sec."""
+        def _runner():
+            time.sleep(delay_sec)
+            self.minimize_window()
+
+        threading.Thread(target=_runner, daemon=True).start()
 
     def _get_player_interface(self) -> Any:
         """Get the MPRIS Player interface proxy object."""
@@ -437,7 +497,9 @@ class SpotifyController:
         track_uri = self.resolve_track_uri(query)
         if track_uri:
             logger.info("Resolved track '%s' -> %s", query, track_uri)
-            return self.open_uri(track_uri)
+            res = self.open_uri(track_uri)
+            self.minimize_window_async(delay_sec=0.8)
+            return res
 
         # Fallback: Open search URI directly in Spotify client and trigger playback
         logger.info("Opening search in Spotify client for: '%s'", query)
@@ -445,4 +507,5 @@ class SpotifyController:
         self.open_uri(fallback_uri)
         time.sleep(0.4)
         self.play()
+        self.minimize_window_async(delay_sec=0.8)
         return True

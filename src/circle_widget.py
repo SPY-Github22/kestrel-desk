@@ -188,15 +188,18 @@ class AlexaLockscreenWidget(QWidget):
         super().__init__()
         self.auto_hide_idle = auto_hide_idle
 
-        # Frameless, translucent, stays-on-top, click-through window
+        self.setObjectName("MiniAlexaOverlay")
+        self.setWindowTitle("MiniAlexaOverlay")
+
+        # Frameless, translucent, stays-on-top tool window (fully Wayland & X11 compliant)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.ToolTip
-            | Qt.WindowType.BypassWindowManagerHint
+            | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         # Components
         self.circle = GlowingCircle(self, diameter=diameter)
@@ -221,7 +224,7 @@ class AlexaLockscreenWidget(QWidget):
         self.label.hide()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 12, 0, 6)
+        layout.setContentsMargins(0, 4, 0, 4)
         layout.setSpacing(4)
         layout.addWidget(self.circle, alignment=Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.label, alignment=Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
@@ -239,12 +242,50 @@ class AlexaLockscreenWidget(QWidget):
 
     def center_on_screen(self) -> None:
         """Position the widget pinned at the top-center of the screen."""
+        self.setFixedSize(260, 95)
         screen = QApplication.primaryScreen()
         if screen:
             screen_geom = screen.geometry()
-            # Set window width to screen width, height to 110px anchored at y=0
-            # This ensures KWin Wayland positions it at the top of the monitor without centering
-            self.setGeometry(screen_geom.x(), screen_geom.y(), screen_geom.width(), 120)
+            x = (screen_geom.width() - 260) // 2
+            y = 15
+            self.move(x, y)
+        self._ensure_kwin_wayland_rule()
+
+    def _ensure_kwin_wayland_rule(self) -> None:
+        """Ensure KWin has a window rule to keep MiniAlexaOverlay pinned to top-center on Wayland."""
+        try:
+            import shutil
+            import subprocess
+            if not shutil.which("kwriteconfig6"):
+                return
+            screen = QApplication.primaryScreen()
+            x = 830
+            y = 15
+            if screen:
+                geom = screen.geometry()
+                x = (geom.width() - 260) // 2
+                y = 15
+
+            # Configure KWin rule so Wayland places overlay at top-center and stays above
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "General", "--key", "rules", "1"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "Description", "Mini Alexa Overlay"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "title", "MiniAlexaOverlay"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "titlematch", "1"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "position", f"{x},{y}"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "positionrule", "2"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "above", "true", "--type", "bool"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "aboverule", "2"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "noborder", "true", "--type", "bool"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "noborderrule", "2"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skiptaskbar", "true", "--type", "bool"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skiptaskbarrule", "2"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skippager", "true", "--type", "bool"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skippagerrule", "2"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skipswitcher", "true", "--type", "bool"], check=False)
+            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skipswitcherrule", "2"], check=False)
+            subprocess.run(["qdbus", "org.kde.KWin", "/KWin", "reconfigure"], check=False)
+        except Exception:
+            pass
 
     @pyqtSlot(object)
     def _handle_state_changed(self, state: CircleState) -> None:
