@@ -242,6 +242,27 @@ def test_search_and_play_playlist(mock_bus):
         mock_open.assert_called_once_with("spotify:playlist:lofi123456789012345678")
 
 
+def test_play_random_personal_playlist(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    controller.my_playlists = {
+        "workout": "spotify:playlist:workout123456789012",
+        "chill": "spotify:playlist:chill1234567890123456",
+    }
+    with patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
+         patch.object(controller, "minimize_window_async"):
+        success, name = controller.play_random_personal_playlist()
+        assert success is True
+        assert name in ("Workout", "Chill")
+        assert mock_open.called
+
+        # Test search_and_play_playlist with "random_personal"
+        mock_open.reset_mock()
+        success2 = controller.search_and_play_playlist("random_personal")
+        assert success2 is True
+        assert mock_open.called
+
+
 def test_playlist_rotation(mock_bus):
     controller = SpotifyController(dbus_bus=mock_bus)
     controller.my_playlists = {

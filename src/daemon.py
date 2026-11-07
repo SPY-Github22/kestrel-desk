@@ -167,9 +167,14 @@ class MiniAlexaDaemon:
         # 2. Play Playlist (Personal or Public)
         elif parsed.intent == IntentType.PLAY_PLAYLIST and parsed.query:
             self._was_playing_before_wake = False
-            response_text = f"Playing playlist {parsed.query}"
-            self._notify(response_text, CircleState.RESPONDING)
-            self.spotify.search_and_play_playlist(parsed.query)
+            if parsed.query.lower() in ("random_personal", "my_playlists", "any_personal"):
+                success, name = self.spotify.play_random_personal_playlist()
+                text = f"Playing your {name} playlist" if name else "Playing from your playlists"
+                self._notify(text, CircleState.RESPONDING)
+            else:
+                response_text = f"Playing playlist {parsed.query}"
+                self._notify(response_text, CircleState.RESPONDING)
+                self.spotify.search_and_play_playlist(parsed.query)
 
         # 3. Play Random Music (Hindi / English / Auto)
         elif parsed.intent == IntentType.PLAY_RANDOM_MUSIC:

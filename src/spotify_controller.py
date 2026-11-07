@@ -572,6 +572,17 @@ class SpotifyController:
         query_clean = query.strip()
         query_lower = query_clean.lower()
 
+        # Special case: random choice among personal playlists in config.json
+        if query_lower in ("random_personal", "my_playlists", "any_personal"):
+            import random
+
+            if self.my_playlists:
+                chosen_key = random.choice(list(self.my_playlists.keys()))
+                return self._normalize_playlist_uri(self.my_playlists[chosen_key])
+            else:
+                _, uri = random.choice(self.ENGLISH_RANDOM_POOLS)
+                return uri
+
         # 1. Check personal playlist mapping from config.json (exact or substring)
         if self.my_playlists:
             if query_lower in self.my_playlists:
@@ -601,13 +612,18 @@ class SpotifyController:
 
     def search_and_play_playlist(self, query: str) -> bool:
         """Resolve a playlist query and trigger playback on Spotify."""
-        if not query.strip():
+        query_clean = query.strip()
+        if not query_clean:
             return False
 
         if not self.ensure_running():
             return False
 
-        playlist_uri = self.resolve_playlist_uri(query)
+        if query_clean.lower() in ("random_personal", "my_playlists", "any_personal"):
+            res, _ = self.play_random_personal_playlist()
+            return res
+
+        playlist_uri = self.resolve_playlist_uri(query_clean)
         if playlist_uri:
             logger.info("Resolved playlist '%s' -> %s", query, playlist_uri)
             res = self.open_uri(playlist_uri)
@@ -626,6 +642,31 @@ class SpotifyController:
         self.play()
         self.minimize_window_async(delay_sec=0.8)
         return True
+
+    def play_random_personal_playlist(self) -> Tuple[bool, str]:
+        """Pick a random playlist from personal my_playlists (or curated pool) and start playback.
+
+        Returns (success: bool, playlist_name: str).
+        """
+        import random
+
+        if not self.ensure_running():
+            return False, ""
+
+        if self.my_playlists:
+            chosen_name = random.choice(list(self.my_playlists.keys()))
+            uri = self._normalize_playlist_uri(self.my_playlists[chosen_name])
+            display_name = chosen_name.title()
+        else:
+            display_name, uri = random.choice(self.ENGLISH_RANDOM_POOLS)
+
+        logger.info("Playing random personal playlist: '%s' (%s)", display_name, uri)
+        res = self.open_uri(uri)
+        time.sleep(0.4)
+        if self.get_playback_status() != "Playing":
+            self.play()
+        self.minimize_window_async(delay_sec=0.8)
+        return res, display_name
 
     def play_next_playlist(self) -> Optional[str]:
         """Rotate to and play the next playlist in personal rotation."""

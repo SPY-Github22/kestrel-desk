@@ -335,7 +335,18 @@ class IntentParser:
         # ---------------------------------------------------------------------
         # Playback: Play Playlist (Personal or Public)
         # ---------------------------------------------------------------------
-        # 1. Trailing format: e.g. "play my workout playlist", "play lofi beats playlist"
+        # 1. Random personal playlist selection:
+        # e.g. "play some music from any of my playlists", "play from my playlists", "play any of my playlists"
+        if re.match(
+            r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:some\s+|random\s+)?(?:music|songs?|tracks?|something|anything)?\s*"
+            r"(?:from\s+(?:(?:any\s+of|one\s+of)\s+)?my\s+playlists?"
+            r"|(?:any\s+of|one\s+of)\s+my\s+playlists?"
+            r"|(?:from\s+)?my\s+playlists)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.PLAY_PLAYLIST, raw_text=raw_transcript, query="random_personal")
+
+        # 2. Trailing format: e.g. "play my workout playlist", "play lofi beats playlist"
         trailing_playlist = re.match(
             r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:the\s+|a\s+|some\s+)?(?:my\s+)?(.+?)\s+playlist$",
             normalized,
@@ -350,7 +361,7 @@ class IntentParser:
                     query=corrected,
                 )
 
-        # 2. Leading format: e.g. "play playlist of arijit singh", "play my playlist chill"
+        # 3. Leading format: e.g. "play playlist of arijit singh", "play my playlist chill"
         leading_playlist = re.match(
             r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:the\s+|a\s+|some\s+)?(?:my\s+)?playlist(?:\s+(?:of|by|called|named|for))?(?:\s+(.+))?$",
             normalized,

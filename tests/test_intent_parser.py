@@ -342,6 +342,13 @@ def test_playlist_intents(parser):
         ("play my playlist", "favorites"),
         ("play playlist", "favorites"),
         ("put on the playlist of carrier", "Khairiyat"),
+        ("play some music from any of my playlists", "random_personal"),
+        ("play music from my playlists", "random_personal"),
+        ("play something from my playlists", "random_personal"),
+        ("play from my playlists", "random_personal"),
+        ("play any of my playlists", "random_personal"),
+        ("play one of my playlists", "random_personal"),
+        ("play from my playlist", "random_personal"),
     ]
     for text, expected_query in test_cases:
         res = parser.parse(text)

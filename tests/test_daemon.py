@@ -77,6 +77,19 @@ def test_daemon_command_play_playlist(mock_components):
     mock_tts.speak.assert_called_with("Playing playlist arijit singh", non_blocking=True)
 
 
+def test_daemon_command_play_random_personal_playlist(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+    mock_spotify.play_random_personal_playlist.return_value = (True, "Chill")
+
+    daemon.process_command("play some music from any of my playlists")
+
+    mock_spotify.play_random_personal_playlist.assert_called_once()
+    mock_widget.show_status.assert_called_with(
+        "Playing your Chill playlist", state=CircleState.RESPONDING, duration_sec=4.0
+    )
+    mock_tts.speak.assert_called_with("Playing your Chill playlist", non_blocking=True)
+
+
 def test_daemon_command_play_random_music(mock_components):
     daemon, mock_spotify, mock_tts, mock_widget = mock_components
 
