@@ -116,12 +116,46 @@ def test_playback_intents(parser):
         assert res.intent == IntentType.PAUSE, f"Failed for '{text}'"
 
     # Next / skip
-    for text in ["next", "skip", "next song", "skip song", "next track", "skip track"]:
+    for text in [
+        "next",
+        "skip",
+        "next song",
+        "skip song",
+        "next track",
+        "skip track",
+        "play next",
+        "play next song",
+        "play next track",
+        "play the next song",
+        "play the next track",
+        "skip to next song",
+        "go to next song",
+    ]:
         res = parser.parse(text)
         assert res.intent == IntentType.NEXT, f"Failed for '{text}'"
 
     # Previous / back
-    for text in ["previous", "prev", "previous song", "go back", "last song", "back"]:
+    for text in [
+        "previous",
+        "prev",
+        "previous song",
+        "prev song",
+        "previous track",
+        "go back",
+        "last song",
+        "back",
+        "play previous",
+        "play prev",
+        "play previous song",
+        "play prev song",
+        "play previous track",
+        "play the previous song",
+        "play the previous track",
+        "play last song",
+        "play the last song",
+        "go to previous song",
+        "go back to previous song",
+    ]:
         res = parser.parse(text)
         assert res.intent == IntentType.PREVIOUS, f"Failed for '{text}'"
 

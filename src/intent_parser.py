@@ -327,14 +327,19 @@ class IntentParser:
         # ---------------------------------------------------------------------
         # Playback: Next / Skip Track
         # ---------------------------------------------------------------------
-        if re.match(r"^(?:next|skip|next\s+song|skip\s+song|next\s+track|skip\s+track)$", normalized):
+        if re.match(
+            r"^(?:(?:play|go\s+to|skip\s+to)\s+)?(?:the\s+)?(?:next|next\s+song|next\s+track|skip|skip\s+song|skip\s+track)$"
+            r"|^(?:play\s+next)$",
+            normalized,
+        ):
             return ParsedIntent(intent=IntentType.NEXT, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
         # Playback: Previous / Back
         # ---------------------------------------------------------------------
         if re.match(
-            r"^(?:previous|prev|previous\s+song|previous\s+track|go\s+back|last\s+song|back)$",
+            r"^(?:(?:play|go\s+to|go\s+back\s+to)\s+)?(?:the\s+)?(?:previous|prev|previous\s+song|prev\s+song|previous\s+track|prev\s+track|last\s+song|last\s+track|back)$"
+            r"|^(?:play\s+previous|play\s+prev|go\s+back)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.PREVIOUS, raw_text=raw_transcript)
@@ -399,7 +404,25 @@ class IntentParser:
         if search_match:
             query = search_match.group(1).strip()
             # If the remainder isn't just generic words
-            if query and query not in {"music", "song", "audio", "it", "something", "anything", "a song", "some song", "some music"}:
+            if query and query not in {
+                "music",
+                "song",
+                "audio",
+                "it",
+                "something",
+                "anything",
+                "a song",
+                "some song",
+                "some music",
+                "next",
+                "next song",
+                "next track",
+                "previous",
+                "previous song",
+                "previous track",
+                "prev",
+                "last song",
+            }:
                 corrected_query = PHONETIC_SONG_CORRECTIONS.get(query.lower(), query)
                 return ParsedIntent(
                     intent=IntentType.SEARCH_AND_PLAY,
