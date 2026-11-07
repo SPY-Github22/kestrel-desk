@@ -122,6 +122,18 @@ def test_daemon_command_play_random_music(mock_components):
     mock_tts.speak.assert_called_with("Playing Global Top 50", non_blocking=True)
 
 
+def test_daemon_command_play_something_else(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+    mock_spotify.play_something_else.return_value = (True, "Playing your Chill playlist")
+
+    daemon.process_command("play something else")
+    mock_spotify.play_something_else.assert_called_once()
+    mock_tts.speak.assert_called_with("Playing your Chill playlist", non_blocking=True)
+    mock_widget.show_status.assert_called_with(
+        "Playing your Chill playlist", state=CircleState.RESPONDING, duration_sec=4.0
+    )
+
+
 def test_daemon_command_playback_controls(mock_components):
     daemon, mock_spotify, mock_tts, mock_widget = mock_components
 

@@ -58,6 +58,9 @@ def test_playback_intents(parser):
         "play some songs",
         "play random music",
         "play random songs",
+        "play a random song",
+        "play a random track",
+        "play random track",
         "play something",
         "play anything",
         "shuffle music",
@@ -130,6 +133,16 @@ def test_playback_intents(parser):
         "play the next track",
         "skip to next song",
         "go to next song",
+        "play another song",
+        "play another track",
+        "play different song",
+        "play a different song",
+        "play a new song",
+        "play new song",
+        "change the song",
+        "change song",
+        "switch song",
+        "switch the track",
     ]:
         res = parser.parse(text)
         assert res.intent == IntentType.NEXT, f"Failed for '{text}'"
@@ -419,6 +432,23 @@ def test_play_artist_intents(parser):
         res = parser.parse(text)
         assert res.intent == IntentType.PLAY_ARTIST, f"Failed for '{text}': got {res.intent}"
         assert res.query == expected_artist, f"Expected '{expected_artist}' but got '{res.query}'"
+
+
+def test_play_something_else_intents(parser):
+    phrases = [
+        "play something else",
+        "something else",
+        "play something different",
+        "play different music",
+        "play other music",
+        "put on something else",
+        "start something else",
+        "listen to something else",
+        "up, play something else",
+    ]
+    for text in phrases:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PLAY_SOMETHING_ELSE, f"Failed for '{text}': got {res.intent}"
 
 
 def test_unknown_or_empty_intents(parser):

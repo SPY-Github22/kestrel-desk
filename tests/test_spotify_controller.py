@@ -384,3 +384,59 @@ def test_play_artist_fallback(mock_bus):
         assert res is True
         mock_search.assert_called_once_with("Unknown Artist songs")
 
+
+def test_play_something_else_in_artist_session(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    controller.my_playlists = {}
+    controller._current_context_type = "artist"
+    controller._current_context_name = "Eminem"
+    with patch.object(controller, "ensure_running", return_value=True), \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
+         patch.object(controller, "play_random_music", return_value=("Bollywood Top 50", "Hindi")) as mock_random:
+
+        success, msg = controller.play_something_else()
+        assert success is True
+        assert msg == "Playing Bollywood Top 50"
+        mock_random.assert_called_once_with(language="auto")
+
+
+def test_play_something_else_in_artist_session_with_personal_playlist(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    controller.my_playlists = {"workout": "spotify:playlist:123"}
+    controller._current_context_type = "artist"
+    controller._current_context_name = "Eminem"
+    with patch.object(controller, "ensure_running", return_value=True), \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
+         patch.object(controller, "play_random_personal_playlist", return_value=(True, "Workout")) as mock_personal:
+
+        success, msg = controller.play_something_else()
+        assert success is True
+        assert msg == "Playing your Workout playlist"
+        mock_personal.assert_called_once()
+
+
+def test_play_something_else_in_playlist_session(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    controller._current_context_type = "playlist"
+    controller._current_context_name = "Bollywood Top 50"
+    with patch.object(controller, "ensure_running", return_value=True), \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
+         patch.object(controller, "next") as mock_next:
+
+        success, msg = controller.play_something_else()
+        assert success is True
+        assert msg == "Next track"
+        mock_next.assert_called_once()
+
+
+def test_play_something_else_when_paused(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    with patch.object(controller, "ensure_running", return_value=True), \
+         patch.object(controller, "get_playback_status", return_value="Paused"), \
+         patch.object(controller, "play_random_music", return_value=("Today's Top Hits", "English")) as mock_random:
+
+        success, msg = controller.play_something_else()
+        assert success is True
+        assert msg == "Playing Today's Top Hits"
+        mock_random.assert_called_once_with(language="auto")
+

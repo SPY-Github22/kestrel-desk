@@ -35,6 +35,7 @@ class IntentType(Enum):
     PREVIOUS_PLAYLIST = auto()
     WHAT_IS_PLAYING = auto()
     PLAY_ARTIST = auto()
+    PLAY_SOMETHING_ELSE = auto()
     UNKNOWN = auto()
 
 
@@ -274,7 +275,7 @@ class IntentParser:
 
         # Generic random music / shuffle
         if re.match(
-            r"^(?:(?:play|start|put\s+on)\s+)?(?:some\s+|random\s+)(?:music|songs?|tunes?|tracks?)$"
+            r"^(?:(?:play|start|put\s+on)\s+)?(?:some\s+|(?:a\s+)?random\s+)(?:music|songs?|tunes?|tracks?)$"
             r"|^(?:play\s+music|play\s+songs|play\s+something|play\s+anything|shuffle\s+music|shuffle\s+some\s+music)$",
             normalized,
         ):
@@ -327,11 +328,24 @@ class IntentParser:
             return ParsedIntent(intent=IntentType.PREVIOUS_PLAYLIST, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
+        # Playback: Play Something Else / Smart Skip
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:(?:play|put\s+on|start|listen\s+to)\s+)?(?:something\s+else|something\s+different|other\s+music|different\s+music)$"
+            r"|^something\s+else$"
+            r"|^play\s+something\s+else$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.PLAY_SOMETHING_ELSE, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
         # Playback: Next / Skip Track
         # ---------------------------------------------------------------------
         if re.match(
             r"^(?:(?:play|go\s+to|skip\s+to)\s+)?(?:the\s+)?(?:next|next\s+song|next\s+track|skip|skip\s+song|skip\s+track)$"
-            r"|^(?:play\s+next)$",
+            r"|^(?:play\s+next)$"
+            r"|^(?:(?:play|put\s+on)\s+)?(?:another|different|a\s+different|new|a\s+new)\s+(?:song|track)$"
+            r"|^(?:change|switch)\s+(?:the\s+)?(?:song|track)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.NEXT, raw_text=raw_transcript)
@@ -420,14 +434,17 @@ class IntentParser:
             normalized,
         )
         if artist_trailing_match:
-            artist_name = artist_trailing_match.group(1).strip()
+            raw_art = artist_trailing_match.group(1).strip()
+            clean_art = re.sub(r"^(?:a|an|the|some)\s+", "", raw_art)
             # Exclude generic words and modifiers that are not artist names
-            if artist_name and artist_name not in {
+            if clean_art and clean_art not in {
                 "a", "the", "some", "this", "my", "next", "previous", "prev", "last",
                 "any", "popular", "hit", "favorite", "all", "good", "new", "old", "random",
-                "hindi", "bollywood", "punjabi", "desi", "english", "play", "listen"
+                "hindi", "bollywood", "punjabi", "desi", "english", "play", "listen",
+                "another", "different", "other", "else", "change", "switch", "something",
+                "latest", "trending", "top", "fresh",
             }:
-                corrected = PHONETIC_SONG_CORRECTIONS.get(artist_name.lower(), artist_name)
+                corrected = PHONETIC_SONG_CORRECTIONS.get(raw_art.lower(), raw_art)
                 return ParsedIntent(
                     intent=IntentType.PLAY_ARTIST,
                     raw_text=raw_transcript,
@@ -477,6 +494,17 @@ class IntentParser:
                 "previous track",
                 "prev",
                 "last song",
+                "something else",
+                "something different",
+                "other music",
+                "different music",
+                "another song",
+                "different song",
+                "another track",
+                "change song",
+                "change the song",
+                "switch song",
+                "switch the song",
             }:
                 corrected_query = PHONETIC_SONG_CORRECTIONS.get(query.lower(), query)
                 return ParsedIntent(

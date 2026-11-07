@@ -208,6 +208,12 @@ class MiniAlexaDaemon:
             self._notify("Next track", CircleState.RESPONDING)
             self.spotify.next()
 
+        # 4b. Play Something Else / Smart Skip
+        elif parsed.intent == IntentType.PLAY_SOMETHING_ELSE:
+            self._was_playing_before_wake = False
+            success, msg = self.spotify.play_something_else()
+            self._notify(msg, CircleState.RESPONDING)
+
         # 5. Previous / Back
         elif parsed.intent == IntentType.PREVIOUS:
             self._notify("Previous track", CircleState.RESPONDING)

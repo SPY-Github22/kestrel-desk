@@ -55,6 +55,8 @@ class SpotifyController:
         self.my_playlists: Dict[str, str] = {}
         self._current_playlist_index: int = -1
         self._playlist_first_track_cache: Dict[str, str] = {}
+        self._current_context_type: Optional[str] = None
+        self._current_context_name: Optional[str] = None
 
         # Load credentials and personal playlists from config.json
         cfg_path = os.path.join(
@@ -510,6 +512,8 @@ class SpotifyController:
             return False
 
         # Attempt exact API resolution if credentials exist
+        self._current_context_type = "track"
+        self._current_context_name = query
         track_uri = self.resolve_track_uri(query)
         if track_uri:
             logger.info("Resolved track '%s' -> %s", query, track_uri)
@@ -688,6 +692,8 @@ class SpotifyController:
         if not self.ensure_running():
             return False
 
+        self._current_context_type = "playlist"
+        self._current_context_name = playlist_uri
         norm_uri = self._normalize_playlist_uri(playlist_uri)
         first_track = self.get_playlist_first_track(norm_uri)
 
@@ -846,6 +852,8 @@ class SpotifyController:
         resolved_uri = self.resolve_artist(clean_name)
         if resolved_uri:
             logger.info("Resolved artist '%s' -> %s", clean_name, resolved_uri)
+            self._current_context_type = "artist"
+            self._current_context_name = clean_name
             first_track = self.get_playlist_first_track(resolved_uri)
             if first_track:
                 context_uri = f"{first_track}?context={resolved_uri}"
@@ -1053,4 +1061,39 @@ class SpotifyController:
         chosen_name, chosen_uri = random.choice(pool)
         logger.info("Playing random %s music: '%s' (%s)", resolved_lang, chosen_name, chosen_uri)
         self.play_playlist_uri(chosen_uri)
+        self._current_context_type = "random_mix"
+        self._current_context_name = chosen_name
         return chosen_name, resolved_lang
+
+    def play_something_else(self) -> Tuple[bool, str]:
+        """Smart Skip: If currently in an artist or single-track session, rotate to a fresh playlist/mix.
+        If already in a playlist or random mix, skip to the next track in the queue.
+
+        Returns (success: bool, status_message: str).
+        """
+        if not self.ensure_running():
+            return False, "Spotify is not running"
+
+        playback_status = self.get_playback_status()
+        if playback_status != "Playing":
+            name, lang = self.play_random_music(language="auto")
+            return True, f"Playing {name}" if name else "Playing music"
+
+        # If user explicitly started an artist or single-track session, switch away to a new pool
+        if self._current_context_type in ("artist", "track"):
+            logger.info(
+                "Smart Skip: Rotating out of %s session '%s' to a fresh mix.",
+                self._current_context_type,
+                self._current_context_name,
+            )
+            if self.my_playlists:
+                success, name = self.play_random_personal_playlist()
+                if success:
+                    return True, f"Playing your {name} playlist"
+            name, lang = self.play_random_music(language="auto")
+            return True, f"Playing {name}" if name else "Playing music"
+
+        # Otherwise, in a general playlist or mix, skip to next track in queue
+        logger.info("Smart Skip: In %s session, advancing to next track.", self._current_context_type or "playlist")
+        self.next()
+        return True, "Next track"
