@@ -214,12 +214,7 @@ class TTSFeedback:
             return True
 
 
-DEFAULT_WHISPER_PROMPT = (
-    "Play music, songs, tracks, artists, albums, playlists. "
-    "Imagine Dragons, Believer, Bones, Radioactive, Demons, Coldplay, Queen, "
-    "Eminem, Taylor Swift, The Weeknd, Drake, Ed Sheeran, Arijit Singh, Bollywood, Hindi songs. "
-    "Pause, resume, volume up, volume down, next song, previous song."
-)
+DEFAULT_WHISPER_PROMPT = ""
 
 DEFAULT_DISTRACTOR_WORDS: List[str] = [
     "the", "a", "an", "and", "is", "it", "to", "in", "that", "you", "this", "what",
@@ -307,19 +302,22 @@ class VoiceEngine:
             self._mute_until = time.monotonic() + 0.8
 
     def _is_wake_phrase(self, text: str) -> bool:
-        """Check if recognized text contains a wake phrase as discrete, whole words."""
+        """Check if recognized text is a discrete, intentional wake phrase."""
         clean = text.lower().strip()
         if not clean:
             return False
-        words = clean.split()
+        clean_words = [w for w in clean.split() if w != "[unk]"]
+        if not clean_words:
+            return False
+        # Do not allow wake words buried inside longer conversational sentences
+        if len(clean_words) > 2:
+            return False
+        clean_phrase = " ".join(clean_words)
         for phrase in self.wake_phrases:
             p_clean = phrase.lower().strip()
-            p_words = p_clean.split()
-            if clean == p_clean:
+            if clean_phrase == p_clean:
                 return True
-            if len(p_words) == 1 and p_clean in words:
-                return True
-            if len(p_words) > 1 and p_clean in clean:
+            if clean_phrase in {f"hey {p_clean}", f"hi {p_clean}", f"ok {p_clean}", f"okay {p_clean}"}:
                 return True
         return False
 
@@ -415,7 +413,7 @@ class VoiceEngine:
                 return None
 
             energy = float(np.mean(np.abs(samples)))
-            if energy < 50.0:
+            if energy < 70.0:
                 self._partial_wake_streak = 0
                 return None
 
@@ -427,6 +425,7 @@ class VoiceEngine:
                     res = json.loads(res_str)
                     text = res.get("text", "")
                     if self._is_wake_phrase(text):
+                        logger.info("Wake word matched from utterance: '%s'", text)
                         self._trigger_wake()
                         return None
             else:
@@ -439,6 +438,11 @@ class VoiceEngine:
                             self._partial_wake_streak += 1
                             # Require consecutive chunks (>= 400-500ms) to filter out transient impulse noises
                             if self._partial_wake_streak >= self.min_partial_streak:
+                                logger.info(
+                                    "Wake word matched from partial streak: '%s' (streak=%d)",
+                                    part_text,
+                                    self._partial_wake_streak,
+                                )
                                 self._partial_wake_streak = 0
                                 self._trigger_wake()
                                 return None
@@ -513,7 +517,7 @@ class VoiceEngine:
                     audio_np,
                     beam_size=3,
                     temperature=0.0,
-                    initial_prompt=self.whisper_prompt,
+                    initial_prompt=self.whisper_prompt if self.whisper_prompt else None,
                     without_timestamps=True,
                     vad_filter=True,
                     vad_parameters=dict(min_silence_duration_ms=400),
@@ -539,7 +543,7 @@ class VoiceEngine:
                         language="en",
                         beam_size=3,
                         temperature=0.0,
-                        initial_prompt=self.whisper_prompt,
+                        initial_prompt=self.whisper_prompt if self.whisper_prompt else None,
                         without_timestamps=True,
                     )
                     text = " ".join(seg.text for seg in en_segments).strip().lstrip(".,!?¡¿-—_ ").strip()
