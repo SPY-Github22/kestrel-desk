@@ -195,10 +195,24 @@ def test_search_and_play_resolved(mock_bus):
     controller = SpotifyController(dbus_bus=mock_bus)
     with patch.object(controller, "resolve_track_uri", return_value="spotify:track:xyz789"), \
          patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
          patch.object(controller, "minimize_window_async"):
         success = controller.search_and_play("stairway to heaven")
         assert success is True
         mock_open.assert_called_once_with("spotify:track:xyz789")
+
+
+def test_resolve_public_track_via_playlist_fallback(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    with patch("urllib.request.urlopen") as mock_url, \
+         patch.object(controller, "get_playlist_first_track", return_value="spotify:track:1KQc37jezhunxnOPhvdwSG"):
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = b'<a href="https://open.spotify.com/playlist/0OXBwjCerpQLBWbOBKeOzr">Playlist</a>'
+        mock_resp.__enter__.return_value = mock_resp
+        mock_url.return_value = mock_resp
+
+        res = controller._resolve_public_track_uri("a little bit tired of life")
+        assert res == "spotify:track:1KQc37jezhunxnOPhvdwSG"
 
 
 def test_minimize_window(mock_bus):

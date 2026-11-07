@@ -460,8 +460,10 @@ class SpotifyController:
             return None
 
     def _resolve_public_track_uri(self, query: str) -> Optional[str]:
-        """Resolve a track name to a Spotify track URI without requiring API keys or Spotify Premium."""
+        """Resolve a track name, lyric, or topic to a Spotify track URI without requiring API keys."""
         url = "https://lite.duckduckgo.com/lite/"
+
+        # 1. Direct Spotify track or playlist search
         data = urllib.parse.urlencode({"q": f"spotify track {query}"}).encode("utf-8")
         req = urllib.request.Request(
             url,
@@ -474,12 +476,44 @@ class SpotifyController:
         try:
             with urllib.request.urlopen(req, timeout=5) as r:
                 import re
+
                 html = r.read().decode("utf-8", errors="ignore")
                 matches = re.findall(r"open\.spotify\.com/track/([a-zA-Z0-9]{22})", html)
                 if matches:
                     return f"spotify:track:{matches[0]}"
+
+                # If no direct track, check if a themed playlist matching the query was found
+                playlist_matches = re.findall(r"open\.spotify\.com/playlist/([a-zA-Z0-9]{22})", html)
+                if playlist_matches:
+                    first_track = self.get_playlist_first_track(f"spotify:playlist:{playlist_matches[0]}")
+                    if first_track:
+                        return first_track
         except Exception as exc:
             logger.debug("Public track resolver error for '%s': %s", query, exc)
+
+        # 2. Lyrics search fallback (for lyric snippets like 'a little bit tired of life')
+        data_lyrics = urllib.parse.urlencode({"q": f"lyrics {query} song"}).encode("utf-8")
+        req_lyrics = urllib.request.Request(
+            url,
+            data=data_lyrics,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req_lyrics, timeout=5) as r:
+                html_lyrics = r.read().decode("utf-8", errors="ignore")
+                genius_matches = re.findall(r"genius\.com/([a-zA-Z0-9\-]+)-lyrics", html_lyrics)
+                if genius_matches:
+                    resolved_title = genius_matches[0].replace("-", " ")
+                    # Query Spotify directly for the title resolved from lyrics
+                    resolved_uri = self._resolve_public_track_uri(resolved_title)
+                    if resolved_uri:
+                        return resolved_uri
+        except Exception as exc:
+            logger.debug("Lyrics resolver fallback error for '%s': %s", query, exc)
+
         return None
 
     def resolve_track_uri(self, query: str) -> Optional[str]:
@@ -518,6 +552,9 @@ class SpotifyController:
         if track_uri:
             logger.info("Resolved track '%s' -> %s", query, track_uri)
             res = self.open_uri(track_uri)
+            time.sleep(0.4)
+            if self.get_playback_status() != "Playing":
+                self.play()
             self.minimize_window_async(delay_sec=0.8)
             return res
 
