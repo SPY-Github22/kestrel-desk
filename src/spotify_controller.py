@@ -10,6 +10,7 @@ import base64
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -53,6 +54,7 @@ class SpotifyController:
         self._access_token: Optional[str] = None
         self.my_playlists: Dict[str, str] = {}
         self._current_playlist_index: int = -1
+        self._playlist_first_track_cache: Dict[str, str] = {}
 
         # Load credentials and personal playlists from config.json
         cfg_path = os.path.join(
@@ -585,11 +587,15 @@ class SpotifyController:
 
         # 1. Check personal playlist mapping from config.json (exact or substring)
         if self.my_playlists:
-            if query_lower in self.my_playlists:
+            if query_lower in self.my_playlists and self.my_playlists[query_lower]:
                 return self._normalize_playlist_uri(self.my_playlists[query_lower])
             for name, uri in self.my_playlists.items():
-                if name in query_lower or query_lower in name:
+                if uri and (name in query_lower or query_lower in name):
                     return self._normalize_playlist_uri(uri)
+
+        # 1b. Check special personal keywords (e.g. "recents" or "recent")
+        if query_lower in ("recents", "recent", "recently played"):
+            return "spotify:playlist:3Ws34tl1cAEPOcMRs6r4JL"
 
         # 2. Attempt official API resolution if credentials exist
         if self.client_id and self.client_secret:
@@ -610,6 +616,66 @@ class SpotifyController:
         # 3. Universal zero-credential public playlist resolver
         return self._resolve_public_playlist_uri(query_clean)
 
+    def get_playlist_first_track(self, playlist_uri: str) -> Optional[str]:
+        """Fetch the first track URI from a public or personal Spotify playlist.
+
+        Uses cached results where available, or scrapes track metadata with a fast timeout.
+        """
+        norm_uri = self._normalize_playlist_uri(playlist_uri)
+        if norm_uri in self._playlist_first_track_cache:
+            return self._playlist_first_track_cache[norm_uri]
+
+        playlist_id = norm_uri.split(":")[-1]
+        url = f"https://open.spotify.com/playlist/{playlist_id}"
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0"},
+            )
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                html_text = resp.read().decode("utf-8", errors="ignore")
+                m = re.search(r"spotify:track:([a-zA-Z0-9]+)", html_text)
+                if m:
+                    first_track = f"spotify:track:{m.group(1)}"
+                    self._playlist_first_track_cache[norm_uri] = first_track
+                    return first_track
+        except Exception as exc:
+            logger.debug("Could not resolve first track for playlist %s: %s", playlist_uri, exc)
+
+        return None
+
+    def play_playlist_uri(self, playlist_uri: str) -> bool:
+        """Start playback of a Spotify playlist with context queue.
+
+        Spotify on Linux requires playing a track with `?context=spotify:playlist:<id>`
+        to actually initiate playlist playback rather than merely navigating the GUI view.
+        """
+        if not self.ensure_running():
+            return False
+
+        norm_uri = self._normalize_playlist_uri(playlist_uri)
+        first_track = self.get_playlist_first_track(norm_uri)
+
+        if first_track:
+            context_uri = f"{first_track}?context={norm_uri}"
+            logger.info("Starting playlist playback with context: %s", context_uri)
+            res = self.open_uri(context_uri)
+        else:
+            # Fallback to direct playlist navigation + LoadContextUri
+            logger.info("Starting playlist playback with direct URI: %s", norm_uri)
+            res = self.open_uri(norm_uri)
+            try:
+                player = self._get_player_interface()
+                player.LoadContextUri(norm_uri)
+            except Exception:
+                pass
+
+        time.sleep(0.4)
+        if self.get_playback_status() != "Playing":
+            self.play()
+        self.minimize_window_async(delay_sec=0.8)
+        return res
+
     def search_and_play_playlist(self, query: str) -> bool:
         """Resolve a playlist query and trigger playback on Spotify."""
         query_clean = query.strip()
@@ -626,13 +692,7 @@ class SpotifyController:
         playlist_uri = self.resolve_playlist_uri(query_clean)
         if playlist_uri:
             logger.info("Resolved playlist '%s' -> %s", query, playlist_uri)
-            res = self.open_uri(playlist_uri)
-            # Ensure playback starts even if Spotify only navigates to the view
-            time.sleep(0.4)
-            if self.get_playback_status() != "Playing":
-                self.play()
-            self.minimize_window_async(delay_sec=0.8)
-            return res
+            return self.play_playlist_uri(playlist_uri)
 
         # Fallback: Open search in Spotify client
         logger.info("Opening playlist search in Spotify client for: '%s'", query)
@@ -653,19 +713,18 @@ class SpotifyController:
         if not self.ensure_running():
             return False, ""
 
-        if self.my_playlists:
-            chosen_name = random.choice(list(self.my_playlists.keys()))
-            uri = self._normalize_playlist_uri(self.my_playlists[chosen_name])
+        valid_playlists = [
+            (name, uri) for name, uri in self.my_playlists.items() if uri and uri.strip()
+        ]
+        if valid_playlists:
+            chosen_name, chosen_uri = random.choice(valid_playlists)
+            uri = self._normalize_playlist_uri(chosen_uri)
             display_name = chosen_name.title()
         else:
             display_name, uri = random.choice(self.ENGLISH_RANDOM_POOLS)
 
         logger.info("Playing random personal playlist: '%s' (%s)", display_name, uri)
-        res = self.open_uri(uri)
-        time.sleep(0.4)
-        if self.get_playback_status() != "Playing":
-            self.play()
-        self.minimize_window_async(delay_sec=0.8)
+        res = self.play_playlist_uri(uri)
         return res, display_name
 
     def play_next_playlist(self) -> Optional[str]:
@@ -673,7 +732,10 @@ class SpotifyController:
         if not self.ensure_running():
             return None
 
-        if not self.my_playlists:
+        valid_playlists = [
+            (name, uri) for name, uri in self.my_playlists.items() if uri and uri.strip()
+        ]
+        if not valid_playlists:
             default_rotation = [
                 ("Bollywood Top 50", "spotify:playlist:4nNVfQ9eWidZXkBKZN5li4"),
                 ("Lofi Beats", "spotify:playlist:37i9dQZF1DWWQRwui0ExPn"),
@@ -681,22 +743,12 @@ class SpotifyController:
             ]
             self._current_playlist_index = (self._current_playlist_index + 1) % len(default_rotation)
             name, uri = default_rotation[self._current_playlist_index]
-            self.open_uri(uri)
-            time.sleep(0.4)
-            if self.get_playback_status() != "Playing":
-                self.play()
-            self.minimize_window_async(delay_sec=0.8)
+            self.play_playlist_uri(uri)
             return name
 
-        playlist_items = list(self.my_playlists.items())
-        self._current_playlist_index = (self._current_playlist_index + 1) % len(playlist_items)
-        name, uri = playlist_items[self._current_playlist_index]
-        norm_uri = self._normalize_playlist_uri(uri)
-        self.open_uri(norm_uri)
-        time.sleep(0.4)
-        if self.get_playback_status() != "Playing":
-            self.play()
-        self.minimize_window_async(delay_sec=0.8)
+        self._current_playlist_index = (self._current_playlist_index + 1) % len(valid_playlists)
+        name, uri = valid_playlists[self._current_playlist_index]
+        self.play_playlist_uri(uri)
         return name.title()
 
     def play_previous_playlist(self) -> Optional[str]:
@@ -704,7 +756,10 @@ class SpotifyController:
         if not self.ensure_running():
             return None
 
-        if not self.my_playlists:
+        valid_playlists = [
+            (name, uri) for name, uri in self.my_playlists.items() if uri and uri.strip()
+        ]
+        if not valid_playlists:
             default_rotation = [
                 ("Bollywood Top 50", "spotify:playlist:4nNVfQ9eWidZXkBKZN5li4"),
                 ("Lofi Beats", "spotify:playlist:37i9dQZF1DWWQRwui0ExPn"),
@@ -712,22 +767,12 @@ class SpotifyController:
             ]
             self._current_playlist_index = (self._current_playlist_index - 1) % len(default_rotation)
             name, uri = default_rotation[self._current_playlist_index]
-            self.open_uri(uri)
-            time.sleep(0.4)
-            if self.get_playback_status() != "Playing":
-                self.play()
-            self.minimize_window_async(delay_sec=0.8)
+            self.play_playlist_uri(uri)
             return name
 
-        playlist_items = list(self.my_playlists.items())
-        self._current_playlist_index = (self._current_playlist_index - 1) % len(playlist_items)
-        name, uri = playlist_items[self._current_playlist_index]
-        norm_uri = self._normalize_playlist_uri(uri)
-        self.open_uri(norm_uri)
-        time.sleep(0.4)
-        if self.get_playback_status() != "Playing":
-            self.play()
-        self.minimize_window_async(delay_sec=0.8)
+        self._current_playlist_index = (self._current_playlist_index - 1) % len(valid_playlists)
+        name, uri = valid_playlists[self._current_playlist_index]
+        self.play_playlist_uri(uri)
         return name.title()
 
     # -------------------------------------------------------------------------
@@ -840,9 +885,5 @@ class SpotifyController:
 
         chosen_name, chosen_uri = random.choice(pool)
         logger.info("Playing random %s music: '%s' (%s)", resolved_lang, chosen_name, chosen_uri)
-        self.open_uri(chosen_uri)
-        time.sleep(0.4)
-        if self.get_playback_status() != "Playing":
-            self.play()
-        self.minimize_window_async(delay_sec=0.8)
+        self.play_playlist_uri(chosen_uri)
         return chosen_name, resolved_lang

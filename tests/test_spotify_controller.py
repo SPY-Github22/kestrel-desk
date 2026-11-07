@@ -230,6 +230,22 @@ def test_resolve_personal_playlist(mock_bus):
     uri2 = controller.resolve_playlist_uri("my chill vibes")
     assert uri2 == "spotify:playlist:chill12345678901234567"
 
+    # Recents match
+    uri3 = controller.resolve_playlist_uri("recents")
+    assert "3Ws34tl1cAEPOcMRs6r4JL" in uri3
+
+
+def test_play_playlist_uri_with_context(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    controller._playlist_first_track_cache["spotify:playlist:test123456"] = "spotify:track:track12345"
+
+    with patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
+         patch.object(controller, "minimize_window_async"):
+        success = controller.play_playlist_uri("spotify:playlist:test123456")
+        assert success is True
+        mock_open.assert_called_once_with("spotify:track:track12345?context=spotify:playlist:test123456")
+
 
 def test_search_and_play_playlist(mock_bus):
     controller = SpotifyController(dbus_bus=mock_bus)
