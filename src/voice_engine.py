@@ -7,6 +7,8 @@ strictly without using any LLMs.
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -39,25 +41,44 @@ class VoiceState(Enum):
 
 
 class TTSFeedback:
-    """Spoken voice feedback using local, offline speech synthesis (espeak-ng)."""
+    """Spoken voice feedback supporting high-definition Microsoft Edge Neural Voices
+    with local disk audio caching, zero-latency playback via mpv, and seamless offline
+    fallback to espeak-ng.
+    """
 
     def __init__(
         self,
-        voice: str = "en-us",
+        voice: str = "en-US-AriaNeural",
         speed: int = 160,
         pitch: int = 55,
         tts_binary: Optional[str] = None,
+        cache_dir: Optional[str] = None,
+        use_neural: bool = True,
     ) -> None:
         """Initialize TTS synthesizer settings."""
         self.voice = voice
         self.speed = speed
         self.pitch = pitch
+        self.use_neural = use_neural
+        self.cache_dir = cache_dir or os.path.expanduser("~/.cache/mini-alexa/tts")
+        try:
+            os.makedirs(self.cache_dir, exist_ok=True)
+        except Exception:
+            pass
+
+        # Resolve espeak binary for local offline fallback
         if tts_binary and os.path.exists(tts_binary):
-            self._binary = tts_binary
+            self._espeak_binary = tts_binary
+            if not any(tag in self.voice.lower() for tag in ["neural", "aria", "ava", "jenny"]):
+                self.use_neural = False
         elif tts_binary:
-            self._binary = shutil.which(tts_binary)
+            self._espeak_binary = shutil.which(tts_binary)
+            if not self._espeak_binary:
+                self.use_neural = False
         else:
-            self._binary = shutil.which("espeak-ng") or shutil.which("espeak")
+            self._espeak_binary = shutil.which("espeak-ng") or shutil.which("espeak")
+
+        self._player_binary = shutil.which("mpv") or shutil.which("paplay") or shutil.which("pw-play") or shutil.which("aplay")
         self._current_process: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
         self._is_speaking = False
@@ -67,25 +88,96 @@ class TTSFeedback:
         with self._lock:
             return self._is_speaking
 
-    def speak(self, text: str, non_blocking: bool = True) -> bool:
-        """Synthesize and speak text aloud locally."""
-        if not text.strip():
+    def _speak_neural(self, text: str) -> bool:
+        """Synthesize via edge-tts with persistent disk caching and fast audio player."""
+        try:
+            import edge_tts
+        except ImportError:
             return False
 
-        if not self._binary:
-            logger.warning("No TTS binary (espeak-ng/espeak) found on system.")
+        clean_text = text.strip()
+        cache_key = hashlib.md5(f"{self.voice}:{clean_text}".encode("utf-8")).hexdigest()
+        out_path = os.path.join(self.cache_dir, f"{cache_key}.mp3")
+
+        # Synthesize into cache if not already present
+        if not os.path.exists(out_path):
+            async def _synth() -> None:
+                comm = edge_tts.Communicate(clean_text, self.voice)
+                await comm.save(out_path)
+
+            try:
+                asyncio.run(_synth())
+            except Exception as exc:
+                logger.debug("edge-tts synthesis failed: %s", exc)
+                return False
+
+        if not os.path.exists(out_path) or not self._player_binary:
             return False
 
+        cmd = [self._player_binary]
+        if "mpv" in self._player_binary:
+            cmd.extend(["--no-video", "--really-quiet"])
+        cmd.append(out_path)
+
+        with self._lock:
+            self._current_process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        try:
+            self._current_process.wait()
+            return True
+        except Exception as exc:
+            logger.debug("Audio playback error: %s", exc)
+            return False
+
+    def _speak_espeak(self, text: str) -> bool:
+        """Local offline fallback speech synthesis via espeak-ng."""
+        if not self._espeak_binary:
+            return False
+
+        espeak_voice = (
+            self.voice
+            if not any(tag in self.voice.lower() for tag in ["neural", "aria", "ava", "jenny"])
+            else "en-us"
+        )
         cmd = [
-            self._binary,
+            self._espeak_binary,
             "-v",
-            self.voice,
+            espeak_voice,
             "-s",
             str(self.speed),
             "-p",
             str(self.pitch),
             text,
         ]
+
+        with self._lock:
+            self._current_process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        try:
+            self._current_process.wait()
+            return True
+        except Exception as exc:
+            logger.debug("espeak execution error: %s", exc)
+            return False
+
+    def speak(self, text: str, non_blocking: bool = True) -> bool:
+        """Synthesize and speak text aloud locally using neural voice with espeak fallback."""
+        if not text.strip():
+            return False
+
+        is_neural = self.use_neural and any(tag in self.voice.lower() for tag in ["neural", "aria", "ava", "jenny"])
+
+        if not is_neural and not self._espeak_binary:
+            logger.warning("No TTS engine available on system.")
+            return False
 
         def _run_synthesis() -> None:
             with self._lock:
@@ -95,25 +187,23 @@ class TTSFeedback:
                         self._current_process.terminate()
                     except Exception:
                         pass
-                try:
-                    self._current_process = subprocess.Popen(
-                        cmd,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                except Exception as exc:
-                    logger.error("TTS synthesis error: %s", exc)
-                    self._is_speaking = False
-                    return
 
-            try:
-                self._current_process.wait()
-            except Exception as exc:
-                logger.error("TTS wait error: %s", exc)
-            finally:
-                time.sleep(0.4)
-                with self._lock:
-                    self._is_speaking = False
+            played = False
+            if is_neural:
+                try:
+                    played = self._speak_neural(text)
+                except Exception as exc:
+                    logger.debug("Neural TTS error: %s", exc)
+
+            if not played and self._espeak_binary:
+                try:
+                    self._speak_espeak(text)
+                except Exception as exc:
+                    logger.error("espeak fallback error: %s", exc)
+
+            time.sleep(0.3)
+            with self._lock:
+                self._is_speaking = False
 
         if non_blocking:
             thread = threading.Thread(target=_run_synthesis, daemon=True)
@@ -125,10 +215,10 @@ class TTSFeedback:
 
 
 DEFAULT_WHISPER_PROMPT = (
-    "Bollywood Hindi Punjabi Indian songs, music, tracks, Arijit Singh, "
-    "Khairiyat, Channa Mereya, Kesariya, Bekhayali, Tum Hi Ho, Apna Bana Le, "
-    "Raataan Lambiyan, Maan Meri Jaan, Shayad, Dil Diyan Gallan, Pasoori, Kalank, "
-    "play song, volume up, volume down, next song, pause music"
+    "Play music, songs, tracks, artists, albums, playlists. "
+    "Imagine Dragons, Believer, Bones, Radioactive, Demons, Coldplay, Queen, "
+    "Eminem, Taylor Swift, The Weeknd, Drake, Ed Sheeran, Arijit Singh, Bollywood, Hindi songs. "
+    "Pause, resume, volume up, volume down, next song, previous song."
 )
 
 DEFAULT_DISTRACTOR_WORDS: List[str] = [
@@ -150,7 +240,7 @@ class VoiceEngine:
         wake_phrases: Optional[List[str]] = None,
         command_timeout: float = 4.0,
         silence_timeout: float = 1.0,
-        whisper_model_size: str = "base",
+        whisper_model_size: str = "small",
         whisper_prompt: Optional[str] = None,
         chime_path: Optional[str] = None,
         tts_feedback: Optional[TTSFeedback] = None,
@@ -282,9 +372,9 @@ class VoiceEngine:
                 self.whisper_model_size,
                 device="cpu",
                 compute_type="int8",
-                cpu_threads=4,
+                cpu_threads=8,
             )
-            logger.info("faster-whisper '%s' multilingual model loaded successfully.", self.whisper_model_size)
+            logger.info("faster-whisper '%s' multilingual model loaded successfully with 8 threads.", self.whisper_model_size)
         except Exception as exc:
             logger.warning("Could not initialize faster-whisper: %s", exc)
 
@@ -412,18 +502,49 @@ class VoiceEngine:
         if self._whisper_model:
             try:
                 audio_np = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-                segments, _ = self._whisper_model.transcribe(
+
+                # Acoustic peak normalization for low-gain microphones
+                peak = float(np.max(np.abs(audio_np)))
+                if peak > 0.01:
+                    audio_np = audio_np * (0.95 / peak)
+
+                # Transcribe with VAD to remove silence/room noise
+                segments, info = self._whisper_model.transcribe(
                     audio_np,
                     beam_size=3,
                     temperature=0.0,
                     initial_prompt=self.whisper_prompt,
                     without_timestamps=True,
+                    vad_filter=True,
+                    vad_parameters=dict(min_silence_duration_ms=400),
                 )
                 text = " ".join(seg.text for seg in segments).strip()
                 # Clean leading punctuation from Whisper (e.g. "... Channa Mereya")
                 text = text.lstrip(".,!?¡¿-—_ ").strip()
                 # Clean leading acoustic chime / breath artifacts (e.g. "up, ", "uh, ", "app, ")
                 text = re.sub(r"^(?:up|app|uh|um|oh|ah)[,\s]+", "", text, flags=re.IGNORECASE).strip()
+
+                # If language detector guessed an exotic language with low confidence (< 0.60),
+                # re-decode in English to eliminate random foreign phonetic hallucination
+                if (
+                    info is not None
+                    and hasattr(info, "language")
+                    and hasattr(info, "language_probability")
+                    and info.language not in ("en", "hi")
+                    and info.language_probability < 0.60
+                ):
+                    logger.info("Low confidence language (%s: %.2f), re-decoding in English", info.language, info.language_probability)
+                    en_segments, _ = self._whisper_model.transcribe(
+                        audio_np,
+                        language="en",
+                        beam_size=3,
+                        temperature=0.0,
+                        initial_prompt=self.whisper_prompt,
+                        without_timestamps=True,
+                    )
+                    text = " ".join(seg.text for seg in en_segments).strip().lstrip(".,!?¡¿-—_ ").strip()
+                    text = re.sub(r"^(?:up|app|uh|um|oh|ah)[,\s]+", "", text, flags=re.IGNORECASE).strip()
+
                 return text
             except Exception as exc:
                 logger.error("Whisper transcription error: %s", exc)

@@ -197,3 +197,83 @@ def test_voice_engine_play_chime(tmp_path):
         time.sleep(0.05)  # allow background thread
         # Verify mute_for was called
         assert engine._mute_until > 0
+
+
+def test_tts_neural_cached_playback(tmp_path):
+    """Verify neural TTS uses cached audio when present and plays via player binary."""
+    cache_dir = str(tmp_path / "tts_cache")
+    tts = TTSFeedback(voice="en-US-AriaNeural", cache_dir=cache_dir)
+    tts._player_binary = "/usr/bin/mpv"
+
+    # Pre-create cached file
+    import hashlib
+    import os
+    key = hashlib.md5("en-US-AriaNeural:Playing Believer".encode("utf-8")).hexdigest()
+    cached_file = os.path.join(cache_dir, f"{key}.mp3")
+    with open(cached_file, "wb") as f:
+        f.write(b"FAKE_MP3_DATA")
+
+    with patch("subprocess.Popen") as mock_popen:
+        mock_proc = MagicMock()
+        mock_popen.return_value = mock_proc
+
+        success = tts.speak("Playing Believer", non_blocking=False)
+        assert success is True
+        mock_popen.assert_called_once_with(
+            ["/usr/bin/mpv", "--no-video", "--really-quiet", cached_file],
+            stdout=-3,
+            stderr=-3,
+        )
+
+
+def test_tts_neural_fallback_on_error(tmp_path):
+    """Verify fallback to espeak occurs if neural synthesis fails."""
+    cache_dir = str(tmp_path / "tts_cache")
+    tts = TTSFeedback(voice="en-US-AriaNeural", cache_dir=cache_dir, tts_binary="/usr/bin/espeak-ng")
+    tts._player_binary = "/usr/bin/mpv"
+
+    # Mock _speak_neural raising an exception
+    with patch.object(tts, "_speak_neural", return_value=False), patch("subprocess.Popen") as mock_popen:
+        mock_proc = MagicMock()
+        mock_popen.return_value = mock_proc
+
+        success = tts.speak("Hello offline", non_blocking=False)
+        assert success is True
+        mock_popen.assert_called_once_with(
+            ["/usr/bin/espeak-ng", "-v", "en-us", "-s", "160", "-p", "55", "Hello offline"],
+            stdout=-3,
+            stderr=-3,
+        )
+
+
+def test_voice_engine_language_redecode_on_low_confidence():
+    """Verify that low-confidence exotic language detection triggers English re-decoding."""
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    mock_whisper = MagicMock()
+    engine._whisper_model = mock_whisper
+
+    # Simulate first transcribe returning low confidence 'ur' (Urdu)
+    mock_info = MagicMock()
+    mock_info.language = "ur"
+    mock_info.language_probability = 0.28
+    mock_seg_bad = MagicMock()
+    mock_seg_bad.text = "play and deliver"
+
+    mock_seg_good = MagicMock()
+    mock_seg_good.text = "play believer"
+
+    mock_whisper.transcribe.side_effect = [
+        ([mock_seg_bad], mock_info),   # First call (auto language)
+        ([mock_seg_good], None),        # Second call (forced language='en')
+    ]
+
+    speech_chunk = b"\x50\x05" * 8000
+    engine._command_audio_buffer.extend(speech_chunk)
+
+    text = engine._transcribe_command_buffer()
+    assert text == "play believer"
+    assert mock_whisper.transcribe.call_count == 2
+    # Verify second call enforced language='en'
+    _, kwargs = mock_whisper.transcribe.call_args_list[1]
+    assert kwargs.get("language") == "en"
+
