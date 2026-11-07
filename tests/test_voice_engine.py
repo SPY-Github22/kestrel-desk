@@ -69,7 +69,7 @@ def test_voice_engine_wake_detection():
 
 
 def test_voice_engine_wake_detection_partial():
-    """Verify fast partial wake word detection when AcceptWaveform is False."""
+    """Verify fast partial wake word detection requires multi-frame persistence."""
     engine = VoiceEngine(model_path="/nonexistent/model")
     mock_wake_rec = MagicMock()
     engine._wake_recognizer = mock_wake_rec
@@ -81,11 +81,29 @@ def test_voice_engine_wake_detection_partial():
     mock_wake_rec.PartialResult.return_value = json.dumps({"partial": "alexa"})
 
     speech_chunk = b"\x50\x00" * 1600  # amplitude 80
-    res = engine.process_audio_chunk(speech_chunk)
 
-    assert res is None
+    # 1st chunk: should not trigger yet (filtering transient impulse)
+    res1 = engine.process_audio_chunk(speech_chunk)
+    assert res1 is None
+    assert engine.state == VoiceState.LISTENING_FOR_WAKE_WORD
+    assert len(wake_called) == 0
+
+    # 2nd consecutive chunk: confirms wake word persistence
+    res2 = engine.process_audio_chunk(speech_chunk)
+    assert res2 is None
     assert engine.state == VoiceState.RECORDING_COMMAND
     assert len(wake_called) == 1
+
+
+def test_voice_engine_rejects_distractors():
+    """Verify distractor words like 'alexander', 'relax', 'next' do not trigger wake."""
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    assert engine._is_wake_phrase("alexander") is False
+    assert engine._is_wake_phrase("relax") is False
+    assert engine._is_wake_phrase("next") is False
+    assert engine._is_wake_phrase("check") is False
+    assert engine._is_wake_phrase("alexa") is True
+    assert engine._is_wake_phrase("hey alexa") is True
 
 
 def test_voice_engine_command_capture():

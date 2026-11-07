@@ -131,6 +131,14 @@ DEFAULT_WHISPER_PROMPT = (
     "play song, volume up, volume down, next song, pause music"
 )
 
+DEFAULT_DISTRACTOR_WORDS: List[str] = [
+    "the", "a", "an", "and", "is", "it", "to", "in", "that", "you", "this", "what",
+    "for", "on", "are", "with", "so", "just", "yes", "yeah", "no", "okay", "ok",
+    "next", "song", "play", "stop", "pause", "music", "volume", "check", "thanks",
+    "six", "like", "make", "text", "relax", "complex", "taxes", "exact",
+    "hello", "hi", "listen", "start", "up", "down", "off", "something",
+]
+
 
 class VoiceEngine:
     """Acoustic voice detector and multilingual command transcriber."""
@@ -149,6 +157,7 @@ class VoiceEngine:
         on_wake_detected: Optional[Callable[[], None]] = None,
         on_command_captured: Optional[Callable[[str], None]] = None,
         on_listening_timeout: Optional[Callable[[], None]] = None,
+        min_partial_streak: int = 2,
     ) -> None:
         """Initialize Vosk wake recognizer, Whisper multilingual STT, and audio state."""
         self.sample_rate = sample_rate
@@ -166,6 +175,7 @@ class VoiceEngine:
         self.on_wake_detected = on_wake_detected
         self.on_command_captured = on_command_captured
         self.on_listening_timeout = on_listening_timeout
+        self.min_partial_streak = min_partial_streak
 
         self._wake_word_enabled = True
         self.state = VoiceState.LISTENING_FOR_WAKE_WORD
@@ -174,6 +184,8 @@ class VoiceEngine:
         self._has_speech = False
         self._command_audio_buffer = bytearray()
         self._mute_until: float = 0.0
+        self._ambient_energy: float = 0.0
+        self._partial_wake_streak: int = 0
 
         self._is_running = False
         self._audio_stream = None
@@ -194,6 +206,7 @@ class VoiceEngine:
         """Enable or disable active wake-word spotting from the microphone."""
         logger.info("Wake word detection toggled: enabled=%s", enabled)
         self._wake_word_enabled = enabled
+        self._partial_wake_streak = 0
         if not enabled:
             self.state = VoiceState.IDLE
             self._command_audio_buffer.clear()
@@ -202,6 +215,23 @@ class VoiceEngine:
         else:
             self.state = VoiceState.LISTENING_FOR_WAKE_WORD
             self._mute_until = time.monotonic() + 0.8
+
+    def _is_wake_phrase(self, text: str) -> bool:
+        """Check if recognized text contains a wake phrase as discrete, whole words."""
+        clean = text.lower().strip()
+        if not clean:
+            return False
+        words = clean.split()
+        for phrase in self.wake_phrases:
+            p_clean = phrase.lower().strip()
+            p_words = p_clean.split()
+            if clean == p_clean:
+                return True
+            if len(p_words) == 1 and p_clean in words:
+                return True
+            if len(p_words) > 1 and p_clean in clean:
+                return True
+        return False
 
     def play_chime(self) -> None:
         """Play wake acknowledgement chime asynchronously and mute mic during playback."""
@@ -228,14 +258,14 @@ class VoiceEngine:
 
     def _init_models(self) -> None:
         """Load Vosk for low-CPU wake-word spotting and Whisper for multilingual STT."""
-        # 1. Initialize Vosk keyword recognizer
+        # 1. Initialize Vosk keyword recognizer with wake phrases & distractor vocabulary
         if os.path.exists(self.model_path):
             try:
                 import vosk
 
                 vosk.SetLogLevel(-1)
                 self._model = vosk.Model(self.model_path)
-                grammar_list = list(self.wake_phrases) + ["[unk]"]
+                grammar_list = list(dict.fromkeys(list(self.wake_phrases) + DEFAULT_DISTRACTOR_WORDS + ["[unk]"]))
                 self._wake_recognizer = vosk.KaldiRecognizer(
                     self._model,
                     float(self.sample_rate),
@@ -261,6 +291,7 @@ class VoiceEngine:
     def mute_for(self, duration_sec: float) -> None:
         """Temporarily mute incoming microphone processing for duration_sec."""
         self._mute_until = max(self._mute_until, time.monotonic() + duration_sec)
+        self._partial_wake_streak = 0
         if self._wake_recognizer:
             self._wake_recognizer.Reset()
 
@@ -277,6 +308,7 @@ class VoiceEngine:
 
         # Suppress processing while TTS is speaking or during acoustic cooldown
         if now < self._mute_until or (self.tts and self.tts.is_speaking()):
+            self._partial_wake_streak = 0
             if self._wake_recognizer:
                 self._wake_recognizer.Reset()
             return None
@@ -288,33 +320,40 @@ class VoiceEngine:
             if not self._wake_recognizer:
                 return None
 
-            # Audio noise floor gate to avoid processing pure digital silence or low background hum
             samples = np.frombuffer(chunk, dtype=np.int16)
-            if len(samples) > 0 and float(np.mean(np.abs(samples))) < 40.0:
+            if len(samples) == 0:
+                return None
+
+            energy = float(np.mean(np.abs(samples)))
+            if energy < 50.0:
+                self._partial_wake_streak = 0
                 return None
 
             # Check both completed waveform and streaming partial hypothesis for fast wake detection
             if self._wake_recognizer.AcceptWaveform(chunk):
                 res_str = self._wake_recognizer.Result()
+                self._partial_wake_streak = 0
                 if isinstance(res_str, str):
                     res = json.loads(res_str)
-                    text = res.get("text", "").lower().strip()
-                    words = text.split()
-                    for phrase in self.wake_phrases:
-                        if phrase == text or phrase in words or any(p in text for p in self.wake_phrases):
-                            self._trigger_wake()
-                            return None
+                    text = res.get("text", "")
+                    if self._is_wake_phrase(text):
+                        self._trigger_wake()
+                        return None
             else:
                 try:
                     part_str = self._wake_recognizer.PartialResult()
                     if isinstance(part_str, str):
                         partial = json.loads(part_str)
-                        part_text = partial.get("partial", "").lower().strip()
-                        part_words = part_text.split()
-                        for phrase in self.wake_phrases:
-                            if phrase == part_text or phrase in part_words or any(p in part_text for p in self.wake_phrases):
+                        part_text = partial.get("partial", "")
+                        if self._is_wake_phrase(part_text):
+                            self._partial_wake_streak += 1
+                            # Require consecutive chunks (>= 400-500ms) to filter out transient impulse noises
+                            if self._partial_wake_streak >= self.min_partial_streak:
+                                self._partial_wake_streak = 0
                                 self._trigger_wake()
                                 return None
+                        else:
+                            self._partial_wake_streak = 0
                 except Exception as exc:
                     logger.debug("Error checking partial wake result: %s", exc)
 
@@ -326,11 +365,11 @@ class VoiceEngine:
         if self.state == VoiceState.RECORDING_COMMAND:
             self._command_audio_buffer.extend(chunk)
 
-            # Energy check to detect active voice (lowered to 60.0 to capture Bluetooth headset mics & soft speech)
+            # Energy check to detect active voice relative to dynamic ambient baseline
             samples = np.frombuffer(chunk, dtype=np.int16)
             if len(samples) > 0:
                 energy = float(np.mean(np.abs(samples)))
-                if energy > 60.0:
+                if energy > max(60.0, self._ambient_energy * 1.10):
                     self._last_speech_time = now
                     self._has_speech = True
 
@@ -355,6 +394,7 @@ class VoiceEngine:
         self._command_start_time = time.monotonic()
         self._last_speech_time = time.monotonic()
         self._has_speech = False
+        self._partial_wake_streak = 0
         self._command_audio_buffer.clear()
         if self._wake_recognizer:
             self._wake_recognizer.Reset()
