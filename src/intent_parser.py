@@ -34,6 +34,7 @@ class IntentType(Enum):
     NEXT_PLAYLIST = auto()
     PREVIOUS_PLAYLIST = auto()
     WHAT_IS_PLAYING = auto()
+    PLAY_ARTIST = auto()
     UNKNOWN = auto()
 
 
@@ -145,6 +146,7 @@ class IntentParser:
         # Handle contractions before stripping punctuation
         cleaned = re.sub(r"\bwhat's\b", "what is", cleaned)
         cleaned = re.sub(r"\bit's\b", "it is", cleaned)
+        cleaned = re.sub(r"\'s\b", "", cleaned)
         cleaned = re.sub(r"[^\w\s%]", " ", cleaned)
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
 
@@ -392,6 +394,59 @@ class IntentParser:
                     intent=IntentType.PLAY_PLAYLIST,
                     raw_text=raw_transcript,
                     query="favorites",
+                )
+
+        # ---------------------------------------------------------------------
+        # Playback: Play Songs of Specific Artist
+        # ---------------------------------------------------------------------
+        # 1. "play songs of/by/from <artist>", "play music of/by/from <artist>", "play tracks by/from/of <artist>"
+        artist_match = re.match(
+            r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:some\s+)?(?:songs?|music|tracks?)\s+(?:of|by|from)\s+(.+)$",
+            normalized,
+        )
+        if artist_match:
+            artist_name = artist_match.group(1).strip()
+            if artist_name and artist_name not in {"someone", "anyone", "anything", "something"}:
+                corrected = PHONETIC_SONG_CORRECTIONS.get(artist_name.lower(), artist_name)
+                return ParsedIntent(
+                    intent=IntentType.PLAY_ARTIST,
+                    raw_text=raw_transcript,
+                    query=corrected,
+                )
+
+        # 2. "play <artist> songs / tracks" (e.g. "play eminem songs", "play taylor swift songs")
+        artist_trailing_match = re.match(
+            r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:some\s+)?(.+?)\s+(?:songs?|tracks?)$",
+            normalized,
+        )
+        if artist_trailing_match:
+            artist_name = artist_trailing_match.group(1).strip()
+            # Exclude generic words and modifiers that are not artist names
+            if artist_name and artist_name not in {
+                "a", "the", "some", "this", "my", "next", "previous", "prev", "last",
+                "any", "popular", "hit", "favorite", "all", "good", "new", "old", "random",
+                "hindi", "bollywood", "punjabi", "desi", "english", "play", "listen"
+            }:
+                corrected = PHONETIC_SONG_CORRECTIONS.get(artist_name.lower(), artist_name)
+                return ParsedIntent(
+                    intent=IntentType.PLAY_ARTIST,
+                    raw_text=raw_transcript,
+                    query=corrected,
+                )
+
+        # 3. "play artist <artist>"
+        artist_direct_match = re.match(
+            r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?artist\s+(.+)$",
+            normalized,
+        )
+        if artist_direct_match:
+            artist_name = artist_direct_match.group(1).strip()
+            if artist_name:
+                corrected = PHONETIC_SONG_CORRECTIONS.get(artist_name.lower(), artist_name)
+                return ParsedIntent(
+                    intent=IntentType.PLAY_ARTIST,
+                    raw_text=raw_transcript,
+                    query=corrected,
                 )
 
         # ---------------------------------------------------------------------

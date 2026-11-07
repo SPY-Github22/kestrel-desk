@@ -65,6 +65,16 @@ def test_daemon_command_search_and_play(mock_components):
     mock_tts.speak.assert_called_with("Playing bohemian rhapsody", non_blocking=True)
 
 
+def test_daemon_command_play_artist(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    daemon.process_command("play songs of eminem")
+
+    mock_spotify.play_artist.assert_called_once_with("eminem")
+    mock_widget.show_status.assert_called_with("Playing songs by Eminem", state=CircleState.RESPONDING, duration_sec=4.0)
+    mock_tts.speak.assert_called_with("Playing songs by Eminem", non_blocking=True)
+
+
 def test_daemon_command_play_playlist(mock_components):
     daemon, mock_spotify, mock_tts, mock_widget = mock_components
 

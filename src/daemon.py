@@ -164,6 +164,13 @@ class MiniAlexaDaemon:
             self._notify(response_text, CircleState.RESPONDING)
             self.spotify.search_and_play(parsed.query)
 
+        # 1b. Play Songs of Specific Artist
+        elif parsed.intent == IntentType.PLAY_ARTIST and parsed.query:
+            self._was_playing_before_wake = False
+            response_text = f"Playing songs by {parsed.query.title()}"
+            self._notify(response_text, CircleState.RESPONDING)
+            self.spotify.play_artist(parsed.query)
+
         # 2. Play Playlist (Personal or Public)
         elif parsed.intent == IntentType.PLAY_PLAYLIST and parsed.query:
             self._was_playing_before_wake = False

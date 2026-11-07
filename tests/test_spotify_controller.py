@@ -348,3 +348,39 @@ def test_play_random_music(mock_bus):
         # Auto pool
         name_auto, lang_auto = controller.play_random_music(language="auto")
         assert lang_auto in ("Hindi", "English")
+
+
+def test_resolve_artist(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    with patch.object(controller, "_resolve_public_artist_playlist", return_value="spotify:playlist:37i9dQZF1DZ06evO4gTUOY"):
+        assert controller.resolve_artist("Eminem") == "spotify:playlist:37i9dQZF1DZ06evO4gTUOY"
+
+    with patch.object(controller, "_resolve_public_artist_playlist", return_value=None), \
+         patch.object(controller, "_resolve_public_artist_uri", return_value="spotify:artist:7dGJo4pcD2V6oG8kP0tJRR"):
+        assert controller.resolve_artist("Eminem") == "spotify:artist:7dGJo4pcD2V6oG8kP0tJRR"
+
+
+def test_play_artist_with_context(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    with patch.object(controller, "ensure_running", return_value=True), \
+         patch.object(controller, "resolve_artist", return_value="spotify:playlist:37i9dQZF1DZ06evO4gTUOY"), \
+         patch.object(controller, "get_playlist_first_track", return_value="spotify:track:15JINEqzVMv3SvJTAXAKED"), \
+         patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
+         patch.object(controller, "minimize_window_async"):
+
+        res = controller.play_artist("Eminem")
+        assert res is True
+        mock_open.assert_called_once_with("spotify:track:15JINEqzVMv3SvJTAXAKED?context=spotify:playlist:37i9dQZF1DZ06evO4gTUOY")
+
+
+def test_play_artist_fallback(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    with patch.object(controller, "ensure_running", return_value=True), \
+         patch.object(controller, "resolve_artist", return_value=None), \
+         patch.object(controller, "search_and_play", return_value=True) as mock_search:
+
+        res = controller.play_artist("Unknown Artist")
+        assert res is True
+        mock_search.assert_called_once_with("Unknown Artist songs")
+

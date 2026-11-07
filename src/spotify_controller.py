@@ -532,12 +532,15 @@ class SpotifyController:
 
     @staticmethod
     def _normalize_playlist_uri(val: str) -> str:
-        """Convert a playlist URL or alphanumeric ID into a standard spotify:playlist:<id> URI."""
+        """Convert a playlist/artist URL or alphanumeric ID into a standard spotify: URI."""
         import re
 
         val = val.strip()
-        if val.startswith("spotify:playlist:"):
+        if val.startswith("spotify:playlist:") or val.startswith("spotify:artist:"):
             return val
+        match_artist = re.search(r"open\.spotify\.com/artist/([a-zA-Z0-9]{22})", val)
+        if match_artist:
+            return f"spotify:artist:{match_artist.group(1)}"
         match = re.search(r"open\.spotify\.com/playlist/([a-zA-Z0-9]{22})", val)
         if match:
             return f"spotify:playlist:{match.group(1)}"
@@ -617,16 +620,48 @@ class SpotifyController:
         return self._resolve_public_playlist_uri(query_clean)
 
     def get_playlist_first_track(self, playlist_uri: str) -> Optional[str]:
-        """Fetch the first track URI from a public or personal Spotify playlist.
+        """Fetch the first track URI from a public or personal Spotify playlist or artist.
 
-        Uses cached results where available, or scrapes track metadata with a fast timeout.
+        Uses cached results where available, or scrapes track metadata via Spotify embed / HTML.
         """
         norm_uri = self._normalize_playlist_uri(playlist_uri)
         if norm_uri in self._playlist_first_track_cache:
             return self._playlist_first_track_cache[norm_uri]
 
-        playlist_id = norm_uri.split(":")[-1]
-        url = f"https://open.spotify.com/playlist/{playlist_id}"
+        entity_type = "artist" if ":artist:" in norm_uri else "playlist"
+        entity_id = norm_uri.split(":")[-1]
+
+        # 1. Try Spotify embed page which embeds hydration data (__NEXT_DATA__)
+        embed_url = f"https://open.spotify.com/embed/{entity_type}/{entity_id}"
+        try:
+            req = urllib.request.Request(
+                embed_url,
+                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0"},
+            )
+            with urllib.request.urlopen(req, timeout=3.5) as resp:
+                html_text = resp.read().decode("utf-8", errors="ignore")
+                m = re.search(r"<script id=\"__NEXT_DATA__\"[^>]*>(.*?)</script>", html_text)
+                if m:
+                    try:
+                        data = json.loads(m.group(1))
+                        entity = data.get("props", {}).get("pageProps", {}).get("state", {}).get("data", {}).get("entity", {})
+                        tracks = entity.get("trackList", [])
+                        if tracks and tracks[0].get("uri"):
+                            first_track = str(tracks[0]["uri"])
+                            self._playlist_first_track_cache[norm_uri] = first_track
+                            return first_track
+                    except Exception:
+                        pass
+                m2 = re.search(r"spotify:track:([a-zA-Z0-9]{22})", html_text)
+                if m2:
+                    first_track = f"spotify:track:{m2.group(1)}"
+                    self._playlist_first_track_cache[norm_uri] = first_track
+                    return first_track
+        except Exception as exc:
+            logger.debug("Embed first track resolution failed for %s: %s", norm_uri, exc)
+
+        # 2. Fallback to standard open.spotify.com URL
+        url = f"https://open.spotify.com/{entity_type}/{entity_id}"
         try:
             req = urllib.request.Request(
                 url,
@@ -640,7 +675,7 @@ class SpotifyController:
                     self._playlist_first_track_cache[norm_uri] = first_track
                     return first_track
         except Exception as exc:
-            logger.debug("Could not resolve first track for playlist %s: %s", playlist_uri, exc)
+            logger.debug("Standard first track resolution failed for %s: %s", norm_uri, exc)
 
         return None
 
@@ -702,6 +737,138 @@ class SpotifyController:
         self.play()
         self.minimize_window_async(delay_sec=0.8)
         return True
+
+    # -------------------------------------------------------------------------
+    # Artist Continuous Playback & Resolution
+    # -------------------------------------------------------------------------
+
+    def _resolve_public_artist_playlist(self, artist_name: str) -> Optional[str]:
+        """Resolve an artist's official 'This Is <Artist>' playlist via DuckDuckGo Lite without API keys."""
+        url = "https://lite.duckduckgo.com/lite/"
+        data = urllib.parse.urlencode({"q": f"spotify playlist This Is {artist_name}"}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                html = r.read().decode("utf-8", errors="ignore")
+                matches = re.findall(r"open\.spotify\.com/playlist/([a-zA-Z0-9]{22})", html)
+                if matches:
+                    # Prefer Spotify editorial playlists (37i9dQZF1 prefix) if available
+                    for m in matches:
+                        if m.startswith("37i9dQZF1"):
+                            return f"spotify:playlist:{m}"
+                    return f"spotify:playlist:{matches[0]}"
+        except Exception as exc:
+            logger.debug("Public artist playlist resolver error for '%s': %s", artist_name, exc)
+        return None
+
+    def _resolve_public_artist_uri(self, artist_name: str) -> Optional[str]:
+        """Resolve an artist profile URI via DuckDuckGo Lite without API keys."""
+        url = "https://lite.duckduckgo.com/lite/"
+        data = urllib.parse.urlencode({"q": f"spotify artist {artist_name}"}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                html = r.read().decode("utf-8", errors="ignore")
+                matches = re.findall(r"open\.spotify\.com/artist/([a-zA-Z0-9]{22})", html)
+                if matches:
+                    return f"spotify:artist:{matches[0]}"
+        except Exception as exc:
+            logger.debug("Public artist URI resolver error for '%s': %s", artist_name, exc)
+        return None
+
+    def resolve_artist(self, artist_name: str) -> Optional[str]:
+        """Resolve an artist to their official 'This Is' playlist or artist profile URI."""
+        name_clean = artist_name.strip()
+        if not name_clean:
+            return None
+
+        # 1. Official API if credentials exist
+        if self.client_id and self.client_secret:
+            token = self._access_token or self._fetch_spotify_token()
+            if token:
+                # First check "This Is <Artist>" playlist
+                encoded_q = urllib.parse.quote(f"This Is {name_clean}")
+                url = f"https://api.spotify.com/v1/search?q={encoded_q}&type=playlist&limit=1"
+                req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as response:
+                        result = json.loads(response.read().decode())
+                        items = result.get("playlists", {}).get("items", [])
+                        if items and items[0].get("uri"):
+                            return str(items[0]["uri"])
+                except Exception as exc:
+                    logger.debug("API search for artist playlist error '%s': %s", name_clean, exc)
+
+                # Fallback to artist profile
+                encoded_artist = urllib.parse.quote(name_clean)
+                url = f"https://api.spotify.com/v1/search?q={encoded_artist}&type=artist&limit=1"
+                req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as response:
+                        result = json.loads(response.read().decode())
+                        items = result.get("artists", {}).get("items", [])
+                        if items and items[0].get("uri"):
+                            return str(items[0]["uri"])
+                except Exception as exc:
+                    logger.debug("API search for artist error '%s': %s", name_clean, exc)
+
+        # 2. Universal zero-credential public resolver: Prefer "This Is <Artist>" playlist
+        playlist_uri = self._resolve_public_artist_playlist(name_clean)
+        if playlist_uri:
+            return playlist_uri
+
+        # 3. Fallback to artist profile URI
+        return self._resolve_public_artist_uri(name_clean)
+
+    def play_artist(self, artist_name: str) -> bool:
+        """Play songs by a specific artist continuously using context queue."""
+        clean_name = artist_name.strip()
+        if not clean_name:
+            return False
+
+        if not self.ensure_running():
+            return False
+
+        resolved_uri = self.resolve_artist(clean_name)
+        if resolved_uri:
+            logger.info("Resolved artist '%s' -> %s", clean_name, resolved_uri)
+            first_track = self.get_playlist_first_track(resolved_uri)
+            if first_track:
+                context_uri = f"{first_track}?context={resolved_uri}"
+                logger.info("Starting artist playback with context: %s", context_uri)
+                res = self.open_uri(context_uri)
+            else:
+                logger.info("Starting artist playback with direct URI: %s", resolved_uri)
+                res = self.open_uri(resolved_uri)
+                try:
+                    player = self._get_player_interface()
+                    player.LoadContextUri(resolved_uri)
+                except Exception:
+                    pass
+
+            time.sleep(0.4)
+            if self.get_playback_status() != "Playing":
+                self.play()
+            self.minimize_window_async(delay_sec=0.8)
+            return res
+
+        # Ultimate fallback: search and play in Spotify client
+        logger.info("Falling back to search_and_play for artist: '%s'", clean_name)
+        return self.search_and_play(f"{clean_name} songs")
 
     def play_random_personal_playlist(self) -> Tuple[bool, str]:
         """Pick a random playlist from personal my_playlists (or curated pool) and start playback.

@@ -396,6 +396,31 @@ def test_playlist_intents(parser):
         assert res.query == expected_query, f"Expected '{expected_query}' but got '{res.query}'"
 
 
+def test_play_artist_intents(parser):
+    test_cases = [
+        ("play songs of eminem", "eminem"),
+        ("play songs of taylor swift", "taylor swift"),
+        ("play songs of arijit singh", "arijit singh"),
+        ("play songs by coldplay", "coldplay"),
+        ("play songs from the weeknd", "the weeknd"),
+        ("play some songs of drake", "drake"),
+        ("play some music by ed sheeran", "ed sheeran"),
+        ("play music of mozart", "mozart"),
+        ("play tracks by linkin park", "linkin park"),
+        ("play eminem songs", "eminem"),
+        ("play taylor swift songs", "taylor swift"),
+        ("play justin bieber's songs", "justin bieber"),
+        ("play artist kendrick lamar", "kendrick lamar"),
+        ("put on songs of dua lipa", "dua lipa"),
+        ("listen to songs by queen", "queen"),
+        ("up, play songs of eminem", "eminem"),
+    ]
+    for text, expected_artist in test_cases:
+        res = parser.parse(text)
+        assert res.intent == IntentType.PLAY_ARTIST, f"Failed for '{text}': got {res.intent}"
+        assert res.query == expected_artist, f"Expected '{expected_artist}' but got '{res.query}'"
+
+
 def test_unknown_or_empty_intents(parser):
     assert parser.parse("").intent == IntentType.UNKNOWN
     assert parser.parse("   ").intent == IntentType.UNKNOWN
