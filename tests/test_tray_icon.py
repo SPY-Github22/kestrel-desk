@@ -87,7 +87,12 @@ def test_tray_icon_menu_and_states(qapp, tmp_path):
     assert "Paused" in tray.toolTip()
     assert tray.action_toggle_wake.isChecked() is False
 
-    # Simulate activation click
+    # Simulate double-click (should be ignored to avoid race conditions)
+    tray._on_tray_activated(tray.ActivationReason.DoubleClick)
+    assert tray._wake_word_enabled is False
+    assert len(toggled_states) == 0
+
+    # Simulate activation single-click
     tray._on_tray_activated(tray.ActivationReason.Trigger)
     assert tray._wake_word_enabled is True
     assert "Ready" in tray.toolTip()

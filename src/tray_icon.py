@@ -88,6 +88,7 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
     def __init__(
         self,
         icon_path: str,
+        muted_icon_path: Optional[str] = None,
         on_toggle_wake_word: Optional[Callable[[bool], None]] = None,
         on_toggle_overlay: Optional[Callable[[], None]] = None,
         on_open_spotify: Optional[Callable[[], None]] = None,
@@ -96,6 +97,12 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
     ) -> None:
         super().__init__(parent)
         self.icon_path = icon_path
+        if muted_icon_path:
+            self.muted_icon_path = muted_icon_path
+        else:
+            cand = os.path.join(os.path.dirname(icon_path), "alexa_muted.png")
+            self.muted_icon_path = cand if os.path.exists(cand) else None
+
         self._on_toggle_wake_word = on_toggle_wake_word
         self._on_toggle_overlay = on_toggle_overlay
         self._on_open_spotify = on_open_spotify
@@ -154,11 +161,9 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         """Handle mouse clicks on the top panel system tray icon."""
-        # Single left-click or double-click toggles wake word detection
-        if reason in (
-            QSystemTrayIcon.ActivationReason.Trigger,
-            QSystemTrayIcon.ActivationReason.DoubleClick,
-        ):
+        # Only single-click (Trigger) toggles wake word detection.
+        # We explicitly ignore DoubleClick so rapid clicks do not flip the state twice.
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
             new_state = not self._wake_word_enabled
             self.set_wake_word_enabled(new_state)
             if self._on_toggle_wake_word:
@@ -175,13 +180,18 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
         self._wake_word_enabled = enabled
         self.action_toggle_wake.setChecked(enabled)
         if enabled:
+            if self.icon_path and os.path.exists(self.icon_path):
+                self.setIcon(QIcon(self.icon_path))
             self.action_state.setText("Status: Ready (Say 'Alexa')")
             self.setToolTip("Mini Alexa - Ready (Say 'Alexa')")
             self.show_message("Mini Alexa", "Wake word listening enabled ('Alexa').", msec=2500)
         else:
+            muted_icon = self.muted_icon_path if (self.muted_icon_path and os.path.exists(self.muted_icon_path)) else self.icon_path
+            if muted_icon and os.path.exists(muted_icon):
+                self.setIcon(QIcon(muted_icon))
             self.action_state.setText("Status: Paused (Wake Word OFF)")
-            self.setToolTip("Mini Alexa - Paused (Click to Resume)")
-            self.show_message("Mini Alexa", "Wake word listening paused.", msec=2500)
+            self.setToolTip("Mini Alexa - Paused (Click icon to enable 'Alexa')")
+            self.show_message("Mini Alexa", "Wake word listening paused. Click icon to re-enable.", msec=2500)
 
     def update_state(self, state: CircleState) -> None:
         """Update the tooltip and status item according to voice engine state."""

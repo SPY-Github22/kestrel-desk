@@ -287,20 +287,35 @@ class VoiceEngine:
             if not self._wake_recognizer:
                 return None
 
-            # Audio energy gate to avoid processing low background mic noise
+            # Audio noise floor gate to avoid processing pure digital silence or low background hum
             samples = np.frombuffer(chunk, dtype=np.int16)
-            if len(samples) > 0 and float(np.mean(np.abs(samples))) < 200.0:
+            if len(samples) > 0 and float(np.mean(np.abs(samples))) < 40.0:
                 return None
 
-            # Only trigger on verified waveform completion to prevent accidental partial false-positives
+            # Check both completed waveform and streaming partial hypothesis for fast wake detection
             if self._wake_recognizer.AcceptWaveform(chunk):
-                res = json.loads(self._wake_recognizer.Result())
-                text = res.get("text", "").lower().strip()
-                words = text.split()
-                for phrase in self.wake_phrases:
-                    if phrase == text or phrase in words or any(p in text for p in self.wake_phrases):
-                        self._trigger_wake()
-                        return None
+                res_str = self._wake_recognizer.Result()
+                if isinstance(res_str, str):
+                    res = json.loads(res_str)
+                    text = res.get("text", "").lower().strip()
+                    words = text.split()
+                    for phrase in self.wake_phrases:
+                        if phrase == text or phrase in words or any(p in text for p in self.wake_phrases):
+                            self._trigger_wake()
+                            return None
+            else:
+                try:
+                    part_str = self._wake_recognizer.PartialResult()
+                    if isinstance(part_str, str):
+                        partial = json.loads(part_str)
+                        part_text = partial.get("partial", "").lower().strip()
+                        part_words = part_text.split()
+                        for phrase in self.wake_phrases:
+                            if phrase == part_text or phrase in part_words or any(p in part_text for p in self.wake_phrases):
+                                self._trigger_wake()
+                                return None
+                except Exception as exc:
+                    logger.debug("Error checking partial wake result: %s", exc)
 
             return None
 
@@ -310,11 +325,11 @@ class VoiceEngine:
         if self.state == VoiceState.RECORDING_COMMAND:
             self._command_audio_buffer.extend(chunk)
 
-            # Energy check to detect active voice
+            # Energy check to detect active voice (lowered to 60.0 to capture Bluetooth headset mics & soft speech)
             samples = np.frombuffer(chunk, dtype=np.int16)
             if len(samples) > 0:
                 energy = float(np.mean(np.abs(samples)))
-                if energy > 350.0:
+                if energy > 60.0:
                     self._last_speech_time = now
                     self._has_speech = True
 

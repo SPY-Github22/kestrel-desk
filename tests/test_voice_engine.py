@@ -68,6 +68,26 @@ def test_voice_engine_wake_detection():
     assert len(wake_called) == 1
 
 
+def test_voice_engine_wake_detection_partial():
+    """Verify fast partial wake word detection when AcceptWaveform is False."""
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    mock_wake_rec = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+
+    wake_called = []
+    engine.on_wake_detected = lambda: wake_called.append(True)
+
+    mock_wake_rec.AcceptWaveform.return_value = False
+    mock_wake_rec.PartialResult.return_value = json.dumps({"partial": "alexa"})
+
+    speech_chunk = b"\x50\x00" * 1600  # amplitude 80
+    res = engine.process_audio_chunk(speech_chunk)
+
+    assert res is None
+    assert engine.state == VoiceState.RECORDING_COMMAND
+    assert len(wake_called) == 1
+
+
 def test_voice_engine_command_capture():
     engine = VoiceEngine(model_path="/nonexistent/model")
     mock_wake_rec = MagicMock()
