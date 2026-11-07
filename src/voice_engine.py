@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -207,8 +208,8 @@ class VoiceEngine:
         if not self.chime_path or not os.path.exists(self.chime_path):
             return
 
-        # Suppress mic processing for 250ms so chime is not ingested as speech
-        self.mute_for(0.25)
+        # Suppress mic processing for 420ms so chime and acoustic hardware latency are not ingested as speech
+        self.mute_for(0.42)
 
         def _play() -> None:
             try:
@@ -381,6 +382,8 @@ class VoiceEngine:
                 text = " ".join(seg.text for seg in segments).strip()
                 # Clean leading punctuation from Whisper (e.g. "... Channa Mereya")
                 text = text.lstrip(".,!?¡¿-—_ ").strip()
+                # Clean leading acoustic chime / breath artifacts (e.g. "up, ", "uh, ", "app, ")
+                text = re.sub(r"^(?:up|app|uh|um|oh|ah)[,\s]+", "", text, flags=re.IGNORECASE).strip()
                 return text
             except Exception as exc:
                 logger.error("Whisper transcription error: %s", exc)

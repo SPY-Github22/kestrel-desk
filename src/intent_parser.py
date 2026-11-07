@@ -155,6 +155,13 @@ class IntentParser:
                 break
             cleaned = stripped
 
+        # Strip acoustic chime artifact / filler words before play or media verbs (e.g. "up, play ...", "app, play ...")
+        cleaned = re.sub(
+            r"^(?:up|app|ah|oh)\s+(play|put\s+on|listen\s+to|start|pause|resume|stop|next|prev|previous)\b",
+            r"\1",
+            cleaned,
+        )
+
         # Strip trailing pleasantries
         cleaned = self.STRIP_SUFFIXES_REGEX.sub("", cleaned).strip()
         return cleaned
@@ -348,7 +355,7 @@ class IntentParser:
 
         # 2. Trailing format: e.g. "play my workout playlist", "play lofi beats playlist"
         trailing_playlist = re.match(
-            r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:the\s+|a\s+|some\s+)?(?:my\s+)?(.+?)\s+playlist$",
+            r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:the\s+|a\s+|some\s+)?(?:my\s+)?((?:(?!play\b).)+?)\s+playlist$",
             normalized,
         )
         if trailing_playlist:
