@@ -184,14 +184,12 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
                 self.setIcon(QIcon(self.icon_path))
             self.action_state.setText("Status: Ready (Say 'Alexa')")
             self.setToolTip("Mini Alexa - Ready (Say 'Alexa')")
-            self.show_message("Mini Alexa", "Wake word listening enabled ('Alexa').", msec=2500)
         else:
             muted_icon = self.muted_icon_path if (self.muted_icon_path and os.path.exists(self.muted_icon_path)) else self.icon_path
             if muted_icon and os.path.exists(muted_icon):
                 self.setIcon(QIcon(muted_icon))
             self.action_state.setText("Status: Paused (Wake Word OFF)")
             self.setToolTip("Mini Alexa - Paused (Click icon to enable 'Alexa')")
-            self.show_message("Mini Alexa", "Wake word listening paused. Click icon to re-enable.", msec=2500)
 
     def update_state(self, state: CircleState) -> None:
         """Update the tooltip and status item according to voice engine state."""

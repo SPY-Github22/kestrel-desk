@@ -201,7 +201,7 @@ class VoiceEngine:
                 self._wake_recognizer.Reset()
         else:
             self.state = VoiceState.LISTENING_FOR_WAKE_WORD
-            self._mute_until = time.monotonic() + 0.2
+            self._mute_until = time.monotonic() + 0.8
 
     def play_chime(self) -> None:
         """Play wake acknowledgement chime asynchronously and mute mic during playback."""
@@ -394,6 +394,7 @@ class VoiceEngine:
         """Reset state back to wake-word detection and trigger callback."""
         self.state = VoiceState.LISTENING_FOR_WAKE_WORD
         self._command_audio_buffer.clear()
+        self.mute_for(0.8)
         if self._wake_recognizer:
             self._wake_recognizer.Reset()
 

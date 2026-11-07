@@ -300,6 +300,7 @@ class MiniAlexaDaemon:
             self.tray.update_state(state)
 
         if self.enable_tts:
+            self.voice_engine.mute_for(1.2)
             self.tts.speak(message, non_blocking=True)
 
     def start(self) -> None:
