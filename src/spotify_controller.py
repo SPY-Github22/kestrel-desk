@@ -17,7 +17,7 @@ import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +55,9 @@ class SpotifyController:
         self.my_playlists: Dict[str, str] = {}
         self._current_playlist_index: int = -1
         self._playlist_first_track_cache: Dict[str, str] = {}
+        self._playlist_tracks_cache: Dict[str, List[str]] = {}
+        self._active_playlist_tracks: List[str] = []
+        self._active_playlist_index: int = 0
         self._current_context_type: Optional[str] = None
         self._current_context_name: Optional[str] = None
 
@@ -255,13 +258,65 @@ class SpotifyController:
             logger.error("Error executing PlayPause: %s", exc)
             return False
 
-    def next(self) -> bool:
-        """Skip to the next track."""
-        if not self.ensure_running():
-            return False
+    def _advance_mpris_next(self) -> bool:
+        """Call native MPRIS Next() method."""
         try:
             player = self._get_player_interface()
             player.Next()
+            return True
+        except Exception as exc:
+            logger.error("Error executing MPRIS Next: %s", exc)
+            return False
+
+    def next(self) -> bool:
+        """Skip to the next track.
+
+        If the playlist has only 1 song, or reached the end of queue, or Spotify fails
+        to advance, automatically smart skips to the next track in the playlist or rotates
+        to a fresh playlist/song.
+        """
+        if not self.ensure_running():
+            return False
+        try:
+            track_before = self.get_current_track()
+            before_id = (track_before.uri or track_before.title) if track_before else None
+
+            # First, attempt native MPRIS Next()
+            self._advance_mpris_next()
+            time.sleep(0.35)
+
+            track_after = self.get_current_track()
+            after_id = (track_after.uri or track_after.title) if track_after else None
+
+            # If track successfully changed natively, update playlist index if applicable
+            if before_id != after_id and after_id is not None:
+                if self._active_playlist_tracks and track_after and track_after.uri:
+                    for i, t in enumerate(self._active_playlist_tracks):
+                        if track_after.uri in t or t in track_after.uri:
+                            self._active_playlist_index = i
+                            break
+                return True
+
+            # If track did not advance (e.g. 1-song playlist, single track queue, or end of queue)
+            logger.info("Track did not advance after native Next (before=%s, after=%s)", before_id, after_id)
+
+            # Case A: We are in a multi-track playlist and have more tracks
+            if self._active_playlist_tracks and len(self._active_playlist_tracks) > 1:
+                self._active_playlist_index = (self._active_playlist_index + 1) % len(self._active_playlist_tracks)
+                next_uri = self._active_playlist_tracks[self._active_playlist_index]
+                logger.info("Advancing in active playlist to index %d: %s", self._active_playlist_index, next_uri)
+                self.open_uri(next_uri)
+                time.sleep(0.3)
+                if self.get_playback_status() != "Playing":
+                    self.play()
+                return True
+
+            # Case B: Playlist has only 1 song or is a single-track session -> Smart Skip to fresh mix!
+            if before_id is not None and before_id == after_id:
+                logger.info("Active playlist has only 1 song or queue ended. Triggering smart skip to fresh music...")
+                self.play_something_else()
+                return True
+
             return True
         except Exception as exc:
             logger.error("Error executing Next: %s", exc)
@@ -273,7 +328,34 @@ class SpotifyController:
             return False
         try:
             player = self._get_player_interface()
+            track_before = self.get_current_track()
+            before_id = (track_before.uri or track_before.title) if track_before else None
+
             player.Previous()
+            time.sleep(0.35)
+
+            track_after = self.get_current_track()
+            after_id = (track_after.uri or track_after.title) if track_after else None
+
+            if before_id != after_id and after_id is not None:
+                if self._active_playlist_tracks and track_after and track_after.uri:
+                    for i, t in enumerate(self._active_playlist_tracks):
+                        if track_after.uri in t or t in track_after.uri:
+                            self._active_playlist_index = i
+                            break
+                return True
+
+            # If native Previous didn't change track and we have active playlist tracks
+            if self._active_playlist_tracks and len(self._active_playlist_tracks) > 1:
+                self._active_playlist_index = (self._active_playlist_index - 1) % len(self._active_playlist_tracks)
+                prev_uri = self._active_playlist_tracks[self._active_playlist_index]
+                logger.info("Going back in active playlist to index %d: %s", self._active_playlist_index, prev_uri)
+                self.open_uri(prev_uri)
+                time.sleep(0.3)
+                if self.get_playback_status() != "Playing":
+                    self.play()
+                return True
+
             return True
         except Exception as exc:
             logger.error("Error executing Previous: %s", exc)
@@ -551,6 +633,8 @@ class SpotifyController:
         track_uri = self.resolve_track_uri(query)
         if track_uri:
             logger.info("Resolved track '%s' -> %s", query, track_uri)
+            self._active_playlist_tracks = [track_uri]
+            self._active_playlist_index = 0
             res = self.open_uri(track_uri)
             time.sleep(0.4)
             if self.get_playback_status() != "Playing":
@@ -660,17 +744,23 @@ class SpotifyController:
         # 3. Universal zero-credential public playlist resolver
         return self._resolve_public_playlist_uri(query_clean)
 
-    def get_playlist_first_track(self, playlist_uri: str) -> Optional[str]:
-        """Fetch the first track URI from a public or personal Spotify playlist or artist.
+    def get_playlist_tracks(self, playlist_uri: str) -> List[str]:
+        """Fetch all track URIs from a public or personal Spotify playlist or artist.
 
-        Uses cached results where available, or scrapes track metadata via Spotify embed / HTML.
+        Extracts ordered track list using cached results or scrapes via Spotify embed / HTML.
         """
         norm_uri = self._normalize_playlist_uri(playlist_uri)
+        if norm_uri in self._playlist_tracks_cache and self._playlist_tracks_cache[norm_uri]:
+            return list(self._playlist_tracks_cache[norm_uri])
+
         if norm_uri in self._playlist_first_track_cache:
-            return self._playlist_first_track_cache[norm_uri]
+            tracks = [self._playlist_first_track_cache[norm_uri]]
+            self._playlist_tracks_cache[norm_uri] = tracks
+            return tracks
 
         entity_type = "artist" if ":artist:" in norm_uri else "playlist"
         entity_id = norm_uri.split(":")[-1]
+        tracks: List[str] = []
 
         # 1. Try Spotify embed page which embeds hydration data (__NEXT_DATA__)
         embed_url = f"https://open.spotify.com/embed/{entity_type}/{entity_id}"
@@ -686,45 +776,56 @@ class SpotifyController:
                     try:
                         data = json.loads(m.group(1))
                         entity = data.get("props", {}).get("pageProps", {}).get("state", {}).get("data", {}).get("entity", {})
-                        tracks = entity.get("trackList", [])
-                        if tracks and tracks[0].get("uri"):
-                            first_track = str(tracks[0]["uri"])
-                            self._playlist_first_track_cache[norm_uri] = first_track
-                            return first_track
+                        raw_list = entity.get("trackList", [])
+                        for item in raw_list:
+                            if item.get("uri"):
+                                uri_str = str(item["uri"]).strip()
+                                if uri_str.startswith("spotify:track:") and uri_str not in tracks:
+                                    tracks.append(uri_str)
                     except Exception:
                         pass
-                m2 = re.search(r"spotify:track:([a-zA-Z0-9]{22})", html_text)
-                if m2:
-                    first_track = f"spotify:track:{m2.group(1)}"
-                    self._playlist_first_track_cache[norm_uri] = first_track
-                    return first_track
+
+                if not tracks:
+                    for track_id in re.findall(r"spotify:track:([a-zA-Z0-9]{22})", html_text):
+                        full_uri = f"spotify:track:{track_id}"
+                        if full_uri not in tracks:
+                            tracks.append(full_uri)
         except Exception as exc:
-            logger.debug("Embed first track resolution failed for %s: %s", norm_uri, exc)
+            logger.debug("Embed tracks resolution failed for %s: %s", norm_uri, exc)
 
         # 2. Fallback to standard open.spotify.com URL
-        url = f"https://open.spotify.com/{entity_type}/{entity_id}"
-        try:
-            req = urllib.request.Request(
-                url,
-                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0"},
-            )
-            with urllib.request.urlopen(req, timeout=3.0) as resp:
-                html_text = resp.read().decode("utf-8", errors="ignore")
-                m = re.search(r"spotify:track:([a-zA-Z0-9]+)", html_text)
-                if m:
-                    first_track = f"spotify:track:{m.group(1)}"
-                    self._playlist_first_track_cache[norm_uri] = first_track
-                    return first_track
-        except Exception as exc:
-            logger.debug("Standard first track resolution failed for %s: %s", norm_uri, exc)
+        if not tracks:
+            url = f"https://open.spotify.com/{entity_type}/{entity_id}"
+            try:
+                req = urllib.request.Request(
+                    url,
+                    headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; rv:130.0) Gecko/20100101 Firefox/130.0"},
+                )
+                with urllib.request.urlopen(req, timeout=3.0) as resp:
+                    html_text = resp.read().decode("utf-8", errors="ignore")
+                    for track_id in re.findall(r"spotify:track:([a-zA-Z0-9]{22})", html_text):
+                        full_uri = f"spotify:track:{track_id}"
+                        if full_uri not in tracks:
+                            tracks.append(full_uri)
+            except Exception as exc:
+                logger.debug("Standard tracks resolution failed for %s: %s", norm_uri, exc)
 
-        return None
+        if tracks:
+            self._playlist_tracks_cache[norm_uri] = tracks
+            self._playlist_first_track_cache[norm_uri] = tracks[0]
+
+        return tracks
+
+    def get_playlist_first_track(self, playlist_uri: str) -> Optional[str]:
+        """Fetch the first track URI from a public or personal Spotify playlist or artist."""
+        tracks = self.get_playlist_tracks(playlist_uri)
+        return tracks[0] if tracks else None
 
     def play_playlist_uri(self, playlist_uri: str) -> bool:
-        """Start playback of a Spotify playlist with context queue.
+        """Start playback of a Spotify playlist.
 
-        Spotify on Linux requires playing a track with `?context=spotify:playlist:<id>`
-        to actually initiate playlist playback rather than merely navigating the GUI view.
+        Plays the first track directly (avoiding broken ?context=... parameter on Linux D-Bus)
+        and tracks playlist songs so next/previous work seamlessly across the whole playlist.
         """
         if not self.ensure_running():
             return False
@@ -732,14 +833,16 @@ class SpotifyController:
         self._current_context_type = "playlist"
         self._current_context_name = playlist_uri
         norm_uri = self._normalize_playlist_uri(playlist_uri)
-        first_track = self.get_playlist_first_track(norm_uri)
+        tracks = self.get_playlist_tracks(norm_uri)
+        self._active_playlist_tracks = tracks
+        self._active_playlist_index = 0
 
-        if first_track:
-            context_uri = f"{first_track}?context={norm_uri}"
-            logger.info("Starting playlist playback with context: %s", context_uri)
-            res = self.open_uri(context_uri)
+        res = False
+        if tracks:
+            first_track = tracks[0]
+            logger.info("Starting playlist '%s' playback with first track: %s (total tracks: %d)", norm_uri, first_track, len(tracks))
+            res = self.open_uri(first_track)
         else:
-            # Fallback to direct playlist navigation + LoadContextUri
             logger.info("Starting playlist playback with direct URI: %s", norm_uri)
             res = self.open_uri(norm_uri)
             try:
@@ -891,11 +994,13 @@ class SpotifyController:
             logger.info("Resolved artist '%s' -> %s", clean_name, resolved_uri)
             self._current_context_type = "artist"
             self._current_context_name = clean_name
-            first_track = self.get_playlist_first_track(resolved_uri)
-            if first_track:
-                context_uri = f"{first_track}?context={resolved_uri}"
-                logger.info("Starting artist playback with context: %s", context_uri)
-                res = self.open_uri(context_uri)
+            tracks = self.get_playlist_tracks(resolved_uri)
+            self._active_playlist_tracks = tracks
+            self._active_playlist_index = 0
+            if tracks:
+                first_track = tracks[0]
+                logger.info("Starting artist playback with first track: %s (total tracks: %d)", first_track, len(tracks))
+                res = self.open_uri(first_track)
             else:
                 logger.info("Starting artist playback with direct URI: %s", resolved_uri)
                 res = self.open_uri(resolved_uri)
@@ -1116,12 +1221,13 @@ class SpotifyController:
             name, lang = self.play_random_music(language="auto")
             return True, f"Playing {name}" if name else "Playing music"
 
-        # If user explicitly started an artist or single-track session, switch away to a new pool
-        if self._current_context_type in ("artist", "track"):
+        # If user explicitly started an artist or single-track session, or 1-song playlist, switch away
+        if self._current_context_type in ("artist", "track") or len(self._active_playlist_tracks) == 1:
             logger.info(
-                "Smart Skip: Rotating out of %s session '%s' to a fresh mix.",
+                "Smart Skip: Rotating out of %s session '%s' (tracks=%d) to a fresh mix.",
                 self._current_context_type,
                 self._current_context_name,
+                len(self._active_playlist_tracks),
             )
             if self.my_playlists:
                 success, name = self.play_random_personal_playlist()
@@ -1132,5 +1238,5 @@ class SpotifyController:
 
         # Otherwise, in a general playlist or mix, skip to next track in queue
         logger.info("Smart Skip: In %s session, advancing to next track.", self._current_context_type or "playlist")
-        self.next()
+        self._advance_mpris_next()
         return True, "Next track"

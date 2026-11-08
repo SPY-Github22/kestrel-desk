@@ -251,14 +251,14 @@ def test_resolve_personal_playlist(mock_bus):
 
 def test_play_playlist_uri_with_context(mock_bus):
     controller = SpotifyController(dbus_bus=mock_bus)
-    controller._playlist_first_track_cache["spotify:playlist:test123456"] = "spotify:track:track12345"
+    controller._playlist_tracks_cache["spotify:playlist:test123456"] = ["spotify:track:track12345"]
 
     with patch.object(controller, "open_uri", return_value=True) as mock_open, \
          patch.object(controller, "get_playback_status", return_value="Playing"), \
          patch.object(controller, "minimize_window_async"):
         success = controller.play_playlist_uri("spotify:playlist:test123456")
         assert success is True
-        mock_open.assert_called_once_with("spotify:track:track12345?context=spotify:playlist:test123456")
+        mock_open.assert_called_once_with("spotify:track:track12345")
 
 
 def test_search_and_play_playlist(mock_bus):
@@ -378,14 +378,14 @@ def test_play_artist_with_context(mock_bus):
     controller = SpotifyController(dbus_bus=mock_bus)
     with patch.object(controller, "ensure_running", return_value=True), \
          patch.object(controller, "resolve_artist", return_value="spotify:playlist:37i9dQZF1DZ06evO4gTUOY"), \
-         patch.object(controller, "get_playlist_first_track", return_value="spotify:track:15JINEqzVMv3SvJTAXAKED"), \
+         patch.object(controller, "get_playlist_tracks", return_value=["spotify:track:15JINEqzVMv3SvJTAXAKED"]), \
          patch.object(controller, "open_uri", return_value=True) as mock_open, \
          patch.object(controller, "get_playback_status", return_value="Playing"), \
          patch.object(controller, "minimize_window_async"):
 
         res = controller.play_artist("Eminem")
         assert res is True
-        mock_open.assert_called_once_with("spotify:track:15JINEqzVMv3SvJTAXAKED?context=spotify:playlist:37i9dQZF1DZ06evO4gTUOY")
+        mock_open.assert_called_once_with("spotify:track:15JINEqzVMv3SvJTAXAKED")
 
 
 def test_play_artist_fallback(mock_bus):
@@ -435,12 +435,12 @@ def test_play_something_else_in_playlist_session(mock_bus):
     controller._current_context_name = "Bollywood Top 50"
     with patch.object(controller, "ensure_running", return_value=True), \
          patch.object(controller, "get_playback_status", return_value="Playing"), \
-         patch.object(controller, "next") as mock_next:
+         patch.object(controller, "_advance_mpris_next") as mock_advance:
 
         success, msg = controller.play_something_else()
         assert success is True
         assert msg == "Next track"
-        mock_next.assert_called_once()
+        mock_advance.assert_called_once()
 
 
 def test_play_something_else_when_paused(mock_bus):
@@ -453,4 +453,64 @@ def test_play_something_else_when_paused(mock_bus):
         assert success is True
         assert msg == "Playing Today's Top Hits"
         mock_random.assert_called_once_with(language="auto")
+
+
+def test_next_on_single_song_playlist_triggers_smart_skip(mock_bus):
+    from src.spotify_controller import TrackInfo
+
+    controller = SpotifyController(dbus_bus=mock_bus)
+    controller._active_playlist_tracks = ["spotify:track:single1"]
+    current_track = TrackInfo(title="Single Track", artist="Artist", album="Album", track_id="single1", uri="spotify:track:single1")
+
+    with patch.object(controller, "ensure_running", return_value=True), \
+         patch.object(controller, "get_current_track", return_value=current_track), \
+         patch.object(controller, "_advance_mpris_next") as mock_advance, \
+         patch.object(controller, "play_something_else") as mock_skip:
+
+        res = controller.next()
+        assert res is True
+        mock_advance.assert_called_once()
+        mock_skip.assert_called_once()
+
+
+def test_next_advances_through_active_playlist_tracks(mock_bus):
+    from src.spotify_controller import TrackInfo
+
+    controller = SpotifyController(dbus_bus=mock_bus)
+    controller._active_playlist_tracks = ["spotify:track:t1", "spotify:track:t2", "spotify:track:t3"]
+    controller._active_playlist_index = 0
+    # Simulate native Next not advancing track (stalemate)
+    stuck_track = TrackInfo(title="Track 1", artist="Artist", album="Album", track_id="t1", uri="spotify:track:t1")
+
+    with patch.object(controller, "ensure_running", return_value=True), \
+         patch.object(controller, "get_current_track", return_value=stuck_track), \
+         patch.object(controller, "_advance_mpris_next"), \
+         patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "get_playback_status", return_value="Playing"):
+
+        res = controller.next()
+        assert res is True
+        mock_open.assert_called_once_with("spotify:track:t2")
+        assert controller._active_playlist_index == 1
+
+
+def test_get_playlist_tracks_extraction(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    mock_html = (
+        '<html><script id="__NEXT_DATA__" type="application/json">'
+        '{"props":{"pageProps":{"state":{"data":{"entity":{"trackList":['
+        '{"uri":"spotify:track:trackA"},'
+        '{"uri":"spotify:track:trackB"}'
+        ']}}}}}}</script></html>'
+    )
+
+    with patch("urllib.request.urlopen") as mock_urlopen:
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = mock_html.encode("utf-8")
+        mock_resp.__enter__.return_value = mock_resp
+        mock_urlopen.return_value = mock_resp
+
+        tracks = controller.get_playlist_tracks("spotify:playlist:test_list")
+        assert tracks == ["spotify:track:trackA", "spotify:track:trackB"]
+        assert controller.get_playlist_first_track("spotify:playlist:test_list") == "spotify:track:trackA"
 
