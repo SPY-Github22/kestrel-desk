@@ -221,6 +221,9 @@ DEFAULT_DISTRACTOR_WORDS: List[str] = [
     "for", "on", "are", "with", "so", "just", "yes", "yeah", "no", "okay", "ok",
     "next", "song", "play", "stop", "pause", "music", "volume", "check", "thanks",
     "six", "like", "make", "text", "relax", "complex", "taxes", "exact",
+    "annex", "flex", "reflex", "index", "apex", "elect", "select", "correct",
+    "direct", "detect", "protect", "expect", "inspect", "aspect", "affect",
+    "effect", "extra", "expert", "exit", "exist", "explain", "express", "extend",
     "hello", "hi", "listen", "start", "up", "down", "off", "something",
 ]
 
@@ -306,13 +309,14 @@ class VoiceEngine:
         clean = text.lower().strip()
         if not clean:
             return False
-        clean_words = [w for w in clean.split() if w != "[unk]"]
-        if not clean_words:
+        words = clean.split()
+        # Strictly reject if Vosk encountered unmodeled speech or foreign noise ([unk])
+        if "[unk]" in words:
             return False
         # Do not allow wake words buried inside longer conversational sentences
-        if len(clean_words) > 2:
+        if len(words) > 2:
             return False
-        clean_phrase = " ".join(clean_words)
+        clean_phrase = " ".join(words)
         for phrase in self.wake_phrases:
             p_clean = phrase.lower().strip()
             if clean_phrase == p_clean:
@@ -413,7 +417,19 @@ class VoiceEngine:
                 return None
 
             energy = float(np.mean(np.abs(samples)))
-            if energy < 70.0:
+            # Dynamically track background noise floor with adaptive EMA
+            if self._ambient_energy <= 0.0:
+                self._ambient_energy = min(energy, 60.0)
+            elif energy < self._ambient_energy:
+                # Fast track downward when room is quieter
+                self._ambient_energy = 0.90 * self._ambient_energy + 0.10 * energy
+            else:
+                # Slow track upward so speech does not push the noise floor up prematurely
+                self._ambient_energy = 0.995 * self._ambient_energy + 0.005 * energy
+
+            # Voice activity gating: audio must rise above ambient baseline
+            threshold = max(70.0, self._ambient_energy * 1.25)
+            if energy < threshold:
                 self._partial_wake_streak = 0
                 return None
 

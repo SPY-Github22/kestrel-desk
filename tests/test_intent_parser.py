@@ -454,3 +454,33 @@ def test_play_something_else_intents(parser):
 def test_unknown_or_empty_intents(parser):
     assert parser.parse("").intent == IntentType.UNKNOWN
     assert parser.parse("   ").intent == IntentType.UNKNOWN
+    # Conversational sentences must NEVER be converted to song playback!
+    assert parser.parse("You might want to phrase it differently.").intent == IntentType.UNKNOWN
+    assert parser.parse("what time is it").intent == IntentType.UNKNOWN
+    assert parser.parse("can you hear me").intent == IntentType.UNKNOWN
+    assert parser.parse("never mind").intent == IntentType.UNKNOWN
+    assert parser.parse("cancel").intent == IntentType.UNKNOWN
+    assert parser.parse("hello alexa").intent == IntentType.UNKNOWN
+
+
+def test_explicit_search_and_song_commands(parser):
+    res1 = parser.parse("search for believer")
+    assert res1.intent == IntentType.SEARCH_AND_PLAY
+    assert res1.query == "believer"
+
+    res2 = parser.parse("find song starboy")
+    assert res2.intent == IntentType.SEARCH_AND_PLAY
+    assert res2.query == "starboy"
+
+    res3 = parser.parse("song believer")
+    assert res3.intent == IntentType.SEARCH_AND_PLAY
+    assert res3.query == "believer"
+
+    res4 = parser.parse("believer song")
+    assert res4.intent == IntentType.SEARCH_AND_PLAY
+    assert res4.query == "believer"
+
+    # Direct short title
+    res5 = parser.parse("believer")
+    assert res5.intent == IntentType.SEARCH_AND_PLAY
+    assert res5.query == "believer"

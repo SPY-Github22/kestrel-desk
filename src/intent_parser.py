@@ -99,6 +99,22 @@ PHONETIC_SONG_CORRECTIONS: Dict[str, str] = {
 }
 
 
+CONVERSATIONAL_WORDS = {
+    "you", "i", "we", "he", "she", "they", "it", "me", "us", "him", "her", "them",
+    "my", "your", "his", "their", "our", "its",
+    "what", "where", "when", "why", "who", "which", "how",
+    "might", "would", "could", "should", "must", "shall", "will",
+    "want", "wants", "wanted", "think", "thinks", "thought", "said", "say", "saying",
+    "tell", "tells", "told", "hear", "hears", "heard", "see", "sees", "seen",
+    "know", "knows", "knew", "feel", "feels", "felt", "remember", "help",
+    "differently", "please", "can", "is", "am", "are", "was", "were",
+    "be", "been", "being", "have", "has", "had", "do", "does", "did",
+    "phrase", "talking", "speaking", "hello", "bye", "goodbye", "thanks",
+    "thank", "okay", "ok", "yes", "yeah", "no", "nope", "never", "mind",
+    "cancel", "nothing", "sorry", "excuse", "there", "here", "just", "really",
+}
+
+
 def parse_spoken_number(text: str) -> Optional[int]:
     """Extract a percentage or numeric value (0-100) from digits or words."""
     # Check for direct digits first (e.g., "50", "50%", "75")
@@ -430,7 +446,7 @@ class IntentParser:
 
         # 2. "play <artist> songs / tracks" (e.g. "play eminem songs", "play taylor swift songs")
         artist_trailing_match = re.match(
-            r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:some\s+)?(.+?)\s+(?:songs?|tracks?)$",
+            r"^(?:(?:play|put\s+on|listen\s+to|start)\s+)?(?:some\s+)?(.+?)\s+(?:songs|tracks)$",
             normalized,
         )
         if artist_trailing_match:
@@ -514,16 +530,48 @@ class IntentParser:
                 )
 
         # ---------------------------------------------------------------------
-        # Universal Fallback for Hindi / Regional / Direct Song Names:
-        # If the user spoke words that weren't volume/pause/mute, treat as track search!
+        # Fallback 1: Explicit Search / Find / Get / Song / Track Commands
         # ---------------------------------------------------------------------
-        candidate_query = re.sub(r"^(?:search\s+for|search|find|get|give\s+me|song|track)\s+", "", normalized).strip()
-        if candidate_query and len(candidate_query) > 1:
-            corrected_candidate = PHONETIC_SONG_CORRECTIONS.get(candidate_query.lower(), candidate_query)
+        explicit_search = re.match(
+            r"^(?:search\s+(?:for\s+)?|find\s+(?:me\s+)?|get\s+(?:me\s+)?)(?:song\s+|track\s+|music\s+)?(.+)$",
+            normalized,
+        )
+        if explicit_search:
+            q = explicit_search.group(1).strip()
+            if q and q not in {"a", "the", "something", "anything"}:
+                corrected = PHONETIC_SONG_CORRECTIONS.get(q.lower(), q)
+                return ParsedIntent(intent=IntentType.SEARCH_AND_PLAY, raw_text=raw_transcript, query=corrected)
+
+        explicit_song = re.match(r"^(?:song|track)\s+(.+)$|^(?:the\s+)?(.+?)\s+(?:song|track)$", normalized)
+        if explicit_song:
+            q = (explicit_song.group(1) or explicit_song.group(2) or "").strip()
+            if q and q not in {"a", "the", "this", "my", "play", "next", "previous"}:
+                corrected = PHONETIC_SONG_CORRECTIONS.get(q.lower(), q)
+                return ParsedIntent(intent=IntentType.SEARCH_AND_PLAY, raw_text=raw_transcript, query=corrected)
+
+        # ---------------------------------------------------------------------
+        # Fallback 2: Direct Song Names (e.g. "kesariya", "tum hi ho", "believer")
+        # Explicitly excludes conversational speech, sentences, or phrases with stop words!
+        # ---------------------------------------------------------------------
+        if normalized.lower() in PHONETIC_SONG_CORRECTIONS:
             return ParsedIntent(
                 intent=IntentType.SEARCH_AND_PLAY,
                 raw_text=raw_transcript,
-                query=corrected_candidate,
+                query=PHONETIC_SONG_CORRECTIONS[normalized.lower()],
             )
 
-        return ParsedIntent(intent=IntentType.PLAY, raw_text=raw_transcript)
+        tokens = normalized.lower().split()
+        is_greeting = tokens == ["hi"] or (len(tokens) >= 1 and tokens[0] == "hi" and len(tokens) <= 2)
+        has_conversational = any(w in CONVERSATIONAL_WORDS for w in tokens) or is_greeting
+
+        # For direct un-prefixed song titles: must be 1 to 3 words and contain NO conversational words
+        if 1 <= len(tokens) <= 3 and not has_conversational:
+            if len(normalized) > 1:
+                return ParsedIntent(
+                    intent=IntentType.SEARCH_AND_PLAY,
+                    raw_text=raw_transcript,
+                    query=normalized,
+                )
+
+        # If it doesn't match any command or concise song name, it's UNKNOWN (do not start Spotify!)
+        return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
