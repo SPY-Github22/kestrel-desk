@@ -237,7 +237,7 @@ class VoiceEngine:
         sample_rate: int = 16000,
         wake_phrases: Optional[List[str]] = None,
         command_timeout: float = 4.0,
-        silence_timeout: float = 1.0,
+        silence_timeout: float = 0.8,
         whisper_model_size: str = "small",
         whisper_prompt: Optional[str] = None,
         chime_path: Optional[str] = None,
@@ -245,7 +245,7 @@ class VoiceEngine:
         on_wake_detected: Optional[Callable[[], None]] = None,
         on_command_captured: Optional[Callable[[str], None]] = None,
         on_listening_timeout: Optional[Callable[[], None]] = None,
-        min_partial_streak: int = 2,
+        min_partial_streak: int = 1,
     ) -> None:
         """Initialize Vosk wake recognizer, Whisper multilingual STT, and audio state."""
         self.sample_rate = sample_rate

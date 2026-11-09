@@ -69,8 +69,8 @@ def test_voice_engine_wake_detection():
 
 
 def test_voice_engine_wake_detection_partial():
-    """Verify fast partial wake word detection requires multi-frame persistence."""
-    engine = VoiceEngine(model_path="/nonexistent/model")
+    """Verify fast partial wake word detection triggers immediately without 2-second silence lag."""
+    engine = VoiceEngine(model_path="/nonexistent/model", min_partial_streak=1)
     mock_wake_rec = MagicMock()
     engine._wake_recognizer = mock_wake_rec
 
@@ -82,13 +82,34 @@ def test_voice_engine_wake_detection_partial():
 
     speech_chunk = b"\x50\x00" * 1600  # amplitude 80
 
-    # 1st chunk: should not trigger yet (filtering transient impulse)
+    # 1st chunk: triggers immediately upon recognizing the word
+    res = engine.process_audio_chunk(speech_chunk)
+    assert res is None
+    assert engine.state == VoiceState.RECORDING_COMMAND
+    assert len(wake_called) == 1
+
+
+def test_voice_engine_wake_detection_partial_multi_streak():
+    """Verify configurable streak requirement when min_partial_streak > 1."""
+    engine = VoiceEngine(model_path="/nonexistent/model", min_partial_streak=2)
+    mock_wake_rec = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+
+    wake_called = []
+    engine.on_wake_detected = lambda: wake_called.append(True)
+
+    mock_wake_rec.AcceptWaveform.return_value = False
+    mock_wake_rec.PartialResult.return_value = json.dumps({"partial": "alexa"})
+
+    speech_chunk = b"\x50\x00" * 1600
+
+    # 1st chunk: should not trigger yet
     res1 = engine.process_audio_chunk(speech_chunk)
     assert res1 is None
     assert engine.state == VoiceState.LISTENING_FOR_WAKE_WORD
     assert len(wake_called) == 0
 
-    # 2nd consecutive chunk: confirms wake word persistence
+    # 2nd consecutive chunk: triggers on streak=2
     res2 = engine.process_audio_chunk(speech_chunk)
     assert res2 is None
     assert engine.state == VoiceState.RECORDING_COMMAND
