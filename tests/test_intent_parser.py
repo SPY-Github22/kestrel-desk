@@ -358,8 +358,6 @@ def test_what_is_playing_intents(parser):
         "what song is playing",
         "what is currently playing",
         "what song is currently playing",
-        "what song is this",
-        "which song is this",
         "current song",
         "song name",
         "track info",
@@ -370,6 +368,11 @@ def test_what_is_playing_intents(parser):
 
 def test_recognize_song_intents(parser):
     for text in [
+        "what song is this",
+        "which song is this",
+        "what is this song",
+        "what song is that",
+        "what is that song",
         "find this song",
         "find the song",
         "find song",
@@ -381,8 +384,6 @@ def test_recognize_song_intents(parser):
         "shazam this song",
         "name this song",
         "detect this song",
-        "what song is that",
-        "what is that song",
         "search this song",
         "listen and find this song",
     ]:

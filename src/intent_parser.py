@@ -196,7 +196,7 @@ class IntentParser:
         # Song Recognition (Shazam / acoustic fingerprinting)
         # ---------------------------------------------------------------------
         if re.match(
-            r"^(?:find\s+(?:this|the)?\s*song|recognize\s+(?:this|the)?\s*song|identify\s+(?:this|the)?\s*song|shazam(?:\s+(?:this|the)?\s*song)?|name\s+(?:this|the)?\s*song|detect\s+(?:this|the)?\s*song|what\s+(?:song|track)\s+is\s+that|what\s+is\s+that\s+song|listen\s+(?:and\s+)?(?:find|recognize|identify)\s+(?:this\s+)?song|search\s+this\s+song)$",
+            r"^(?:find\s+(?:this|the)?\s*song|recognize\s+(?:this|the)?\s*song|identify\s+(?:this|the)?\s*song|shazam(?:\s+(?:this|the)?\s*song)?|name\s+(?:this|the)?\s*song|detect\s+(?:this|the)?\s*song|(?:what|which)\s+(?:song|track)\s+is\s+(?:this|that)|what\s+is\s+(?:this|that)\s+song|listen\s+(?:and\s+)?(?:find|recognize|identify)\s+(?:this\s+)?song|search\s+this\s+song)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.RECOGNIZE_SONG, raw_text=raw_transcript)
@@ -205,7 +205,7 @@ class IntentParser:
         # Status / Track Info Query
         # ---------------------------------------------------------------------
         if re.match(
-            r"^(?:(?:what|which)\s+(?:song|track|music)?\s*(?:are\s+you\s+playing|you\s+are\s+playing|is\s+(?:currently\s+)?playing)(?:\s+right\s+now)?|what\s+is\s+(?:currently\s+playing|playing|this\s+song|current\s+song|this\s+track)(?:\s+right\s+now)?|what\s+are\s+you\s+(?:currently\s+)?playing(?:\s+right\s+now)?|(?:what|which)\s+(?:song|track)\s+is\s+this|current\s+song|song\s+name|track\s+info)$",
+            r"^(?:(?:what|which)\s+(?:song|track|music)?\s*(?:are\s+you\s+playing|you\s+are\s+playing|is\s+(?:currently\s+)?playing)(?:\s+right\s+now)?|what\s+is\s+(?:currently\s+playing|playing|current\s+song|this\s+track)(?:\s+right\s+now)?|what\s+are\s+you\s+(?:currently\s+)?playing(?:\s+right\s+now)?|current\s+song|song\s+name|track\s+info)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.WHAT_IS_PLAYING, raw_text=raw_transcript)
