@@ -368,24 +368,26 @@ def test_what_is_playing_intents(parser):
 
 def test_recognize_song_intents(parser):
     for text in [
-        "what song is this",
-        "which song is this",
-        "what is this song",
-        "what song is that",
-        "what is that song",
-        "find this song",
-        "find the song",
-        "find song",
         "recognize this song",
+        "recognize the song",
         "recognize song",
         "identify this song",
         "identify song",
+        "guess this song",
+        "guess my song",
+        "guess song",
+        "find this song",
+        "find the song",
+        "find song",
+        "name this song",
         "shazam",
         "shazam this song",
-        "name this song",
         "detect this song",
-        "search this song",
+        "listen to this song",
+        "listen to me sing",
+        "listen to my song",
         "listen and find this song",
+        "search this song",
     ]:
         res = parser.parse(text)
         assert res.intent == IntentType.RECOGNIZE_SONG, f"Failed for '{text}'"

@@ -52,7 +52,6 @@ class MiniAlexaDaemon:
         self.spotify = spotify_controller or SpotifyController()
         self.parser = intent_parser or IntentParser()
         self.tts = tts or TTSFeedback()
-        self.recognizer = song_recognizer or SongRecognizer()
         self.widget = widget
         self.tray = tray_icon
         self.lockscreen_monitor = lockscreen_monitor
@@ -81,6 +80,28 @@ class MiniAlexaDaemon:
             on_listening_timeout=self.on_listening_timeout,
             **kwargs,
         )
+
+        if song_recognizer:
+            self.recognizer = song_recognizer
+        else:
+            def _transcribe_singing(audio_path: str) -> Optional[str]:
+                try:
+                    if hasattr(self.voice_engine, "model") and self.voice_engine.model:
+                        segments, _ = self.voice_engine.model.transcribe(
+                            audio_path,
+                            beam_size=5,
+                            vad_filter=True,
+                        )
+                        text = " ".join(s.text.strip() for s in segments).strip()
+                        hallucinations = {"thank you", "thanks for watching", "subtitles by", "subscribe", "[music]"}
+                        if text.lower() in hallucinations or len(text.split()) < 2:
+                            return None
+                        return text
+                except Exception as exc:
+                    logger.debug("Singing transcription error: %s", exc)
+                return None
+
+            self.recognizer = SongRecognizer(sample_duration=7.0, whisper_transcriber=_transcribe_singing)
 
     def set_wake_word_enabled(self, enabled: bool) -> None:
         """Enable or pause wake word spotting."""
@@ -323,18 +344,24 @@ class MiniAlexaDaemon:
             else:
                 self._notify("Nothing is currently playing", CircleState.RESPONDING)
 
-        # 12b. Song Recognition (Shazam / acoustic fingerprinting)
+        # 12b. Song Recognition (Shazam / acoustic fingerprinting / singing)
         elif parsed.intent == IntentType.RECOGNIZE_SONG:
             self._was_playing_before_wake = False
-            self._notify("Listening to song...", CircleState.PROCESSING)
-            match = self.recognizer.recognize(duration_sec=5.0)
+            prompt = "I'm listening, go ahead."
+            self._notify(prompt, CircleState.PROCESSING)
+            if self.enable_tts:
+                self.voice_engine.mute_for(1.5)
+                self.tts.speak(prompt, non_blocking=False)
+            time.sleep(0.1)
+            self._notify("Listening to your song...", CircleState.LISTENING)
+            match = self.recognizer.recognize(duration_sec=7.0)
             if match and match.title:
                 info = f"{match.title} by {match.artist}" if match.artist else match.title
                 self._notify(f"Found {info}. Playing now.", CircleState.RESPONDING)
                 self._mute_quickshell_audio(True)
                 self.spotify.search_and_play(match.query)
             else:
-                self._notify("Sorry, I couldn't recognize this song", CircleState.IDLE)
+                self._notify("Sorry, I couldn't recognize that song", CircleState.IDLE)
 
         # 13. Unrecognized command
         else:

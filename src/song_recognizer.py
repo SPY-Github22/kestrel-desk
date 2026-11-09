@@ -14,7 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 try:
     from shazamio import Shazam
@@ -46,8 +46,13 @@ class RecognizedSong:
 class SongRecognizer:
     """Manages dual-source audio capture and Shazam fingerprint matching."""
 
-    def __init__(self, sample_duration: float = 5.0) -> None:
+    def __init__(
+        self,
+        sample_duration: float = 7.0,
+        whisper_transcriber: Optional[Callable[[str], Optional[str]]] = None,
+    ) -> None:
         self.sample_duration = sample_duration
+        self.whisper_transcriber = whisper_transcriber
 
     def record_audio_samples(
         self,
@@ -211,6 +216,18 @@ class SongRecognizer:
                 if match:
                     logger.info("Recognized song from microphone: %s by %s", match.title, match.artist)
                     return match
+
+                # 3. Stage 2 Fallback: If user was singing/humming lyrics without studio music backing
+                if self.whisper_transcriber:
+                    logger.debug("Attempting Whisper lyrics transcription for singing...")
+                    lyrics = self.whisper_transcriber(str(mic_wav))
+                    if lyrics and len(lyrics.split()) >= 2:
+                        logger.info("Recognized sung lyrics: '%s'", lyrics)
+                        return RecognizedSong(
+                            title=lyrics,
+                            artist="",
+                            raw={"source": "singing", "lyrics": lyrics},
+                        )
 
             logger.info("No song match found on desktop or microphone audio.")
             return None

@@ -164,3 +164,25 @@ def test_recognize_none_matched(tmp_path):
          patch.object(recognizer, "_execute_coro", side_effect=mock_exec):
         result = recognizer.recognize(duration_sec=3.0)
         assert result is None
+
+
+def test_recognize_singing_fallback(tmp_path):
+    mock_transcriber = MagicMock(return_value="cause baby you're a firework")
+    recognizer = SongRecognizer(whisper_transcriber=mock_transcriber)
+
+    desktop_file = tmp_path / "desktop.wav"
+    desktop_file.write_bytes(b"RIFF" + b"\x00" * 2000)
+    mic_file = tmp_path / "mic.wav"
+    mic_file.write_bytes(b"RIFF" + b"\x00" * 2000)
+
+    def mock_exec(coro):
+        coro.close()
+        return None
+
+    with patch.object(recognizer, "record_audio_samples", return_value=(desktop_file, mic_file)), \
+         patch.object(recognizer, "_execute_coro", side_effect=mock_exec):
+        result = recognizer.recognize(duration_sec=3.0)
+        assert result is not None
+        assert result.title == "cause baby you're a firework"
+        assert result.query == "cause baby you're a firework"
+        mock_transcriber.assert_called_once_with(str(mic_file))

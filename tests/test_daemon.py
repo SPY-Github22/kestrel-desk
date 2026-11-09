@@ -336,10 +336,11 @@ def test_daemon_command_recognize_song_success(mock_components):
 
     matched_song = RecognizedSong(title="Espresso", artist="Sabrina Carpenter")
     with patch.object(daemon.recognizer, "recognize", return_value=matched_song):
-        daemon.process_command("find this song")
+        daemon.process_command("recognize this song")
 
         mock_spotify.search_and_play.assert_called_with("Espresso Sabrina Carpenter")
-        mock_tts.speak.assert_called_with("Found Espresso by Sabrina Carpenter. Playing now.", non_blocking=True)
+        mock_tts.speak.assert_any_call("I'm listening, go ahead.", non_blocking=False)
+        mock_tts.speak.assert_any_call("Found Espresso by Sabrina Carpenter. Playing now.", non_blocking=True)
         mock_widget.show_status.assert_called_with(
             "Found Espresso by Sabrina Carpenter. Playing now.",
             state=CircleState.RESPONDING,
@@ -351,12 +352,13 @@ def test_daemon_command_recognize_song_no_match(mock_components):
     daemon, mock_spotify, mock_tts, mock_widget = mock_components
 
     with patch.object(daemon.recognizer, "recognize", return_value=None):
-        daemon.process_command("find this song")
+        daemon.process_command("recognize this song")
 
         mock_spotify.search_and_play.assert_not_called()
-        mock_tts.speak.assert_called_with("Sorry, I couldn't recognize this song", non_blocking=True)
+        mock_tts.speak.assert_any_call("I'm listening, go ahead.", non_blocking=False)
+        mock_tts.speak.assert_any_call("Sorry, I couldn't recognize that song", non_blocking=True)
         mock_widget.show_status.assert_called_with(
-            "Sorry, I couldn't recognize this song",
+            "Sorry, I couldn't recognize that song",
             state=CircleState.IDLE,
             duration_sec=4.0,
         )

@@ -193,10 +193,10 @@ class IntentParser:
             return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
-        # Song Recognition (Shazam / acoustic fingerprinting)
+        # Song Recognition (Shazam / acoustic fingerprinting / singing)
         # ---------------------------------------------------------------------
         if re.match(
-            r"^(?:find\s+(?:this|the)?\s*song|recognize\s+(?:this|the)?\s*song|identify\s+(?:this|the)?\s*song|shazam(?:\s+(?:this|the)?\s*song)?|name\s+(?:this|the)?\s*song|detect\s+(?:this|the)?\s*song|(?:what|which)\s+(?:song|track)\s+is\s+(?:this|that)|what\s+is\s+(?:this|that)\s+song|listen\s+(?:and\s+)?(?:find|recognize|identify)\s+(?:this\s+)?song|search\s+this\s+song)$",
+            r"^(?:recognize(?:\s+(?:this|the|my))?\s*song|identify(?:\s+(?:this|the|my))?\s*song|guess(?:\s+(?:this|the|my))?\s*song|find(?:\s+(?:this|the|my))?\s*song|name\s+(?:this|the)?\s*song|shazam(?:\s+(?:this|the)?\s*song)?|detect(?:\s+(?:this|the)?\s*song)?|listen\s+to\s+(?:this\s+song|my\s+song|me\s+sing)|listen\s+(?:and\s+)?(?:find|recognize|identify|guess)\s+(?:this\s+)?song|search\s+this\s+song)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.RECOGNIZE_SONG, raw_text=raw_transcript)
