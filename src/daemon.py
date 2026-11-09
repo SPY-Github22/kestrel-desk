@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import QApplication
 from src.circle_widget import AlexaLockscreenWidget, CircleState
 from src.intent_parser import IntentParser, IntentType, ParsedIntent
 from src.ipc_server import AlexaIPCServer
+from src.song_recognizer import SongRecognizer
 from src.spotify_controller import SpotifyController
 from src.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
 from src.voice_engine import TTSFeedback, VoiceEngine
@@ -44,12 +45,14 @@ class MiniAlexaDaemon:
         widget: Optional[AlexaLockscreenWidget] = None,
         tray_icon: Optional[MiniAlexaTrayIcon] = None,
         lockscreen_monitor: Optional[LockscreenMonitor] = None,
+        song_recognizer: Optional[SongRecognizer] = None,
         model_path: Optional[str] = None,
         enable_tts: bool = True,
     ) -> None:
         self.spotify = spotify_controller or SpotifyController()
         self.parser = intent_parser or IntentParser()
         self.tts = tts or TTSFeedback()
+        self.recognizer = song_recognizer or SongRecognizer()
         self.widget = widget
         self.tray = tray_icon
         self.lockscreen_monitor = lockscreen_monitor
@@ -319,6 +322,19 @@ class MiniAlexaDaemon:
                 self._notify(f"Now playing {info}", CircleState.RESPONDING)
             else:
                 self._notify("Nothing is currently playing", CircleState.RESPONDING)
+
+        # 12b. Song Recognition (Shazam / acoustic fingerprinting)
+        elif parsed.intent == IntentType.RECOGNIZE_SONG:
+            self._was_playing_before_wake = False
+            self._notify("Listening to song...", CircleState.PROCESSING)
+            match = self.recognizer.recognize(duration_sec=5.0)
+            if match and match.title:
+                info = f"{match.title} by {match.artist}" if match.artist else match.title
+                self._notify(f"Found {info}. Playing now.", CircleState.RESPONDING)
+                self._mute_quickshell_audio(True)
+                self.spotify.search_and_play(match.query)
+            else:
+                self._notify("Sorry, I couldn't recognize this song", CircleState.IDLE)
 
         # 13. Unrecognized command
         else:

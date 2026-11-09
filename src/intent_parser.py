@@ -34,6 +34,7 @@ class IntentType(Enum):
     NEXT_PLAYLIST = auto()
     PREVIOUS_PLAYLIST = auto()
     WHAT_IS_PLAYING = auto()
+    RECOGNIZE_SONG = auto()
     PLAY_ARTIST = auto()
     PLAY_SOMETHING_ELSE = auto()
     UNKNOWN = auto()
@@ -190,6 +191,15 @@ class IntentParser:
         normalized = self.normalize(raw_transcript)
         if not normalized:
             return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Song Recognition (Shazam / acoustic fingerprinting)
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:find\s+(?:this|the)?\s*song|recognize\s+(?:this|the)?\s*song|identify\s+(?:this|the)?\s*song|shazam(?:\s+(?:this|the)?\s*song)?|name\s+(?:this|the)?\s*song|detect\s+(?:this|the)?\s*song|what\s+(?:song|track)\s+is\s+that|what\s+is\s+that\s+song|listen\s+(?:and\s+)?(?:find|recognize|identify)\s+(?:this\s+)?song|search\s+this\s+song)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.RECOGNIZE_SONG, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
         # Status / Track Info Query

@@ -358,6 +358,28 @@ def test_what_is_playing_intents(parser):
         assert res.intent == IntentType.WHAT_IS_PLAYING, f"Failed for '{text}'"
 
 
+def test_recognize_song_intents(parser):
+    for text in [
+        "find this song",
+        "find the song",
+        "find song",
+        "recognize this song",
+        "recognize song",
+        "identify this song",
+        "identify song",
+        "shazam",
+        "shazam this song",
+        "name this song",
+        "detect this song",
+        "what song is that",
+        "what is that song",
+        "search this song",
+        "listen and find this song",
+    ]:
+        res = parser.parse(text)
+        assert res.intent == IntentType.RECOGNIZE_SONG, f"Failed for '{text}'"
+
+
 def test_fallback_song_search_intents(parser):
     # Direct song names without "play" (including Hindi/regional songs)
     res1 = parser.parse("channa mere ya")
