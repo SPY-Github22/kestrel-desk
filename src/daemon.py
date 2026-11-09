@@ -10,6 +10,7 @@ import argparse
 import logging
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -92,20 +93,50 @@ class MiniAlexaDaemon:
 
     def _on_lock_state_changed(self, is_locked: bool) -> None:
         """Show overlay on lockscreen; keep screen clean while on the desktop."""
-        if not self.widget:
-            return
         if is_locked:
             logger.info("Screen is locked. Showing Alexa overlay.")
-            self.widget.show()
-            self.widget.center_on_screen()
+            if self.widget:
+                self.widget.show()
+                self.widget.center_on_screen()
+            # If media/Spotify is actively playing when screen locks, mute Quickshell audio
+            try:
+                if self.spotify.is_running() and self.spotify.get_playback_status() == "Playing":
+                    self._mute_quickshell_audio(True)
+            except Exception:
+                pass
         else:
             logger.info("Screen is unlocked. Keeping desktop clean (overlay hidden).")
-            self.widget.hide()
+            if self.widget:
+                self.widget.hide()
+
+    def _mute_quickshell_audio(self, mute: bool) -> None:
+        """Actively mute or unmute Quickshell lockscreen audio stream via pactl."""
+        try:
+            raw = subprocess.check_output(["pactl", "list", "sink-inputs"], text=True, stderr=subprocess.DEVNULL)
+            blocks = raw.split("Sink Input #")
+            for block in blocks[1:]:
+                lines = block.splitlines()
+                if not lines:
+                    continue
+                input_id = lines[0].strip()
+                block_lower = block.lower()
+                if "quickshell" in block_lower:
+                    val = "1" if mute else "0"
+                    subprocess.run(
+                        ["pactl", "set-sink-input-mute", input_id, val],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    logger.debug("Quickshell sink input #%s mute set to %s", input_id, val)
+        except Exception as exc:
+            logger.debug("Failed to set quickshell sink input mute: %s", exc)
 
     def on_wake_detected(self) -> None:
         """Triggered immediately when wake word ('Alexa') is recognized."""
         logger.info("Wake word detected! Activating listening state...")
         self.ipc.broadcast("LISTENING", "Listening...")
+        # Mute lockscreen ambient sounds immediately while listening
+        self._mute_quickshell_audio(True)
         # Smart music ducking: pause music while listening so user voice is clear
         try:
             if self.spotify.is_running() and self.spotify.get_playback_status() == "Playing":
@@ -130,6 +161,9 @@ class MiniAlexaDaemon:
         if self._was_playing_before_wake:
             self._was_playing_before_wake = False
             self.spotify.play()
+        else:
+            # Unmute lockscreen sounds if no music was playing
+            self._mute_quickshell_audio(False)
 
         if self.widget and (self.lockscreen_monitor is None or self.lockscreen_monitor.is_locked):
             self.widget.update_state(CircleState.IDLE)
@@ -305,6 +339,11 @@ class MiniAlexaDaemon:
         def _revert_idle():
             if self.ipc.current_state == state.name:
                 self.ipc.broadcast("IDLE", "")
+                try:
+                    if not (self.spotify.is_running() and self.spotify.get_playback_status() == "Playing"):
+                        self._mute_quickshell_audio(False)
+                except Exception:
+                    pass
         threading.Timer(4.0, _revert_idle).start()
 
         if self.widget and (self.lockscreen_monitor is None or self.lockscreen_monitor.is_locked):

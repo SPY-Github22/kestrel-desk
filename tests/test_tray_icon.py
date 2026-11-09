@@ -45,6 +45,17 @@ def test_lockscreen_monitor_signals(qapp):
         assert monitor.is_locked is False
         assert emitted_states == [True, False]
 
+        # Test Quickshell lock detection
+        with patch.object(monitor, "_is_quickshell_running", return_value=True):
+            monitor._check_lock_state()
+            assert monitor.is_locked is True
+            assert emitted_states == [True, False, True]
+
+        with patch.object(monitor, "_is_quickshell_running", return_value=False):
+            monitor._check_lock_state()
+            assert monitor.is_locked is False
+            assert emitted_states == [True, False, True, False]
+
 
 def test_tray_icon_menu_and_states(qapp, tmp_path):
     dummy_icon = str(tmp_path / "alexa.png")

@@ -10,9 +10,10 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
 from typing import Callable, Optional
 
-from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QAction, QIcon
 from PyQt6.QtDBus import QDBusConnection, QDBusInterface
 from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
@@ -23,21 +24,48 @@ logger = logging.getLogger(__name__)
 
 
 class LockscreenMonitor(QObject):
-    """Monitors org.freedesktop.ScreenSaver D-Bus to track lockscreen state."""
+    """Monitors FreeDesktop ScreenSaver D-Bus and Quickshell lockscreen state."""
 
     lock_state_changed = pyqtSignal(bool)  # Emits True when locked, False when unlocked
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self._is_locked = False
+        self._dbus_locked = False
         self._bus = QDBusConnection.sessionBus()
         self._setup_dbus_listener()
         self._check_initial_state()
+
+        # Quickshell lockscreen monitor timer
+        self._poll_timer = QTimer(self)
+        self._poll_timer.timeout.connect(self._check_lock_state)
+        self._poll_timer.start(400)
 
     @property
     def is_locked(self) -> bool:
         """Return True if screen is currently locked."""
         return self._is_locked
+
+    def _is_quickshell_running(self) -> bool:
+        """Check if Quickshell lockscreen process is currently running."""
+        try:
+            res = subprocess.run(
+                ["pgrep", "-f", "quickshell.*lock"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return res.returncode == 0
+        except Exception:
+            return False
+
+    def _check_lock_state(self) -> None:
+        """Evaluate composite lock state (ScreenSaver D-Bus + Quickshell)."""
+        qs_locked = self._is_quickshell_running()
+        composite_locked = self._dbus_locked or qs_locked
+        if composite_locked != self._is_locked:
+            self._is_locked = composite_locked
+            logger.info("Lock state updated: locked=%s (quickshell=%s, dbus=%s)", self._is_locked, qs_locked, self._dbus_locked)
+            self.lock_state_changed.emit(self._is_locked)
 
     def _setup_dbus_listener(self) -> None:
         """Connect to ScreenSaver ActiveChanged D-Bus signal."""
@@ -57,7 +85,7 @@ class LockscreenMonitor(QObject):
             logger.error("Error setting up ScreenSaver D-Bus listener: %s", exc)
 
     def _check_initial_state(self) -> None:
-        """Query current lock state from ScreenSaver D-Bus interface."""
+        """Query initial lock state from ScreenSaver D-Bus interface and Quickshell."""
         try:
             iface = QDBusInterface(
                 "org.freedesktop.ScreenSaver",
@@ -69,17 +97,19 @@ class LockscreenMonitor(QObject):
                 reply = iface.call("GetActive")
                 args = reply.arguments()
                 if args and isinstance(args[0], bool):
-                    self._is_locked = args[0]
-                    logger.info("Initial lockscreen state: %s", self._is_locked)
+                    self._dbus_locked = args[0]
         except Exception as exc:
             logger.debug("Failed to query initial ScreenSaver state: %s", exc)
 
+        qs_locked = self._is_quickshell_running()
+        self._is_locked = self._dbus_locked or qs_locked
+        logger.info("Initial lockscreen state: %s (quickshell=%s)", self._is_locked, qs_locked)
+
     @pyqtSlot(bool)
     def _on_active_changed(self, active: bool) -> None:
-        """Triggered whenever the desktop is locked or unlocked."""
-        logger.info("ScreenSaver lock state changed: locked=%s", active)
-        self._is_locked = active
-        self.lock_state_changed.emit(active)
+        """Triggered whenever the desktop is locked or unlocked via D-Bus."""
+        self._dbus_locked = active
+        self._check_lock_state()
 
 
 class MiniAlexaTrayIcon(QSystemTrayIcon):

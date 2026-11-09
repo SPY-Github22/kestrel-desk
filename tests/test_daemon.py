@@ -1,5 +1,6 @@
 """Unit and integration tests for MiniAlexaDaemon."""
 
+import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -284,3 +285,47 @@ def test_daemon_wake_word_toggle():
     daemon.set_wake_word_enabled(True)
     assert daemon.voice_engine.is_wake_word_enabled is True
     mock_tray.set_wake_word_enabled.assert_called_with(True)
+
+
+def test_mute_quickshell_audio(mock_components):
+    daemon, _, _, _ = mock_components
+
+    sample_sink_inputs = """
+Sink Input #12
+\tDriver: PipeWire
+\tapplication.name = "Spotify"
+\tmedia.name = "Audio Stream"
+
+Sink Input #34
+\tDriver: PipeWire
+\tapplication.name = "quickshell"
+\tmedia.name = "Ambient Audio"
+"""
+    with patch("subprocess.check_output", return_value=sample_sink_inputs) as mock_pactl, \
+         patch("subprocess.run") as mock_run:
+        daemon._mute_quickshell_audio(True)
+        mock_pactl.assert_called_with(["pactl", "list", "sink-inputs"], text=True, stderr=subprocess.DEVNULL)
+        mock_run.assert_called_with(
+            ["pactl", "set-sink-input-mute", "34", "1"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        mock_run.reset_mock()
+        daemon._mute_quickshell_audio(False)
+        mock_run.assert_called_with(
+            ["pactl", "set-sink-input-mute", "34", "0"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def test_lock_state_changed_mutes_quickshell_if_playing(mock_components):
+    daemon, mock_spotify, _, _ = mock_components
+    mock_spotify.is_running.return_value = True
+    mock_spotify.get_playback_status.return_value = "Playing"
+
+    with patch.object(daemon, "_mute_quickshell_audio") as mock_mute:
+        daemon._on_lock_state_changed(True)
+        mock_mute.assert_called_with(True)
+
