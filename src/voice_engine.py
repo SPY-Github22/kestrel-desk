@@ -310,13 +310,17 @@ class VoiceEngine:
         if not clean:
             return False
         words = clean.split()
-        # Strictly reject if Vosk encountered unmodeled speech or foreign noise ([unk])
-        if "[unk]" in words:
+        unk_count = words.count("[unk]")
+        meaningful_words = [w for w in words if w != "[unk]"]
+
+        # Reject if multiple noise tokens, or buried in longer conversational sentences
+        if unk_count > 1 or len(meaningful_words) > 2 or len(words) > 3:
             return False
-        # Do not allow wake words buried inside longer conversational sentences
-        if len(words) > 2:
+
+        if not meaningful_words:
             return False
-        clean_phrase = " ".join(words)
+
+        clean_phrase = " ".join(meaningful_words)
         for phrase in self.wake_phrases:
             p_clean = phrase.lower().strip()
             if clean_phrase == p_clean:
@@ -428,9 +432,10 @@ class VoiceEngine:
                 self._ambient_energy = 0.995 * self._ambient_energy + 0.005 * energy
 
             # Voice activity gating: audio must rise above ambient baseline
-            threshold = max(70.0, self._ambient_energy * 1.25)
+            # Medium sensitivity: 1.10x ambient baseline (comfortably above room noise, sensitive to natural speech)
+            threshold = max(60.0, self._ambient_energy * 1.10)
             if energy < threshold:
-                self._partial_wake_streak = 0
+                self._partial_wake_streak = max(0, self._partial_wake_streak - 1)
                 return None
 
             # Check both completed waveform and streaming partial hypothesis for fast wake detection

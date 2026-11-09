@@ -96,20 +96,23 @@ def test_voice_engine_wake_detection_partial():
 
 
 def test_voice_engine_rejects_distractors():
-    """Verify distractor words, sentences, and [unk] noise do not trigger wake."""
+    """Verify distractor words, conversational sentences, and multi-[unk] noise do not trigger wake."""
     engine = VoiceEngine(model_path="/nonexistent/model")
     assert engine._is_wake_phrase("alexander") is False
     assert engine._is_wake_phrase("relax") is False
     assert engine._is_wake_phrase("next") is False
     assert engine._is_wake_phrase("check") is False
-    # Foreign unmodeled noise or speech ([unk]) must be strictly rejected
-    assert engine._is_wake_phrase("[unk] hey alexa") is False
-    assert engine._is_wake_phrase("[unk] alexa") is False
-    assert engine._is_wake_phrase("alexa [unk]") is False
+    # Multiple unknown noise tokens or long conversational sentences must be rejected
+    assert engine._is_wake_phrase("[unk] [unk] alexa") is False
+    assert engine._is_wake_phrase("[unk] [unk] hey alexa") is False
     assert engine._is_wake_phrase("so i said alexa to him") is False
-    # True wake phrases must pass
+    assert engine._is_wake_phrase("and then alexa [unk]") is False
+    # True wake phrases and natural single breath/onset tokens must pass (medium sensitivity)
     assert engine._is_wake_phrase("alexa") is True
     assert engine._is_wake_phrase("hey alexa") is True
+    assert engine._is_wake_phrase("[unk] alexa") is True
+    assert engine._is_wake_phrase("[unk] hey alexa") is True
+    assert engine._is_wake_phrase("alexa [unk]") is True
 
 
 def test_voice_engine_command_capture():
