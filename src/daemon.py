@@ -318,7 +318,7 @@ class MiniAlexaDaemon:
         elif parsed.intent == IntentType.WHAT_IS_PLAYING:
             track = self.spotify.get_current_track()
             if track and track.title:
-                info = f"{track.title} by {track.artist}"
+                info = f"{track.title} by {track.artist}" if track.artist and track.artist != "Unknown" else track.title
                 self._notify(f"Now playing {info}", CircleState.RESPONDING)
             else:
                 self._notify("Nothing is currently playing", CircleState.RESPONDING)

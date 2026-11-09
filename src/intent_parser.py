@@ -154,7 +154,7 @@ class IntentParser:
 
     # Trailing pleasantries
     STRIP_SUFFIXES_REGEX = re.compile(
-        r"\s+(?:please|spotify|now|for\s+me)$",
+        r"\s+(?:please|spotify|right\s+now|now|for\s+me)$",
         re.IGNORECASE,
     )
 
@@ -205,7 +205,7 @@ class IntentParser:
         # Status / Track Info Query
         # ---------------------------------------------------------------------
         if re.match(
-            r"^(?:what\s+is\s+(?:playing|this\s+song|current\s+song|this\s+track)|what\s+(?:song|track)\s+is\s+this|which\s+(?:song|track)\s+is\s+this|current\s+song|song\s+name|track\s+info)$",
+            r"^(?:(?:what|which)\s+(?:song|track|music)?\s*(?:are\s+you\s+playing|you\s+are\s+playing|is\s+(?:currently\s+)?playing)(?:\s+right\s+now)?|what\s+is\s+(?:currently\s+playing|playing|this\s+song|current\s+song|this\s+track)(?:\s+right\s+now)?|what\s+are\s+you\s+(?:currently\s+)?playing(?:\s+right\s+now)?|(?:what|which)\s+(?:song|track)\s+is\s+this|current\s+song|song\s+name|track\s+info)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.WHAT_IS_PLAYING, raw_text=raw_transcript)

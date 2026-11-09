@@ -398,24 +398,49 @@ class SpotifyController:
             return "Unknown"
 
     def get_current_track(self) -> Optional[TrackInfo]:
-        """Fetch current track metadata."""
-        if not self.is_running():
-            return None
-        try:
-            props = self._get_properties_interface()
-            metadata = props.Get(MPRIS_PLAYER_INTERFACE, "Metadata")
-            artists = metadata.get("xesam:artist", ["Unknown"])
-            artist_str = ", ".join(str(a) for a in artists) if isinstance(artists, (list, tuple)) else str(artists)
-            return TrackInfo(
-                title=str(metadata.get("xesam:title", "Unknown")),
-                artist=artist_str,
-                album=str(metadata.get("xesam:album", "Unknown")),
-                uri=str(metadata.get("xesam:url", "")),
-                track_id=str(metadata.get("mpris:trackid", "")),
-            )
-        except Exception as exc:
-            logger.error("Error reading track metadata: %s", exc)
-            return None
+        """Fetch current track metadata from Spotify or active media player."""
+        if self.is_running():
+            try:
+                props = self._get_properties_interface()
+                metadata = props.Get(MPRIS_PLAYER_INTERFACE, "Metadata")
+                title = str(metadata.get("xesam:title", "")).strip()
+                if title and title != "Unknown":
+                    artists = metadata.get("xesam:artist", ["Unknown"])
+                    artist_str = ", ".join(str(a) for a in artists) if isinstance(artists, (list, tuple)) else str(artists)
+                    return TrackInfo(
+                        title=title,
+                        artist=artist_str,
+                        album=str(metadata.get("xesam:album", "Unknown")),
+                        uri=str(metadata.get("xesam:url", "")),
+                        track_id=str(metadata.get("mpris:trackid", "")),
+                    )
+            except Exception as exc:
+                logger.error("Error reading track metadata: %s", exc)
+
+        # Fallback to active browser/video player if Spotify has no track or is not running
+        player_bus_name = self.find_active_video_player()
+        if player_bus_name:
+            try:
+                import dbus
+                bus = self._get_bus()
+                player_obj = bus.get_object(player_bus_name, MPRIS_OBJECT_PATH)
+                props = dbus.Interface(player_obj, DBUS_PROPERTIES_INTERFACE)
+                metadata = props.Get(MPRIS_PLAYER_INTERFACE, "Metadata")
+                title = str(metadata.get("xesam:title", "")).strip()
+                if title and title != "Unknown":
+                    artists = metadata.get("xesam:artist", ["Unknown"])
+                    artist_str = ", ".join(str(a) for a in artists) if isinstance(artists, (list, tuple)) else str(artists)
+                    return TrackInfo(
+                        title=title,
+                        artist=artist_str,
+                        album=str(metadata.get("xesam:album", "Unknown")),
+                        uri=str(metadata.get("xesam:url", "")),
+                        track_id=str(metadata.get("mpris:trackid", "")),
+                    )
+            except Exception as exc:
+                logger.debug("Error reading fallback player track metadata: %s", exc)
+
+        return None
 
     # -------------------------------------------------------------------------
     # Audio Volume & Mute Controls (PipeWire wpctl)
