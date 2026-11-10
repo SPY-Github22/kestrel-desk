@@ -292,8 +292,14 @@ class IntentParser:
         # Hindi / Bollywood random music
         if re.match(
             r"^(?:(?:play|start|put\s+on)\s+)?(?:some\s+|random\s+)?(?:hindi|bollywood|punjabi|desi|indian)\s+(?:music|songs?|gaane|gana|gaana|tunes?|tracks?)(?:\s+in\s+hindi)?$"
-            r"|^(?:kuch|koi)?\s*(?:gaane|gaana|gana|geet|music)\s*(?:bajao|lagao|sunao)$"
-            r"|^(?:bajao|lagao|sunao)\s+(?:kuch|koi)?\s*(?:gaane|gaana|gana|geet|music)$",
+            r"|^(?:(?:play|start|put\s+on)\s+)?(?:(?:koi|kuch|ek|zara)\s+)?(?:(?:accha|achha|mast|badhiya|naya|purana)\s+)?(?:gaane|gaana|gana|geet|music|songs?)(?:\s+(?:bajao|baja|bajo|chalao|chala|sunao|suna|lagao|laga))(?:\s+(?:do|de|dena|na))?$"
+            r"|^(?:(?:play|start|put\s+on)\s+)?(?:koi|kuch)\s+(?:(?:accha|achha|mast|badhiya|naya|purana)\s+)?(?:gaane|gaana|gana|geet|music|song|songs)$"
+            r"|^(?:bajao|baja|chalao|chala|sunao|suna|lagao|laga)(?:\s+(?:do|de|na))?\s+(?:koi|kuch|ek|zara)?\s*(?:(?:accha|achha|mast|badhiya|naya|purana)\s+)?(?:gaane|gaana|gana|geet|music|songs?)(?:\s+(?:do|de|dena|na))?$"
+            r"|^(?:kuch|koi)\s+(?:(?:accha|achha|mast)\s+)?(?:sunao|suna|bajao|baja|chalao|chala)(?:\s+(?:do|de|na))?$"
+            r"|^(?:(?:कोई|कुछ|एक|ज़रा|जरा)\s+)?(?:(?:अच्छा|बढ़िया|मस्त|नया|पुराना)\s+)?(?:गाना|गाने|गीत|म्यूजिक|संगीत)\s*(?:बजाओ|बजा|चलाओ|चला|सुनाओ|सुना|लगाओ|लगा|प्ले\s+करो)(?:\s+(?:दो|दे|देना|ना))?$"
+            r"|^(?:बजाओ|बजा|चलाओ|चला|सुनाओ|सुना|लगाओ|लगा)(?:\s+(?:दो|दे|ना))?\s+(?:कोई|कुछ|एक|ज़रा|जरा)?\s*(?:(?:अच्छा|बढ़िया|मस्त|नया|पुराना)\s+)?(?:गाना|गाने|गीत|म्यूजिक|संगीत)(?:\s+(?:दो|दे|देना|ना))?$"
+            r"|^(?:कुछ|कोई)\s+(?:(?:अच्छा|बढ़िया|मस्त)\s+)?(?:सुनाओ|सुना|बजाओ|बजा|चलाओ|चला)(?:\s+(?:दो|दे|ना))?$"
+            r"|^(?:कोई|कुछ)\s+(?:(?:अच्छा|बढ़िया|मस्त)\s+)?(?:गाना|गाने|गीत)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.PLAY_RANDOM_MUSIC, raw_text=raw_transcript, query="hindi")
@@ -509,7 +515,7 @@ class IntentParser:
         )
         if not search_match:
             search_match = re.match(
-                r"^(.+?)\s+(?:गाना\s+|गाने\s+|गीत\s+)?(?:चलाओ|चला|बजाओ|बजा|लगाओ|लगा|सुनाओ|सुना|प्ले)(?:\s+(?:दो|दे|ना))?$",
+                r"^(.+?)\s+(?:gaana\s+|gana\s+|song\s+|गाना\s+|गाने\s+|गीत\s+)?(?:चलाओ|चला|बजाओ|बजा|लगाओ|लगा|सुनाओ|सुना|प्ले|bajao|baja|chalao|chala|lagao|laga|sunao|suna)(?:\s+(?:दो|दे|ना|do|de))?$",
                 normalized,
             )
         if search_match:
@@ -525,6 +531,23 @@ class IntentParser:
                 "a song",
                 "some song",
                 "some music",
+                "the music",
+                "gaana",
+                "gana",
+                "gaane",
+                "koi",
+                "kuch",
+                "koi gana",
+                "koi gaana",
+                "kuch gana",
+                "kuch gaane",
+                "गाना",
+                "गाने",
+                "गीत",
+                "कोई",
+                "कुछ",
+                "कोई गाना",
+                "कुछ गाना",
                 "next",
                 "next song",
                 "next track",

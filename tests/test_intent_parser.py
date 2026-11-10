@@ -433,6 +433,39 @@ def test_hindi_devanagari_commands(parser):
     assert res6.intent == IntentType.PAUSE
 
 
+def test_hindi_hinglish_random_music_intents(parser):
+    # Test random music Hindi / Hinglish phrases like "alexa, koi gaana bajo do"
+    phrases = [
+        "alexa, koi gaana bajo do",
+        "alexa, koi gaana bajao do",
+        "koi gaana baja do",
+        "koi gana chala do",
+        "koi gana bajao",
+        "koi gana",
+        "kuch accha sunao",
+        "koi accha gana baja do",
+        "कोई गाना बजा दो",
+        "कोई गाना बजाओ",
+        "कोई गाना चला दो",
+        "कोई गाना सुना दो",
+        "गाना बजाओ",
+        "कुछ अच्छा सुनाओ",
+    ]
+    for p in phrases:
+        res = parser.parse(p)
+        assert res.intent == IntentType.PLAY_RANDOM_MUSIC, f"Failed for {p}: {res.intent}"
+        assert res.query == "hindi", f"Failed query for {p}: {res.query}"
+
+    # Trailing search should still work for explicit song names in Hinglish/Devanagari
+    res_trailing1 = parser.parse("tum hi ho gaana bajao")
+    assert res_trailing1.intent == IntentType.SEARCH_AND_PLAY
+    assert res_trailing1.query == "tum hi ho"
+
+    res_trailing2 = parser.parse("muskaane jhoothi hain bajao")
+    assert res_trailing2.intent == IntentType.SEARCH_AND_PLAY
+    assert res_trailing2.query == "muskaane jhoothi hain"
+
+
 
 def test_playlist_intents(parser):
     test_cases = [
