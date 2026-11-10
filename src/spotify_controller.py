@@ -60,6 +60,10 @@ class SpotifyController:
         self._active_playlist_index: int = 0
         self._current_context_type: Optional[str] = None
         self._current_context_name: Optional[str] = None
+        self._watcher_running: bool = False
+        self._watcher_thread: Optional[threading.Thread] = None
+        self._last_observed_pos: int = 0
+        self._last_observed_track: Optional[str] = None
 
         # Load credentials and personal playlists from config.json
         cfg_path = os.path.join(
@@ -372,6 +376,74 @@ class SpotifyController:
         except Exception as exc:
             logger.error("Error executing Stop: %s", exc)
             return False
+
+    def start_playback_watcher(self) -> None:
+        """Start the background thread that auto-advances active playlist/artist queue when a track ends."""
+        if self._watcher_running:
+            return
+        self._watcher_running = True
+        self._watcher_thread = threading.Thread(
+            target=self._playback_watcher_loop,
+            name="SpotifyPlaybackWatcher",
+            daemon=True,
+        )
+        self._watcher_thread.start()
+        logger.info("Spotify playback auto-advance watcher started.")
+
+    def stop_playback_watcher(self) -> None:
+        """Stop the background auto-advance watcher."""
+        self._watcher_running = False
+        if self._watcher_thread and self._watcher_thread.is_alive():
+            self._watcher_thread.join(timeout=1.5)
+        self._watcher_thread = None
+        logger.info("Spotify playback auto-advance watcher stopped.")
+
+    def _playback_watcher_loop(self) -> None:
+        """Continuously monitor active playlist playback and auto-advance when a track ends."""
+        while self._watcher_running:
+            time.sleep(1.0)
+            try:
+                if not self._active_playlist_tracks or len(self._active_playlist_tracks) <= 1:
+                    continue
+
+                if not self.is_running() or self.get_playback_status() != "Playing":
+                    continue
+
+                props = self._get_properties_interface()
+                meta = props.Get(MPRIS_PLAYER_INTERFACE, "Metadata")
+                pos = int(props.Get(MPRIS_PLAYER_INTERFACE, "Position"))
+                length = int(meta.get("mpris:length", 0))
+                track_id = str(meta.get("mpris:trackid", ""))
+
+                if length <= 0:
+                    continue
+
+                # Condition 1: Track is within 1.5 seconds of the end
+                near_end = pos >= (length - 1500000)
+
+                # Condition 2: Loop wraparound - was near end on previous check, now jumped back to start
+                loop_wrapped = (
+                    bool(self._last_observed_track)
+                    and self._last_observed_track == track_id
+                    and self._last_observed_pos >= (length - 4000000)
+                    and pos < 3000000
+                )
+
+                if near_end or loop_wrapped:
+                    title = meta.get("xesam:title", "Unknown")
+                    logger.info(
+                        "Track '%s' reached end (near_end=%s, loop_wrapped=%s). Advancing active playlist queue...",
+                        title, near_end, loop_wrapped,
+                    )
+                    self.next()
+                    self._last_observed_pos = 0
+                    self._last_observed_track = None
+                    time.sleep(1.5)
+                else:
+                    self._last_observed_pos = pos
+                    self._last_observed_track = track_id
+            except Exception as exc:
+                logger.debug("Playback watcher iteration check exception: %s", exc)
 
     def open_uri(self, uri: str) -> bool:
         """Open a Spotify URI (track, album, playlist, or search)."""
@@ -846,7 +918,7 @@ class SpotifyController:
         tracks = self.get_playlist_tracks(playlist_uri)
         return tracks[0] if tracks else None
 
-    def play_playlist_uri(self, playlist_uri: str) -> bool:
+    def play_playlist_uri(self, playlist_uri: str, shuffle: bool = False) -> bool:
         """Start playback of a Spotify playlist.
 
         Plays the first track directly (avoiding broken ?context=... parameter on Linux D-Bus)
@@ -859,6 +931,13 @@ class SpotifyController:
         self._current_context_name = playlist_uri
         norm_uri = self._normalize_playlist_uri(playlist_uri)
         tracks = self.get_playlist_tracks(norm_uri)
+        if tracks and shuffle:
+            import random
+
+            shuffled_tracks = list(tracks)
+            random.shuffle(shuffled_tracks)
+            tracks = shuffled_tracks
+
         self._active_playlist_tracks = tracks
         self._active_playlist_index = 0
 
@@ -876,6 +955,7 @@ class SpotifyController:
             except Exception:
                 pass
 
+        self.start_playback_watcher()
         time.sleep(0.4)
         if self.get_playback_status() != "Playing":
             self.play()
@@ -1020,13 +1100,19 @@ class SpotifyController:
             self._current_context_type = "artist"
             self._current_context_name = clean_name
             tracks = self.get_playlist_tracks(resolved_uri)
-            self._active_playlist_tracks = tracks
-            self._active_playlist_index = 0
             if tracks:
-                first_track = tracks[0]
-                logger.info("Starting artist playback with first track: %s (total tracks: %d)", first_track, len(tracks))
+                import random
+
+                shuffled_tracks = list(tracks)
+                random.shuffle(shuffled_tracks)
+                self._active_playlist_tracks = shuffled_tracks
+                self._active_playlist_index = 0
+                first_track = shuffled_tracks[0]
+                logger.info("Starting artist playback with first track: %s (total tracks: %d)", first_track, len(shuffled_tracks))
                 res = self.open_uri(first_track)
             else:
+                self._active_playlist_tracks = []
+                self._active_playlist_index = 0
                 logger.info("Starting artist playback with direct URI: %s", resolved_uri)
                 res = self.open_uri(resolved_uri)
                 try:
@@ -1035,6 +1121,7 @@ class SpotifyController:
                 except Exception:
                     pass
 
+            self.start_playback_watcher()
             time.sleep(0.4)
             if self.get_playback_status() != "Playing":
                 self.play()
@@ -1227,7 +1314,7 @@ class SpotifyController:
 
         chosen_name, chosen_uri = random.choice(pool)
         logger.info("Playing random %s music: '%s' (%s)", resolved_lang, chosen_name, chosen_uri)
-        self.play_playlist_uri(chosen_uri)
+        self.play_playlist_uri(chosen_uri, shuffle=True)
         self._current_context_type = "random_mix"
         self._current_context_name = chosen_name
         return chosen_name, resolved_lang

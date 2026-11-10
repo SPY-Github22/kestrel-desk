@@ -514,3 +514,25 @@ def test_get_playlist_tracks_extraction(mock_bus):
         assert tracks == ["spotify:track:trackA", "spotify:track:trackB"]
         assert controller.get_playlist_first_track("spotify:playlist:test_list") == "spotify:track:trackA"
 
+
+def test_play_artist_shuffles_and_starts_watcher(mock_bus):
+    controller = SpotifyController(dbus_bus=mock_bus)
+    sample_tracks = [f"spotify:track:track_{i}" for i in range(10)]
+
+    with patch.object(controller, "ensure_running", return_value=True), \
+         patch.object(controller, "resolve_artist", return_value="spotify:playlist:artist_hits"), \
+         patch.object(controller, "get_playlist_tracks", return_value=sample_tracks), \
+         patch.object(controller, "open_uri", return_value=True) as mock_open, \
+         patch.object(controller, "get_playback_status", return_value="Playing"), \
+         patch.object(controller, "start_playback_watcher") as mock_start_watcher:
+
+        res = controller.play_artist("Alan Walker")
+        assert res is True
+        assert len(controller._active_playlist_tracks) == 10
+        mock_start_watcher.assert_called_once()
+        mock_open.assert_called_once()
+        # The chosen track must be one of the sample tracks
+        opened_track = mock_open.call_args[0][0]
+        assert opened_track in sample_tracks
+
+

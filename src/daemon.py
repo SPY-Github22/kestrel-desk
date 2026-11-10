@@ -509,12 +509,14 @@ class MiniAlexaDaemon:
         """Start voice engine background listening."""
         logger.info("Starting Mini Alexa background listening...")
         self.ipc.start()
+        self.spotify.start_playback_watcher()
         self.voice_engine.start_listening()
 
     def stop(self) -> None:
         """Stop voice engine listening cleanly."""
         logger.info("Stopping Mini Alexa daemon...")
         self.ipc.stop()
+        self.spotify.stop_playback_watcher()
         self.voice_engine.stop_listening()
 
 
