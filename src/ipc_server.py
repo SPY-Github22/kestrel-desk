@@ -28,6 +28,7 @@ class AlexaIPCServer:
         self,
         base_dir: Optional[str] = None,
         on_wake_requested: Optional[Callable[[], None]] = None,
+        on_command_requested: Optional[Callable[[str], Optional[dict]]] = None,
     ) -> None:
         uid = os.getuid()
         runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}")
@@ -41,6 +42,7 @@ class AlexaIPCServer:
         self.state_file = self.ipc_dir / "state.json"
 
         self.on_wake_requested = on_wake_requested
+        self.on_command_requested = on_command_requested
 
         self.current_state: str = "IDLE"
         self.current_text: str = ""
@@ -210,7 +212,7 @@ class AlexaIPCServer:
                             # Client closed connection
                             self._remove_client(sock)
                         else:
-                            self._handle_client_message(data)
+                            self._handle_client_message(data, sock)
                     except (ConnectionResetError, OSError):
                         self._remove_client(sock)
 
@@ -224,16 +226,49 @@ class AlexaIPCServer:
         except OSError:
             pass
 
-    def _handle_client_message(self, raw_bytes: bytes) -> None:
+    def _handle_client_message(self, raw_bytes: bytes, client_sock: Optional[socket.socket] = None) -> None:
         """Handle incoming command payload from client."""
         try:
             for line in raw_bytes.decode("utf-8").strip().splitlines():
                 if not line.strip():
                     continue
                 cmd = json.loads(line)
-                if cmd.get("command") == "wake":
+                action = cmd.get("command")
+                if action == "wake":
                     logger.info("Wake trigger received from client.")
                     if self.on_wake_requested:
                         self.on_wake_requested()
+                    if client_sock:
+                        try:
+                            client_sock.sendall((json.dumps({"status": "ok", "message": "Wake triggered"}) + "\n").encode("utf-8"))
+                        except OSError:
+                            pass
+                elif action in ("execute", "command"):
+                    text = cmd.get("text", "").strip()
+                    logger.info("Command execution received from client: '%s'", text)
+                    result = None
+                    if self.on_command_requested:
+                        result = self.on_command_requested(text)
+                    if client_sock:
+                        res_payload = result if isinstance(result, dict) else {
+                            "status": "ok" if result is not False else "error",
+                            "message": str(result or "Command executed"),
+                        }
+                        try:
+                            client_sock.sendall((json.dumps(res_payload) + "\n").encode("utf-8"))
+                        except OSError:
+                            pass
+                elif action == "status":
+                    if client_sock:
+                        status_payload = {
+                            "status": "ok",
+                            "state": self.current_state,
+                            "text": self.current_text,
+                            "timestamp": self.last_update_time,
+                        }
+                        try:
+                            client_sock.sendall((json.dumps(status_payload) + "\n").encode("utf-8"))
+                        except OSError:
+                            pass
         except Exception as exc:
             logger.debug("Failed parsing client IPC message: %s", exc)

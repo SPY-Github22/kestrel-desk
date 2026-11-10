@@ -59,7 +59,10 @@ class MiniAlexaDaemon:
         self._was_playing_before_wake = False
 
         # Initialize real-time IPC server for Quickshell lockscreen widget
-        self.ipc = AlexaIPCServer(on_wake_requested=self.trigger_manual_wake)
+        self.ipc = AlexaIPCServer(
+            on_wake_requested=self.trigger_manual_wake,
+            on_command_requested=self.execute_terminal_command,
+        )
 
         if self.lockscreen_monitor:
             self.lockscreen_monitor.lock_state_changed.connect(self._on_lock_state_changed)
@@ -374,7 +377,111 @@ class MiniAlexaDaemon:
                 time.sleep(0.3)
                 self.spotify.play()
 
-    def _notify(self, message: str, state: CircleState) -> None:
+    def execute_terminal_command(self, raw_command: str) -> Dict[str, Any]:
+        """Execute a text command received over IPC (CLI) and return status payload."""
+        logger.info("Executing terminal command: '%s'", raw_command)
+        parsed: ParsedIntent = self.parser.parse(raw_command)
+        logger.info("Terminal parsed intent: %s (query=%s, value=%s)", parsed.intent.name, parsed.query, parsed.value)
+
+        status_msg = ""
+        track_info = None
+
+        if parsed.intent == IntentType.SEARCH_AND_PLAY and parsed.query:
+            self._was_playing_before_wake = False
+            status_msg = f"Playing {parsed.query}"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+            self.spotify.search_and_play(parsed.query)
+
+        elif parsed.intent == IntentType.PLAY_ARTIST and parsed.query:
+            self._was_playing_before_wake = False
+            status_msg = f"Playing songs by {parsed.query.title()}"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+            self.spotify.play_artist(parsed.query)
+
+        elif parsed.intent == IntentType.PLAY_PLAYLIST and parsed.query:
+            self._was_playing_before_wake = False
+            if parsed.query.lower() in ("random_personal", "my_playlists", "any_personal"):
+                success, name = self.spotify.play_random_personal_playlist()
+                status_msg = f"Playing your {name} playlist" if name else "Playing from your playlists"
+            else:
+                status_msg = f"Playing playlist {parsed.query}"
+                self.spotify.search_and_play_playlist(parsed.query)
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+
+        elif parsed.intent == IntentType.PLAY_RANDOM_MUSIC:
+            self._was_playing_before_wake = False
+            lang = parsed.query or "auto"
+            name, resolved_lang = self.spotify.play_random_music(language=lang)
+            status_msg = f"Playing {name}" if name else f"Playing {resolved_lang} music"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+
+        elif parsed.intent == IntentType.PLAY:
+            self._was_playing_before_wake = False
+            status_msg = "Resuming Spotify"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+            self.spotify.play()
+
+        elif parsed.intent == IntentType.PAUSE:
+            self._was_playing_before_wake = False
+            status_msg = "Paused"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+            self.spotify.pause()
+
+        elif parsed.intent == IntentType.NEXT:
+            status_msg = "Next track"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+            self.spotify.next()
+
+        elif parsed.intent == IntentType.PREVIOUS:
+            status_msg = "Previous track"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+            self.spotify.previous()
+
+        elif parsed.intent == IntentType.VOLUME_UP:
+            step = parsed.value or 10
+            self.spotify.volume_up(step)
+            vol, _ = self.spotify.get_volume()
+            status_msg = f"Volume {int(vol * 100)}%"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+
+        elif parsed.intent == IntentType.VOLUME_DOWN:
+            step = parsed.value or 10
+            self.spotify.volume_down(step)
+            vol, _ = self.spotify.get_volume()
+            status_msg = f"Volume {int(vol * 100)}%"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+
+        elif parsed.intent == IntentType.SET_VOLUME and parsed.value is not None:
+            self.spotify.set_volume(parsed.value)
+            status_msg = f"Volume {parsed.value}%"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+
+        elif parsed.intent == IntentType.WHAT_IS_PLAYING:
+            track = self.spotify.get_current_track()
+            if track and track.title:
+                status_msg = f"{track.title} by {track.artist}" if track.artist and track.artist != "Unknown" else track.title
+                track_info = {"title": track.title, "artist": track.artist, "album": track.album, "uri": track.uri}
+            else:
+                status_msg = "Nothing is currently playing"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+
+        else:
+            status_msg = f"Command not recognized: {raw_command}"
+            return {"status": "error", "message": status_msg, "intent": parsed.intent.name}
+
+        time.sleep(0.2)
+        curr = self.spotify.get_current_track()
+        if curr and curr.title:
+            track_info = {"title": curr.title, "artist": curr.artist, "album": curr.album, "uri": curr.uri}
+
+        return {
+            "status": "ok",
+            "message": status_msg,
+            "intent": parsed.intent.name,
+            "track": track_info,
+        }
+
+    def _notify(self, message: str, state: CircleState, speak: bool = True) -> None:
         """Display visual badge on the lockscreen widget and speak aloud via TTS."""
         logger.info("Notification: %s", message)
         self.ipc.broadcast(state.name, message)
@@ -394,7 +501,7 @@ class MiniAlexaDaemon:
         if self.tray:
             self.tray.update_state(state)
 
-        if self.enable_tts:
+        if speak and self.enable_tts:
             self.voice_engine.mute_for(1.2)
             self.tts.speak(message, non_blocking=True)
 

@@ -1,0 +1,127 @@
+"""Unit tests for the Mini Alexa Terminal CLI (src.cli)."""
+
+import json
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from src.cli import execute_direct_fallback, format_command, main, send_ipc_command
+from src.intent_parser import IntentType, ParsedIntent
+from src.spotify_controller import TrackInfo
+
+
+def test_format_command_mappings():
+    # Play commands
+    assert format_command(["play", "muskaane", "jhoothi", "hain"]) == "play muskaane jhoothi hain"
+    assert format_command(["p", "starboy"]) == "play starboy"
+    assert format_command(["play"]) == "resume"
+
+    # Playback controls
+    assert format_command(["pause"]) == "pause"
+    assert format_command(["stop"]) == "pause"
+    assert format_command(["resume"]) == "resume"
+    assert format_command(["unpause"]) == "resume"
+    assert format_command(["next"]) == "next"
+    assert format_command(["skip"]) == "next"
+    assert format_command(["n"]) == "next"
+    assert format_command(["prev"]) == "previous"
+    assert format_command(["previous"]) == "previous"
+    assert format_command(["back"]) == "previous"
+
+    # Status / Info
+    assert format_command(["current"]) == "what song are you playing"
+    assert format_command(["status"]) == "what song are you playing"
+    assert format_command(["song"]) == "what song are you playing"
+
+    # Volume controls
+    assert format_command(["vol", "80"]) == "set volume to 80 percent"
+    assert format_command(["volume", "50"]) == "set volume to 50 percent"
+    assert format_command(["vol", "+10"]) == "volume up by 10"
+    assert format_command(["vol", "-15"]) == "volume down by 15"
+    assert format_command(["vol", "up"]) == "volume up"
+    assert format_command(["vol", "down"]) == "volume down"
+
+    # Artist and Playlist
+    assert format_command(["artist", "arijit", "singh"]) == "play songs by arijit singh"
+    assert format_command(["playlist", "bollywood", "top", "50"]) == "play playlist bollywood top 50"
+    assert format_command(["random"]) == "play some music"
+    assert format_command(["random", "hindi"]) == "play some hindi music"
+
+    # Direct song / raw utterance
+    assert format_command(["kesariya"]) == "kesariya"
+    assert format_command(["koi", "gaana", "bajo", "do"]) == "koi gaana bajo do"
+    assert format_command([]) == ""
+
+
+def test_send_ipc_command_success():
+    mock_socket = MagicMock()
+    mock_file = MagicMock()
+
+    # Simulate server broadcasting initial state, notification, then returning execution result
+    mock_file.readline.side_effect = [
+        json.dumps({"state": "IDLE", "text": ""}) + "\n",
+        json.dumps({"state": "RESPONDING", "text": "Playing Muskaane Jhoothi Hai"}) + "\n",
+        json.dumps({"status": "ok", "message": "Playing Muskaane Jhoothi Hai", "intent": "SEARCH_AND_PLAY"}) + "\n",
+    ]
+    mock_socket.makefile.return_value = mock_file
+
+    with patch("src.cli.get_ipc_socket_path") as mock_path, patch("socket.socket", return_value=mock_socket):
+        mock_path.return_value.exists.return_value = True
+
+        res = send_ipc_command("play muskaane jhoothi hain")
+        assert res is not None
+        assert res["status"] == "ok"
+        assert res["message"] == "Playing Muskaane Jhoothi Hai"
+        assert res["intent"] == "SEARCH_AND_PLAY"
+
+
+def test_send_ipc_command_offline():
+    with patch("src.cli.get_ipc_socket_path") as mock_path:
+        mock_path.return_value.exists.return_value = False
+        assert send_ipc_command("play starboy") is None
+
+
+def test_execute_direct_fallback():
+    mock_spotify = MagicMock()
+    mock_spotify.ensure_running.return_value = True
+    mock_spotify.search_and_play.return_value = True
+    mock_spotify.get_current_track.return_value = TrackInfo(
+        title="Starboy",
+        artist="The Weeknd",
+        album="Starboy",
+        uri="spotify:track:123",
+        track_id="123",
+    )
+
+    with patch("src.spotify_controller.SpotifyController", return_value=mock_spotify):
+        res = execute_direct_fallback("play starboy")
+        assert res["status"] == "ok"
+        assert "Playing starboy" in res["message"]
+        assert res["track"]["title"] == "Starboy"
+        mock_spotify.search_and_play.assert_called_with("starboy")
+
+
+def test_main_cli_help(capsys):
+    ret = main(["--help"])
+    assert ret == 0
+    captured = capsys.readouterr().out
+    assert "Alexa Spotify Terminal Controller" in captured
+
+
+def test_main_cli_ipc_execution(capsys):
+    fake_response = {
+        "status": "ok",
+        "message": "Playing Muskaane Jhoothi Hai",
+        "track": {
+            "title": "Muskaane Jhoothi Hai",
+            "artist": "Suman Sridhar",
+            "album": "Talaash",
+        },
+    }
+    with patch("src.cli.send_ipc_command", return_value=fake_response):
+        ret = main(["play", "muskaane", "jhoothi", "hain"])
+        assert ret == 0
+        captured = capsys.readouterr().out
+        assert "Playing Muskaane Jhoothi Hai" in captured
+        assert "Muskaane Jhoothi Hai" in captured
+        assert "Suman Sridhar" in captured

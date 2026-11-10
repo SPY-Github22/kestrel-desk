@@ -364,3 +364,30 @@ def test_daemon_command_recognize_song_no_match(mock_components):
         )
 
 
+def test_daemon_execute_terminal_command(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    # Test play command via terminal
+    res_play = daemon.execute_terminal_command("play muskaane jhoothi hain")
+    assert res_play["status"] == "ok"
+    assert res_play["intent"] == "SEARCH_AND_PLAY"
+    mock_spotify.search_and_play.assert_called_with("muskaane jhoothi hain")
+
+    # Test pause command via terminal
+    res_pause = daemon.execute_terminal_command("pause")
+    assert res_pause["status"] == "ok"
+    assert res_pause["intent"] == "PAUSE"
+    mock_spotify.pause.assert_called_once()
+
+    # Test status / what is playing via terminal
+    res_status = daemon.execute_terminal_command("what is playing")
+    assert res_status["status"] == "ok"
+    assert res_status["intent"] == "WHAT_IS_PLAYING"
+    assert res_status["track"]["title"] == "Bohemian Rhapsody"
+
+    # Test unknown command
+    res_unknown = daemon.execute_terminal_command("xyz invalid utterance 123")
+    assert res_unknown["status"] == "error"
+
+
+

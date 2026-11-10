@@ -62,3 +62,41 @@ def test_ipc_server_lifecycle_and_broadcast():
         finally:
             server.stop()
             assert not server.socket_path.exists()
+
+
+def test_ipc_server_command_execution():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        executed_cmds = []
+
+        def handle_cmd(text: str):
+            executed_cmds.append(text)
+            return {"status": "ok", "message": f"Executed: {text}"}
+
+        server = AlexaIPCServer(
+            base_dir=tmpdir,
+            on_command_requested=handle_cmd,
+        )
+        server.start()
+
+        try:
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.connect(str(server.socket_path))
+            client_file = client.makefile("r", encoding="utf-8")
+
+            # Consume initial state message
+            initial_line = client_file.readline().strip()
+            assert "IDLE" in initial_line
+
+            # Send execute command
+            payload = {"command": "execute", "text": "play bohemian rhapsody"}
+            client.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+
+            response_line = client_file.readline().strip()
+            resp = json.loads(response_line)
+            assert resp["status"] == "ok"
+            assert resp["message"] == "Executed: play bohemian rhapsody"
+            assert executed_cmds == ["play bohemian rhapsody"]
+
+            client.close()
+        finally:
+            server.stop()

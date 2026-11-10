@@ -1,0 +1,279 @@
+"""Terminal CLI for Mini Alexa Spotify Controller.
+
+Allows controlling Spotify and playing songs directly from the terminal.
+Communicates via UNIX domain socket IPC with the running Mini Alexa daemon,
+with automatic fallback to direct Linux MPRIS 2.0 D-Bus control if the daemon is offline.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+def get_ipc_socket_path() -> Path:
+    """Resolve the UNIX socket path for Mini Alexa IPC."""
+    uid = os.getuid()
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    if not os.path.exists(runtime_dir):
+        runtime_dir = str(Path.home() / ".local" / "state")
+    return Path(runtime_dir) / "mini-alexa" / "events.sock"
+
+
+def send_ipc_command(command_text: str, timeout: float = 3.0) -> Optional[Dict[str, Any]]:
+    """Send an execute command to the running daemon via UNIX domain socket.
+
+    Returns the parsed response dictionary, or None if daemon socket is unavailable.
+    """
+    sock_path = get_ipc_socket_path()
+    if not sock_path.exists():
+        return None
+
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        s.connect(str(sock_path))
+        f = s.makefile("r", encoding="utf-8")
+
+        # Send command
+        payload = {"command": "execute", "text": command_text}
+        s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+
+        # Read lines until we receive the execution response (identified by the 'status' key)
+        while True:
+            resp_line = f.readline()
+            if not resp_line:
+                break
+            try:
+                data = json.loads(resp_line.strip())
+                if "status" in data:
+                    s.close()
+                    return data
+            except json.JSONDecodeError:
+                continue
+
+        s.close()
+    except (ConnectionRefusedError, FileNotFoundError, socket.timeout, OSError):
+        return None
+    return None
+
+
+def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
+    """Execute command directly via SpotifyController without daemon."""
+    from src.intent_parser import IntentParser, IntentType
+    from src.spotify_controller import SpotifyController
+
+    parser = IntentParser()
+    parsed = parser.parse(command_text)
+    spotify = SpotifyController()
+
+    if not spotify.ensure_running():
+        return {"status": "error", "message": "Failed to launch or connect to Spotify."}
+
+    track_info = None
+
+    if parsed.intent == IntentType.SEARCH_AND_PLAY and parsed.query:
+        success = spotify.search_and_play(parsed.query)
+        msg = f"Playing {parsed.query}" if success else f"Could not find {parsed.query}"
+
+    elif parsed.intent == IntentType.PLAY_ARTIST and parsed.query:
+        success = spotify.play_artist(parsed.query)
+        msg = f"Playing songs by {parsed.query.title()}" if success else f"Could not find artist {parsed.query}"
+
+    elif parsed.intent == IntentType.PLAY_PLAYLIST and parsed.query:
+        if parsed.query.lower() in ("random_personal", "my_playlists", "any_personal"):
+            success, name = spotify.play_random_personal_playlist()
+            msg = f"Playing your {name} playlist" if success and name else "Playing from your playlists"
+        else:
+            success = spotify.search_and_play_playlist(parsed.query)
+            msg = f"Playing playlist {parsed.query}" if success else f"Could not find playlist {parsed.query}"
+
+    elif parsed.intent == IntentType.PLAY_RANDOM_MUSIC:
+        name, resolved_lang = spotify.play_random_music(language=parsed.query or "auto")
+        msg = f"Playing {name}" if name else f"Playing {resolved_lang} music"
+
+    elif parsed.intent == IntentType.PLAY:
+        spotify.play()
+        msg = "Resuming Spotify"
+
+    elif parsed.intent == IntentType.PAUSE:
+        spotify.pause()
+        msg = "Paused"
+
+    elif parsed.intent == IntentType.NEXT:
+        spotify.next()
+        msg = "Next track"
+
+    elif parsed.intent == IntentType.PREVIOUS:
+        spotify.previous()
+        msg = "Previous track"
+
+    elif parsed.intent == IntentType.VOLUME_UP:
+        step = parsed.value or 10
+        spotify.volume_up(step)
+        vol, _ = spotify.get_volume()
+        msg = f"Volume {int(vol * 100)}%"
+
+    elif parsed.intent == IntentType.VOLUME_DOWN:
+        step = parsed.value or 10
+        spotify.volume_down(step)
+        vol, _ = spotify.get_volume()
+        msg = f"Volume {int(vol * 100)}%"
+
+    elif parsed.intent == IntentType.SET_VOLUME and parsed.value is not None:
+        spotify.set_volume(parsed.value)
+        msg = f"Volume {parsed.value}%"
+
+    elif parsed.intent == IntentType.WHAT_IS_PLAYING:
+        track = spotify.get_current_track()
+        if track and track.title:
+            msg = f"{track.title} by {track.artist}" if track.artist and track.artist != "Unknown" else track.title
+            track_info = {"title": track.title, "artist": track.artist, "album": track.album, "uri": track.uri}
+        else:
+            msg = "Nothing is currently playing"
+
+    else:
+        # Default fallback: try playing the whole input string as a song search
+        success = spotify.search_and_play(command_text)
+        msg = f"Playing {command_text}" if success else f"Could not find {command_text}"
+
+    curr = spotify.get_current_track()
+    if curr and curr.title:
+        track_info = {"title": curr.title, "artist": curr.artist, "album": curr.album, "uri": curr.uri}
+
+    return {"status": "ok", "message": msg, "intent": parsed.intent.name, "track": track_info}
+
+
+def format_command(args: List[str]) -> str:
+    """Normalize CLI arguments into an Alexa natural command string."""
+    if not args:
+        return ""
+
+    first = args[0].lower()
+    rest = " ".join(args[1:]).strip()
+
+    # Direct keyword mappings
+    if first in ("play", "p"):
+        return f"play {rest}" if rest else "resume"
+    if first in ("pause", "stop"):
+        return "pause"
+    if first in ("resume", "unpause"):
+        return "resume"
+    if first in ("next", "skip", "n"):
+        return "next"
+    if first in ("prev", "previous", "back"):
+        return "previous"
+    if first in ("current", "status", "now", "song", "playing", "info"):
+        return "what song are you playing"
+    if first in ("vol", "volume"):
+        if not rest:
+            return "what is the volume"
+        if rest.startswith("+"):
+            try:
+                val = int(rest[1:])
+                return f"volume up by {val}"
+            except ValueError:
+                return "volume up"
+        if rest.startswith("-"):
+            try:
+                val = int(rest[1:])
+                return f"volume down by {val}"
+            except ValueError:
+                return "volume down"
+        if rest.lower() in ("up", "louder"):
+            return "volume up"
+        if rest.lower() in ("down", "quieter"):
+            return "volume down"
+        return f"set volume to {rest} percent"
+    if first == "artist":
+        return f"play songs by {rest}" if rest else "play"
+    if first == "playlist":
+        return f"play playlist {rest}" if rest else "play playlist"
+    if first in ("random", "shuffle"):
+        return f"play some {rest} music" if rest else "play some music"
+
+    # Default: if full arguments are e.g. "alexa muskaane jhoothi hain" or Hindi phrase
+    full = " ".join(args).strip()
+    return full
+
+
+def print_help() -> None:
+    """Display modern CLI help."""
+    print(
+        """\033[1;36mAlexa Spotify Terminal Controller\033[0m
+Control Spotify playback and search songs directly from the terminal.
+
+\033[1;33mUSAGE:\033[0m
+  alexa <command> [arguments...]
+  alexa <song name>
+
+\033[1;33mPLAYBACK COMMANDS:\033[0m
+  \033[1;32malexa play <song>\033[0m           Search and play a song (e.g. \033[3m'alexa play muskaane jhoothi hain'\033[0m)
+  \033[1;32malexa <song name>\033[0m           Direct song search shortcut without 'play'
+  \033[1;32malexa artist <artist>\033[0m       Play top tracks of an artist (e.g. \033[3m'alexa artist arijit singh'\033[0m)
+  \033[1;32malexa playlist <name>\033[0m       Play a public or personal playlist
+  \033[1;32malexa random [genre]\033[0m        Play random curated mix (hindi / english / auto)
+
+\033[1;33mCONTROLS:\033[0m
+  \033[1;32malexa pause\033[0m                 Pause playback
+  \033[1;32malexa resume\033[0m                Resume playback
+  \033[1;32malexa next\033[0m                  Skip to next track
+  \033[1;32malexa prev\033[0m                  Go back to previous track
+  \033[1;32malexa current\033[0m               Show currently playing song info
+  \033[1;32malexa vol <0-100|+10|-10>\033[0m  Adjust or set volume level
+
+\033[1;33mEXAMPLES:\033[0m
+  alexa play starboy
+  alexa muskaane jhoothi hain
+  alexa koi gaana baja do
+  alexa vol 80
+  alexa current
+"""
+    )
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """Main CLI entrypoint."""
+    if argv is None:
+        argv = sys.argv[1:]
+
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print_help()
+        return 0
+
+    command_text = format_command(argv)
+    if not command_text:
+        print_help()
+        return 1
+
+    # Try IPC communication first (active daemon)
+    res = send_ipc_command(command_text)
+
+    if res is None:
+        # Fallback to direct SpotifyController
+        res = execute_direct_fallback(command_text)
+
+    status = res.get("status", "ok")
+    msg = res.get("message", "")
+    track = res.get("track")
+
+    if status == "ok":
+        print(f"\033[1;32m▶ {msg}\033[0m")
+        if track and track.get("title"):
+            title = track.get("title")
+            artist = track.get("artist") or "Unknown Artist"
+            album = track.get("album") or ""
+            album_str = f" • {album}" if album else ""
+            print(f"  \033[1;37m♫ {title}\033[0m \033[90mby {artist}{album_str}\033[0m")
+        return 0
+    else:
+        print(f"\033[1;31m✖ {msg}\033[0m", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
