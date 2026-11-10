@@ -408,6 +408,32 @@ def test_fallback_song_search_intents(parser):
     assert res3.query == "tum hi ho"
 
 
+def test_hindi_devanagari_commands(parser):
+    # Test Whisper Hindi transcribed outputs
+    res1 = parser.parse("प्ले मुस्काने जोटी हैं")
+    assert res1.intent == IntentType.SEARCH_AND_PLAY
+    assert res1.query == "मुस्काने जोटी हैं"
+
+    res2 = parser.parse("प्ले मुस्काने जूटी हैं")
+    assert res2.intent == IntentType.SEARCH_AND_PLAY
+    assert res2.query == "मुस्काने जूटी हैं"
+
+    res3 = parser.parse("मुस्काने झूठी हैं बजाओ")
+    assert res3.intent == IntentType.SEARCH_AND_PLAY
+    assert res3.query == "मुस्काने झूठी हैं"
+
+    res4 = parser.parse("आलेक्सा अपने मुस्काने जोटी हैं")
+    assert res4.intent == IntentType.SEARCH_AND_PLAY
+    assert res4.query == "मुस्काने जोटी हैं"
+
+    res5 = parser.parse("रोको")
+    assert res5.intent == IntentType.PAUSE
+
+    res6 = parser.parse("बंद करो")
+    assert res6.intent == IntentType.PAUSE
+
+
+
 def test_playlist_intents(parser):
     test_cases = [
         ("play the playlist of arijit singh", "arijit singh"),

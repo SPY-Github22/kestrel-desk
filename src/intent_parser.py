@@ -7,6 +7,7 @@ without relying on any LLM or external cloud service.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Dict, Optional, Tuple
@@ -148,7 +149,8 @@ class IntentParser:
 
     # Leading prefixes to strip (wake words, pleasantries, conversational filler, acoustic artifacts)
     STRIP_PREFIXES_REGEX = re.compile(
-        r"^(?:(?:hey\s+|hi\s+|ok\s+)?alexa|please|can\s+you|could\s+you|would\s+you|spotify|just|the|a|an|to|and|uh|um|so)\s+",
+        r"^(?:(?:hey\s+|hi\s+|ok\s+)?alexa|please|can\s+you|could\s+you|would\s+you|spotify|just|the|a|an|to|and|uh|um|so"
+        r"|(?:हे\s+|अरे\s+|ओके\s+)?(?:आलेक्सा|एलेक्सा|अलेक्सा)|कृपया|जरा|अपने|अपना|अपनी)\s+",
         re.IGNORECASE,
     )
 
@@ -165,7 +167,11 @@ class IntentParser:
         cleaned = re.sub(r"\bwhat's\b", "what is", cleaned)
         cleaned = re.sub(r"\bit's\b", "it is", cleaned)
         cleaned = re.sub(r"\'s\b", "", cleaned)
-        cleaned = re.sub(r"[^\w\s%]", " ", cleaned)
+        # Strip punctuation while preserving Unicode letters, numbers, and combining vowel marks (matras)
+        cleaned = "".join(
+            c if (c == "%" or not (unicodedata.category(c).startswith("P") or unicodedata.category(c).startswith("S"))) else " "
+            for c in cleaned
+        )
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
 
         # Repeatedly strip leading prefixes
@@ -274,7 +280,8 @@ class IntentParser:
         if re.match(
             r"^(?:pause(?:\s+(?:the|this)?\s*(?:music|song|track|playback|audio|it|playing))?"
             r"|stop(?:\s+(?:the|this)?\s*(?:music|song|track|playback|audio|it|playing))?"
-            r"|halt|freeze|hold\s+on|shut\s+up|be\s+quiet|cut\s+(?:the\s+)?music|turn\s+off\s+(?:the\s+)?music)$",
+            r"|halt|freeze|hold\s+on|shut\s+up|be\s+quiet|cut\s+(?:the\s+)?music|turn\s+off\s+(?:the\s+)?music"
+            r"|रोको|रुक\s+जाओ|बंद\s+करो|पॉज\s+करो|पॉज|चुप|शांत)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.PAUSE, raw_text=raw_transcript)
@@ -496,9 +503,15 @@ class IntentParser:
         # Playback: Search & Play Specific Track / Artist
         # ---------------------------------------------------------------------
         search_match = re.match(
-            r"^(?:play\s+(?:song\s+|track\s+|some\s+|artist\s+)?|put\s+on\s+|listen\s+to\s+)(.+)$",
+            r"^(?:(?:play\s+(?:song\s+|track\s+|some\s+|artist\s+)?|put\s+on\s+|listen\s+to\s+|start\s+)"
+            r"|(?:प्ले|चलाओ|चला|लगाओ|लगा|बजाओ|बजा|सुनाओ|सुना)\s+(?:गाना\s+|गाने\s+|गीत\s+)?)(.+)$",
             normalized,
         )
+        if not search_match:
+            search_match = re.match(
+                r"^(.+?)\s+(?:गाना\s+|गाने\s+|गीत\s+)?(?:चलाओ|चला|बजाओ|बजा|लगाओ|लगा|सुनाओ|सुना|प्ले)(?:\s+(?:दो|दे|ना))?$",
+                normalized,
+            )
         if search_match:
             query = search_match.group(1).strip()
             # If the remainder isn't just generic words
