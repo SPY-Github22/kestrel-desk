@@ -29,6 +29,8 @@ class AlexaIPCServer:
         base_dir: Optional[str] = None,
         on_wake_requested: Optional[Callable[[], None]] = None,
         on_command_requested: Optional[Callable[[str], Optional[dict]]] = None,
+        on_toggle_enabled: Optional[Callable[[bool], None]] = None,
+        initial_enabled: bool = True,
     ) -> None:
         uid = os.getuid()
         runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}")
@@ -43,9 +45,11 @@ class AlexaIPCServer:
 
         self.on_wake_requested = on_wake_requested
         self.on_command_requested = on_command_requested
+        self.on_toggle_enabled = on_toggle_enabled
 
         self.current_state: str = "IDLE"
         self.current_text: str = ""
+        self.enabled: bool = initial_enabled
         self.last_update_time: float = time.time()
 
         self._clients: List[socket.socket] = []
@@ -115,15 +119,18 @@ class AlexaIPCServer:
             self._thread.join(timeout=1.0)
         logger.info("Alexa IPC Server stopped.")
 
-    def broadcast(self, state: str, text: str = "") -> None:
+    def broadcast(self, state: str, text: str = "", enabled: Optional[bool] = None) -> None:
         """Update state and broadcast JSON payload to all connected clients."""
         self.current_state = state
         self.current_text = text
+        if enabled is not None:
+            self.enabled = enabled
         self.last_update_time = time.time()
 
         payload = {
             "state": self.current_state,
             "text": self.current_text,
+            "enabled": self.enabled,
             "timestamp": self.last_update_time,
         }
         raw_data = (json.dumps(payload) + "\n").encode("utf-8")
@@ -153,6 +160,7 @@ class AlexaIPCServer:
         payload = {
             "state": self.current_state,
             "text": self.current_text,
+            "enabled": self.enabled,
             "timestamp": self.last_update_time,
         }
         try:
@@ -196,6 +204,7 @@ class AlexaIPCServer:
                                 {
                                     "state": self.current_state,
                                     "text": self.current_text,
+                                    "enabled": self.enabled,
                                     "timestamp": self.last_update_time,
                                 }
                             )
@@ -243,6 +252,20 @@ class AlexaIPCServer:
                             client_sock.sendall((json.dumps({"status": "ok", "message": "Wake triggered"}) + "\n").encode("utf-8"))
                         except OSError:
                             pass
+                elif action in ("toggle", "toggle_enabled"):
+                    new_state = not self.enabled
+                    if "value" in cmd and isinstance(cmd["value"], bool):
+                        new_state = cmd["value"]
+                    logger.info("Toggle enabled received from client: new_state=%s", new_state)
+                    self.enabled = new_state
+                    if self.on_toggle_enabled:
+                        self.on_toggle_enabled(new_state)
+                    self.broadcast(self.current_state, self.current_text, enabled=new_state)
+                    if client_sock:
+                        try:
+                            client_sock.sendall((json.dumps({"status": "ok", "enabled": new_state}) + "\n").encode("utf-8"))
+                        except OSError:
+                            pass
                 elif action in ("execute", "command"):
                     text = cmd.get("text", "").strip()
                     logger.info("Command execution received from client: '%s'", text)
@@ -264,6 +287,7 @@ class AlexaIPCServer:
                             "status": "ok",
                             "state": self.current_state,
                             "text": self.current_text,
+                            "enabled": self.enabled,
                             "timestamp": self.last_update_time,
                         }
                         try:

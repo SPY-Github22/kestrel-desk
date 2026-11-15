@@ -62,6 +62,8 @@ class MiniAlexaDaemon:
         self.ipc = AlexaIPCServer(
             on_wake_requested=self.trigger_manual_wake,
             on_command_requested=self.execute_terminal_command,
+            on_toggle_enabled=self.set_wake_word_enabled,
+            initial_enabled=True,
         )
 
         if self.lockscreen_monitor:
@@ -112,6 +114,9 @@ class MiniAlexaDaemon:
         self.voice_engine.set_wake_word_enabled(enabled)
         if self.tray and self.tray._wake_word_enabled != enabled:
             self.tray.set_wake_word_enabled(enabled)
+        if hasattr(self, "ipc") and self.ipc and self.ipc.enabled != enabled:
+            self.ipc.enabled = enabled
+            self.ipc.broadcast(self.ipc.current_state, self.ipc.current_text, enabled=enabled)
 
     def trigger_manual_wake(self) -> None:
         """Trigger wake word manually (e.g. from lockscreen UI click)."""
