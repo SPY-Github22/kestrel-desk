@@ -221,33 +221,41 @@ class IntentParser:
         # Easter Egg / Funny: Tell someone to shut up
         # ---------------------------------------------------------------------
         shut_up_match = re.match(
-            r"^(?:(?:tell|ask|say\s+to)\s+([a-zA-Z\u0900-\u097F]+)\s+(?:to\s+|please\s+)?(?:shut\s+up|be\s+quiet|keep\s+quiet|shut\s+the\s+(?:fuck\s+)?up)"
-            r"|(?:(?:तल|तेल|टेल|टैल|कहो|बोलो)\s+)?([a-zA-Z\u0900-\u097F]+)\s+(?:तो|को(?:\s+बोलो|\s+बोल)?|तू|टू)?\s*(?:श़टव|शाटाग|शट\s*अप|शट|चुप\s*हो\s*(?:जाओ|जाये)|चुप\s*रहो|चुप)"
-            r"|([a-zA-Z\u0900-\u097F]+)\s+(?:ko\s+bolo|ko\s+bol)\s+(?:chup\s+ho\s+jaye|chup\s+rahe|chup|shut\s+up))$",
+            r"^(?:"
+            r"(?:(?:tell|del|dell|tal|till|ask|say|say\s+to)\s+)?([a-zA-Z\u0900-\u097F]+)\s+(?:to\s+|please\s+)?(?:shut\s+up|be\s+quiet|keep\s+quiet|shut\s+the\s+(?:fuck\s+)?up)"
+            r"|(?:(?:तल|तेल|टेल|टैल|कहो|बोलो)\s+)?([a-zA-Z\u0900-\u097F]+)\s+(?:तो|को(?:\s+बोलो|\s+बोल)?|तू|टू)?\s*(?:शाटाग|श[\u093c]?ट[\u093c]?(?:व|ग|अप|\s*अप)?|चुप\s*हो\s*(?:जाओ|जाये)|चुप\s*रहो|चुप)"
+            r"|([a-zA-Z\u0900-\u097F]+)\s+(?:ko\s+bolo|ko\s+bol)\s+(?:chup\s+ho\s+jaye|chup\s+rahe|chup|shut\s+up)"
+            r")$",
             normalized,
         )
         if shut_up_match:
             name = (shut_up_match.group(1) or shut_up_match.group(2) or shut_up_match.group(3) or "").strip()
             name_lower = name.lower()
-            if name_lower in (
-                "pragnay",
-                "pranay",
-                "pragna",
-                "pragnai",
-                "progney",
-                "prugnay",
-                "pragnya",
-                "pragya",
-                "pregnant",
-                "pregnancy",
-                "pragmatic",
-                "fragment",
-                "fragrant",
-                "प्रगने",
-                "प्रग्नय",
-                "प्राग्नय",
-                "प्रणय",
-                "प्रज्ञा",
+            if (
+                name_lower in (
+                    "pragnay",
+                    "pranay",
+                    "pragna",
+                    "pragnai",
+                    "progney",
+                    "prugnay",
+                    "pragnya",
+                    "pragya",
+                    "pregnant",
+                    "pregnado",
+                    "pragnado",
+                    "pranado",
+                    "pregnancy",
+                    "pragmatic",
+                    "fragment",
+                    "fragrant",
+                    "प्रगने",
+                    "प्रग्नय",
+                    "प्राग्नय",
+                    "प्रणय",
+                    "प्रज्ञा",
+                )
+                or any(name_lower.startswith(p) for p in ("pragna", "pranay", "progne", "prugna", "pregnan", "pregnad", "pragya", "pragnya"))
             ):
                 target = "Pragnay"
             else:
