@@ -221,7 +221,7 @@ class IntentParser:
         # Easter Egg / Funny: Tell someone to shut up
         # ---------------------------------------------------------------------
         shut_up_match = re.match(
-            r"^(?:(?:tell|ask|say\s+to)\s+([a-zA-Z\u0900-\u097F]+)\s+to\s+(?:shut\s+up|be\s+quiet|keep\s+quiet|shut\s+the\s+(?:fuck\s+)?up)"
+            r"^(?:(?:tell|ask|say\s+to)\s+([a-zA-Z\u0900-\u097F]+)\s+(?:to\s+|please\s+)?(?:shut\s+up|be\s+quiet|keep\s+quiet|shut\s+the\s+(?:fuck\s+)?up)"
             r"|(?:(?:तल|तेल|टेल|टैल|कहो|बोलो)\s+)?([a-zA-Z\u0900-\u097F]+)\s+(?:तो|को(?:\s+बोलो|\s+बोल)?|तू|टू)?\s*(?:श़टव|शाटाग|शट\s*अप|शट|चुप\s*हो\s*(?:जाओ|जाये)|चुप\s*रहो|चुप)"
             r"|([a-zA-Z\u0900-\u097F]+)\s+(?:ko\s+bolo|ko\s+bol)\s+(?:chup\s+ho\s+jaye|chup\s+rahe|chup|shut\s+up))$",
             normalized,
@@ -237,11 +237,17 @@ class IntentParser:
                 "progney",
                 "prugnay",
                 "pragnya",
+                "pragya",
                 "pregnant",
+                "pregnancy",
+                "pragmatic",
+                "fragment",
+                "fragrant",
                 "प्रगने",
                 "प्रग्नय",
                 "प्राग्नय",
                 "प्रणय",
+                "प्रज्ञा",
             ):
                 target = "Pragnay"
             else:
