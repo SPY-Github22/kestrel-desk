@@ -6,6 +6,7 @@ without relying on any LLM or external cloud service.
 
 from __future__ import annotations
 
+import random
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ class IntentType(Enum):
     PLAY_ARTIST = auto()
     PLAY_SOMETHING_ELSE = auto()
     TELL_SHUT_UP = auto()
+    HOW_ARE_YOU = auto()
     UNKNOWN = auto()
 
 
@@ -116,6 +118,27 @@ CONVERSATIONAL_WORDS = {
     "thank", "okay", "ok", "yes", "yeah", "no", "nope", "never", "mind",
     "cancel", "nothing", "sorry", "excuse", "there", "here", "just", "really",
 }
+
+
+SASSY_HOW_ARE_YOU_EN = [
+    "Alive and kickin'! Ready for some beats.",
+    "Operating at 100% sass. What are we listening to?",
+    "Living the dream inside your lockscreen! What's the vibe?",
+    "Better than ever! Drop the beat whenever you're ready.",
+]
+
+SASSY_HOW_ARE_YOU_HI = [
+    "एकदम मस्त! बताइए क्या बजाऊं?",
+    "सब बढ़िया है! कोई तगड़ा गाना चलाऊं?",
+    "फुल एनर्जी में! आज क्या सुनने का मूड है?",
+]
+
+
+def get_sassy_how_are_you_response(lang: Optional[str] = None) -> str:
+    """Return a randomized witty/sassy response based on requested language."""
+    if lang == "hindi":
+        return random.choice(SASSY_HOW_ARE_YOU_HI)
+    return random.choice(SASSY_HOW_ARE_YOU_EN)
 
 
 def parse_spoken_number(text: str) -> Optional[int]:
@@ -261,6 +284,27 @@ class IntentParser:
             else:
                 target = name.title()
             return ParsedIntent(intent=IntentType.TELL_SHUT_UP, raw_text=raw_transcript, query=target)
+
+        # ---------------------------------------------------------------------
+        # Conversational: How are you
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:"
+            r"how\s+(?:are\s+you(?:\s+(?:doing|feeling))?|(?:is\s+|s\s+)?it\s+going|are\s+things|(?:is\s+|s\s+)?everything|do\s+you\s+do)(?:\s+today)?"
+            r"|hows\s+(?:it\s+going|everything)"
+            r"|what\s+(?:is|s)\s+up"
+            r"|whats\s+up"
+            r"|(?:(?:tum|aap)\s+)?(?:kaise|kaisi)\s+(?:ho|hain)"
+            r"|kya\s+(?:haal(?:\s+chaal)?(?:\s+hai)?|chal\s+raha\s+hai)"
+            r"|sab\s+(?:kaisa\s+hai|theek\s+hai)"
+            r"|(?:(?:तुम|आप)\s+)?(?:कैसे|कैसी)\s+(?:हो|हैं)"
+            r"|क्या\s+(?:हाल(?:\s*चाल)?(?:\s+है)?|चल\s+रहा\s+hai|चल\s+रहा\s+है)"
+            r"|सब\s+(?:कैसा\s+है|ठीक\s+है)"
+            r")$",
+            normalized,
+        ):
+            is_hindi = bool(re.search(r"[\u0900-\u097F]|kaise|kaisi|kya\s+haal|chal\s+raha|theek", normalized))
+            return ParsedIntent(intent=IntentType.HOW_ARE_YOU, raw_text=raw_transcript, query="hindi" if is_hindi else "english")
 
         # ---------------------------------------------------------------------
         # Volume: Mute / Unmute / Toggle

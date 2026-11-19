@@ -7,7 +7,7 @@ import pytest
 from PyQt6.QtWidgets import QApplication
 from src.circle_widget import CircleState
 from src.daemon import MiniAlexaDaemon
-from src.intent_parser import IntentParser
+from src.intent_parser import IntentParser, SASSY_HOW_ARE_YOU_EN, SASSY_HOW_ARE_YOU_HI
 from src.song_recognizer import RecognizedSong
 from src.spotify_controller import TrackInfo
 
@@ -392,6 +392,13 @@ def test_daemon_execute_terminal_command(mock_components):
     assert res_shut_up["message"] == "Shut up Pragnay"
     mock_tts.speak.assert_called_with("Shut up Pragnay", non_blocking=True)
 
+    # Test how are you command via terminal
+    res_how_are_you = daemon.execute_terminal_command("alexa how are you")
+    assert res_how_are_you["status"] == "ok"
+    assert res_how_are_you["intent"] == "HOW_ARE_YOU"
+    assert res_how_are_you["message"] in SASSY_HOW_ARE_YOU_EN
+    mock_tts.speak.assert_called_with(res_how_are_you["message"], non_blocking=True)
+
     # Test unknown command
     res_unknown = daemon.execute_terminal_command("xyz invalid utterance 123")
     assert res_unknown["status"] == "error"
@@ -407,6 +414,31 @@ def test_daemon_command_tell_shut_up_spoken(mock_components):
         state=CircleState.RESPONDING,
         duration_sec=4.0,
     )
+
+
+def test_daemon_command_how_are_you_spoken(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    # English query
+    daemon.process_command("alexa how are you")
+    spoken_en = mock_tts.speak.call_args[0][0]
+    assert spoken_en in SASSY_HOW_ARE_YOU_EN
+    mock_widget.show_status.assert_called_with(
+        spoken_en,
+        state=CircleState.RESPONDING,
+        duration_sec=4.0,
+    )
+
+    # Hindi query
+    daemon.process_command("अलेक्सा कैसे हो")
+    spoken_hi = mock_tts.speak.call_args[0][0]
+    assert spoken_hi in SASSY_HOW_ARE_YOU_HI
+    mock_widget.show_status.assert_called_with(
+        spoken_hi,
+        state=CircleState.RESPONDING,
+        duration_sec=4.0,
+    )
+
 
 
 

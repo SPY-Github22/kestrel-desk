@@ -606,3 +606,54 @@ def test_tell_shut_up_intents(parser):
         assert res.intent == IntentType.TELL_SHUT_UP, f"Failed for '{text}': got {res.intent}"
         assert res.query == expected_target, f"Failed target for '{text}': got {res.query}"
 
+
+def test_how_are_you_intents(parser):
+    # English phrasing
+    english_phrases = [
+        "how are you",
+        "alexa how are you",
+        "alexa, how are you doing?",
+        "how are you feeling",
+        "how are you today",
+        "how is it going",
+        "how's it going",
+        "hows it going",
+        "how are things",
+        "how is everything",
+        "how's everything",
+        "whats up",
+        "what's up",
+        "what is up",
+        "how do you do",
+    ]
+    for text in english_phrases:
+        res = parser.parse(text)
+        assert res.intent == IntentType.HOW_ARE_YOU, f"Failed for English '{text}': got {res.intent}"
+        assert res.query == "english", f"Expected 'english' lang for '{text}', got {res.query}"
+
+    # Hindi / Hinglish phrasing
+    hindi_phrases = [
+        "alexa kaise ho",
+        "kaisi ho",
+        "tum kaise ho",
+        "aap kaise ho",
+        "aap kaisi hain",
+        "kya haal hai",
+        "kya haal chaal hai",
+        "kya chal raha hai",
+        "sab theek hai",
+        "अलेक्सा कैसे हो",
+        "कैसी हो",
+        "आप कैसे हो",
+        "आप कैसी हैं",
+        "क्या हाल है",
+        "क्या हाल चाल है",
+        "क्या चल रहा है",
+        "सब ठीक है",
+    ]
+    for text in hindi_phrases:
+        res = parser.parse(text)
+        assert res.intent == IntentType.HOW_ARE_YOU, f"Failed for Hindi/Hinglish '{text}': got {res.intent}"
+        assert res.query == "hindi", f"Expected 'hindi' lang for '{text}', got {res.query}"
+
+

@@ -24,7 +24,7 @@ if _PROJECT_ROOT not in sys.path:
 from PyQt6.QtWidgets import QApplication
 
 from src.circle_widget import AlexaLockscreenWidget, CircleState
-from src.intent_parser import IntentParser, IntentType, ParsedIntent
+from src.intent_parser import IntentParser, IntentType, ParsedIntent, get_sassy_how_are_you_response
 from src.ipc_server import AlexaIPCServer
 from src.song_recognizer import SongRecognizer
 from src.spotify_controller import SpotifyController
@@ -377,6 +377,11 @@ class MiniAlexaDaemon:
             msg = f"Shut up {target}"
             self._notify(msg, CircleState.RESPONDING)
 
+        # 12d. Conversational: How are you
+        elif parsed.intent == IntentType.HOW_ARE_YOU:
+            msg = get_sassy_how_are_you_response(parsed.query)
+            self._notify(msg, CircleState.RESPONDING)
+
         # 13. Unrecognized command
         else:
             self._notify("Sorry, I didn't catch that", CircleState.IDLE)
@@ -479,6 +484,10 @@ class MiniAlexaDaemon:
         elif parsed.intent == IntentType.TELL_SHUT_UP:
             target = parsed.query or "Pragnay"
             status_msg = f"Shut up {target}"
+            self._notify(status_msg, CircleState.RESPONDING, speak=True)
+
+        elif parsed.intent == IntentType.HOW_ARE_YOU:
+            status_msg = get_sassy_how_are_you_response(parsed.query)
             self._notify(status_msg, CircleState.RESPONDING, speak=True)
 
         else:

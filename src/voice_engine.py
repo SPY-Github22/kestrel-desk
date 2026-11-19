@@ -111,13 +111,17 @@ class TTSFeedback:
             return False
 
         clean_text = text.strip()
-        cache_key = hashlib.md5(f"{self.voice}:{clean_text}".encode("utf-8")).hexdigest()
+        voice = self.voice
+        if re.search(r"[\u0900-\u097F]", clean_text) and not voice.startswith("hi-"):
+            voice = "hi-IN-SwaraNeural"
+
+        cache_key = hashlib.md5(f"{voice}:{clean_text}".encode("utf-8")).hexdigest()
         out_path = os.path.join(self.cache_dir, f"{cache_key}.mp3")
 
         # Synthesize into cache if not already present
         if not os.path.exists(out_path):
             async def _synth() -> None:
-                comm = edge_tts.Communicate(clean_text, self.voice)
+                comm = edge_tts.Communicate(clean_text, voice)
                 await comm.save(out_path)
 
             try:

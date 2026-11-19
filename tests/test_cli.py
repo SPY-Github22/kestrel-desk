@@ -100,6 +100,11 @@ def test_execute_direct_fallback():
         assert res["track"]["title"] == "Starboy"
         mock_spotify.search_and_play.assert_called_with("starboy")
 
+        res_how = execute_direct_fallback("how are you")
+        assert res_how["status"] == "ok"
+        assert res_how["intent"] == "HOW_ARE_YOU"
+        assert len(res_how["message"]) > 0
+
 
 def test_main_cli_help(capsys):
     ret = main(["--help"])

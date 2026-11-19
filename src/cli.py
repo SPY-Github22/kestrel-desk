@@ -64,7 +64,7 @@ def send_ipc_command(command_text: str, timeout: float = 3.0) -> Optional[Dict[s
 
 def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
     """Execute command directly via SpotifyController without daemon."""
-    from src.intent_parser import IntentParser, IntentType
+    from src.intent_parser import IntentParser, IntentType, get_sassy_how_are_you_response
     from src.spotify_controller import SpotifyController
 
     parser = IntentParser()
@@ -139,6 +139,9 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
     elif parsed.intent == IntentType.TELL_SHUT_UP:
         target = parsed.query or "Pragnay"
         msg = f"Shut up {target}"
+
+    elif parsed.intent == IntentType.HOW_ARE_YOU:
+        msg = get_sassy_how_are_you_response(parsed.query)
 
     else:
         # Default fallback: try playing the whole input string as a song search
