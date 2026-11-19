@@ -222,13 +222,27 @@ class IntentParser:
         # ---------------------------------------------------------------------
         shut_up_match = re.match(
             r"^(?:(?:tell|ask|say\s+to)\s+([a-zA-Z\u0900-\u097F]+)\s+to\s+(?:shut\s+up|be\s+quiet|keep\s+quiet|shut\s+the\s+(?:fuck\s+)?up)"
+            r"|(?:(?:तल|तेल|टेल|टैल|कहो|बोलो)\s+)?([a-zA-Z\u0900-\u097F]+)\s+(?:तो|को(?:\s+बोलो|\s+बोल)?|तू|टू)?\s*(?:श़टव|शाटाग|शट\s*अप|शट|चुप\s*हो\s*(?:जाओ|जाये)|चुप\s*रहो|चुप)"
             r"|([a-zA-Z\u0900-\u097F]+)\s+(?:ko\s+bolo|ko\s+bol)\s+(?:chup\s+ho\s+jaye|chup\s+rahe|chup|shut\s+up))$",
             normalized,
         )
         if shut_up_match:
-            name = (shut_up_match.group(1) or shut_up_match.group(2) or "").strip()
+            name = (shut_up_match.group(1) or shut_up_match.group(2) or shut_up_match.group(3) or "").strip()
             name_lower = name.lower()
-            if name_lower in ("pragnay", "pranay", "pragna", "pragnai", "progney", "prugnay", "pragnya", "प्रग्नय", "प्राग्नय", "प्रणय"):
+            if name_lower in (
+                "pragnay",
+                "pranay",
+                "pragna",
+                "pragnai",
+                "progney",
+                "prugnay",
+                "pragnya",
+                "pregnant",
+                "प्रगने",
+                "प्रग्नय",
+                "प्राग्नय",
+                "प्रणय",
+            ):
                 target = "Pragnay"
             else:
                 target = name.title()
