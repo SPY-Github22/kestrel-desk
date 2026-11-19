@@ -578,3 +578,23 @@ def test_explicit_search_and_song_commands(parser):
     res5 = parser.parse("believer")
     assert res5.intent == IntentType.SEARCH_AND_PLAY
     assert res5.query == "believer"
+
+
+def test_tell_shut_up_intents(parser):
+    # Test funny / easter egg: tell someone to shut up
+    phrases = [
+        ("alexa tell pragnay to shut up", "Pragnay"),
+        ("alexa, tell pragnay to shut up", "Pragnay"),
+        ("tell pragnay to shut up", "Pragnay"),
+        ("alexa tell pranay to shut up", "Pragnay"),
+        ("alexa tell pragnay to be quiet", "Pragnay"),
+        ("alexa tell pragnay to shut the fuck up", "Pragnay"),
+        ("pragnay ko bolo chup ho jaye", "Pragnay"),
+        ("tell bob to shut up", "Bob"),
+        ("tell alice to be quiet", "Alice"),
+    ]
+    for text, expected_target in phrases:
+        res = parser.parse(text)
+        assert res.intent == IntentType.TELL_SHUT_UP, f"Failed for '{text}': got {res.intent}"
+        assert res.query == expected_target, f"Failed target for '{text}': got {res.query}"
+

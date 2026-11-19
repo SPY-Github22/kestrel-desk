@@ -371,6 +371,12 @@ class MiniAlexaDaemon:
             else:
                 self._notify("Sorry, I couldn't recognize that song", CircleState.IDLE)
 
+        # 12c. Funny / Easter Egg: Tell someone to shut up
+        elif parsed.intent == IntentType.TELL_SHUT_UP:
+            target = parsed.query or "Pragnay"
+            msg = f"Shut up {target}"
+            self._notify(msg, CircleState.RESPONDING)
+
         # 13. Unrecognized command
         else:
             self._notify("Sorry, I didn't catch that", CircleState.IDLE)
@@ -469,6 +475,11 @@ class MiniAlexaDaemon:
             else:
                 status_msg = "Nothing is currently playing"
             self._notify(status_msg, CircleState.RESPONDING, speak=False)
+
+        elif parsed.intent == IntentType.TELL_SHUT_UP:
+            target = parsed.query or "Pragnay"
+            status_msg = f"Shut up {target}"
+            self._notify(status_msg, CircleState.RESPONDING, speak=True)
 
         else:
             status_msg = f"Command not recognized: {raw_command}"

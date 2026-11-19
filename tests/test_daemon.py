@@ -385,9 +385,29 @@ def test_daemon_execute_terminal_command(mock_components):
     assert res_status["intent"] == "WHAT_IS_PLAYING"
     assert res_status["track"]["title"] == "Bohemian Rhapsody"
 
+    # Test tell shut up command via terminal
+    res_shut_up = daemon.execute_terminal_command("tell pragnay to shut up")
+    assert res_shut_up["status"] == "ok"
+    assert res_shut_up["intent"] == "TELL_SHUT_UP"
+    assert res_shut_up["message"] == "Shut up Pragnay"
+    mock_tts.speak.assert_called_with("Shut up Pragnay", non_blocking=True)
+
     # Test unknown command
     res_unknown = daemon.execute_terminal_command("xyz invalid utterance 123")
     assert res_unknown["status"] == "error"
+
+
+def test_daemon_command_tell_shut_up_spoken(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    daemon.process_command("alexa tell pragnay to shut up")
+    mock_tts.speak.assert_called_with("Shut up Pragnay", non_blocking=True)
+    mock_widget.show_status.assert_called_with(
+        "Shut up Pragnay",
+        state=CircleState.RESPONDING,
+        duration_sec=4.0,
+    )
+
 
 
 

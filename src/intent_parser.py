@@ -38,6 +38,7 @@ class IntentType(Enum):
     RECOGNIZE_SONG = auto()
     PLAY_ARTIST = auto()
     PLAY_SOMETHING_ELSE = auto()
+    TELL_SHUT_UP = auto()
     UNKNOWN = auto()
 
 
@@ -215,6 +216,23 @@ class IntentParser:
             normalized,
         ):
             return ParsedIntent(intent=IntentType.WHAT_IS_PLAYING, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Easter Egg / Funny: Tell someone to shut up
+        # ---------------------------------------------------------------------
+        shut_up_match = re.match(
+            r"^(?:(?:tell|ask|say\s+to)\s+([a-zA-Z\u0900-\u097F]+)\s+to\s+(?:shut\s+up|be\s+quiet|keep\s+quiet|shut\s+the\s+(?:fuck\s+)?up)"
+            r"|([a-zA-Z\u0900-\u097F]+)\s+(?:ko\s+bolo|ko\s+bol)\s+(?:chup\s+ho\s+jaye|chup\s+rahe|chup|shut\s+up))$",
+            normalized,
+        )
+        if shut_up_match:
+            name = (shut_up_match.group(1) or shut_up_match.group(2) or "").strip()
+            name_lower = name.lower()
+            if name_lower in ("pragnay", "pranay", "pragna", "pragnai", "progney", "prugnay", "pragnya", "प्रग्नय", "प्राग्नय", "प्रणय"):
+                target = "Pragnay"
+            else:
+                target = name.title()
+            return ParsedIntent(intent=IntentType.TELL_SHUT_UP, raw_text=raw_transcript, query=target)
 
         # ---------------------------------------------------------------------
         # Volume: Mute / Unmute / Toggle

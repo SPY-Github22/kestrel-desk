@@ -136,6 +136,10 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
         else:
             msg = "Nothing is currently playing"
 
+    elif parsed.intent == IntentType.TELL_SHUT_UP:
+        target = parsed.query or "Pragnay"
+        msg = f"Shut up {target}"
+
     else:
         # Default fallback: try playing the whole input string as a song search
         success = spotify.search_and_play(command_text)
