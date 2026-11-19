@@ -46,6 +46,21 @@ class TTSFeedback:
     fallback to espeak-ng.
     """
 
+    PRONUNCIATION_OVERRIDES = {
+        r"\b[Pp]ragnay\b": "Prag-nay",
+        r"\b[Pp]ranay\b": "Prah-nay",
+    }
+
+    @classmethod
+    def format_spoken_text(cls, text: str) -> str:
+        """Apply phonetic overrides for names and words that TTS models mispronounce."""
+        import re
+
+        spoken = text
+        for pattern, replacement in cls.PRONUNCIATION_OVERRIDES.items():
+            spoken = re.sub(pattern, replacement, spoken)
+        return spoken
+
     def __init__(
         self,
         voice: str = "en-US-AriaNeural",
@@ -173,6 +188,7 @@ class TTSFeedback:
         if not text.strip():
             return False
 
+        spoken_text = self.format_spoken_text(text)
         is_neural = self.use_neural and any(tag in self.voice.lower() for tag in ["neural", "aria", "ava", "jenny"])
 
         if not is_neural and not self._espeak_binary:
@@ -191,13 +207,13 @@ class TTSFeedback:
             played = False
             if is_neural:
                 try:
-                    played = self._speak_neural(text)
+                    played = self._speak_neural(spoken_text)
                 except Exception as exc:
                     logger.debug("Neural TTS error: %s", exc)
 
             if not played and self._espeak_binary:
                 try:
-                    self._speak_espeak(text)
+                    self._speak_espeak(spoken_text)
                 except Exception as exc:
                     logger.error("espeak fallback error: %s", exc)
 

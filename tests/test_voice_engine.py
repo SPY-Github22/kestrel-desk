@@ -16,6 +16,13 @@ def test_tts_empty_or_no_binary():
     assert tts_no_bin.speak("hello") is False
 
 
+def test_tts_format_spoken_text():
+    assert TTSFeedback.format_spoken_text("Shut up Pragnay") == "Shut up Prag-nay"
+    assert TTSFeedback.format_spoken_text("pragnay is cool") == "Prag-nay is cool"
+    assert TTSFeedback.format_spoken_text("Hello Pranay") == "Hello Prah-nay"
+    assert TTSFeedback.format_spoken_text("Regular English words") == "Regular English words"
+
+
 def test_tts_speak_execution():
     tts = TTSFeedback(voice="en-us", speed=150, pitch=60, tts_binary="/usr/bin/espeak-ng")
     with patch("subprocess.Popen") as mock_popen:
