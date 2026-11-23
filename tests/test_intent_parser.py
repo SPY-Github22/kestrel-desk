@@ -579,6 +579,21 @@ def test_explicit_search_and_song_commands(parser):
     assert res5.intent == IntentType.SEARCH_AND_PLAY
     assert res5.query == "believer"
 
+    # Phonetic Whisper & Devanagari variations for Believer
+    for variant in [
+        "Play deliver",
+        "play deliver",
+        "deliver song",
+        "बिलीवर",
+        "ले बिलीवर",
+        "प्ले बिलीवर",
+        "प्ले करो बिलीवर",
+        "बिल्ली वर",
+    ]:
+        parsed = parser.parse(variant)
+        assert parsed.intent == IntentType.SEARCH_AND_PLAY, f"Failed intent for {variant}: {parsed.intent}"
+        assert parsed.query.lower() == "believer", f"Failed query for {variant}: {parsed.query}"
+
 
 def test_tell_shut_up_intents(parser):
     # Test funny / easter egg: tell someone to shut up

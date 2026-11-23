@@ -116,7 +116,7 @@ class SpotifyController:
             logger.error("Failed to launch Spotify executable: %s", exc)
             return False
 
-    def ensure_running(self, timeout_sec: float = 4.0) -> bool:
+    def ensure_running(self, timeout_sec: float = 12.0) -> bool:
         """Ensure Spotify is running, launching it if necessary and waiting for D-Bus."""
         if self.is_running():
             return True
@@ -127,9 +127,10 @@ class SpotifyController:
 
         start_time = time.monotonic()
         while (time.monotonic() - start_time) < timeout_sec:
-            time.sleep(0.3)
+            time.sleep(0.2)
             if self.is_running():
                 logger.info("Spotify client launched and connected on D-Bus.")
+                time.sleep(0.5)
                 self.minimize_window_async(delay_sec=1.0)
                 return True
 
@@ -662,11 +663,15 @@ class SpotifyController:
                     return f"spotify:track:{matches[0]}"
 
                 # If no direct track, check if a themed playlist matching the query was found
+                # (Ignore generic algorithmic/regional chart playlists that appear on search sidebars)
                 playlist_matches = re.findall(r"open\.spotify\.com/playlist/([a-zA-Z0-9]{22})", html)
                 if playlist_matches:
-                    first_track = self.get_playlist_first_track(f"spotify:playlist:{playlist_matches[0]}")
-                    if first_track:
-                        return first_track
+                    generic_charts = {"37i9dQZEVXbLZ52XmnySJg", "37i9dQZEVXbMDoHDwVN2tF", "37i9dQZF1DXcBWIGoYBM5M"}
+                    candidates = [p for p in playlist_matches if p not in generic_charts]
+                    if candidates:
+                        first_track = self.get_playlist_first_track(f"spotify:playlist:{candidates[0]}")
+                        if first_track:
+                            return first_track
         except Exception as exc:
             logger.debug("Public track resolver error for '%s': %s", query, exc)
 

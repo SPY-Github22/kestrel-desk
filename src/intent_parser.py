@@ -101,6 +101,20 @@ PHONETIC_SONG_CORRECTIONS: Dict[str, str] = {
     "channa mere ya": "Channa Mereya",
     "channa mereya": "Channa Mereya",
     "kesariya song": "Kesariya",
+    "deliver": "Believer",
+    "deliver song": "Believer",
+    "the deliver": "Believer",
+    "बिलीवर": "Believer",
+    "बिलीवर गाना": "Believer",
+    "बिल्ली वर": "Believer",
+    "दिलिवर": "Believer",
+    "दिलिवर गाना": "Believer",
+    "स्टारबॉय": "Starboy",
+    "स्टार बॉय": "Starboy",
+    "शेप ऑफ यू": "Shape of You",
+    "शेप ऑफ़ यू": "Shape of You",
+    "फेडेड": "Faded",
+    "परफेक्ट": "Perfect",
 }
 
 
@@ -600,7 +614,7 @@ class IntentParser:
         # ---------------------------------------------------------------------
         search_match = re.match(
             r"^(?:(?:play\s+(?:song\s+|track\s+|some\s+|artist\s+)?|put\s+on\s+|listen\s+to\s+|start\s+)"
-            r"|(?:प्ले|चलाओ|चला|लगाओ|लगा|बजाओ|बजा|सुनाओ|सुना)\s+(?:गाना\s+|गाने\s+|गीत\s+)?)(.+)$",
+            r"|(?:प्ले\s+करो|प्ले|चलाओ|चला|लगाओ|लगा|बजाओ|बजा|सुनाओ|सुना|ले)\s+(?:गाना\s+|गाने\s+|गीत\s+)?)(.+)$",
             normalized,
         )
         if not search_match:
