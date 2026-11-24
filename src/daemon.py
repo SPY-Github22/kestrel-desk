@@ -24,6 +24,7 @@ if _PROJECT_ROOT not in sys.path:
 from PyQt6.QtWidgets import QApplication
 
 from src.circle_widget import AlexaLockscreenWidget, CircleState
+from src.desktop_controller import DesktopController
 from src.intent_parser import IntentParser, IntentType, ParsedIntent, get_sassy_how_are_you_response
 from src.ipc_server import AlexaIPCServer
 from src.song_recognizer import SongRecognizer
@@ -46,10 +47,12 @@ class MiniAlexaDaemon:
         tray_icon: Optional[MiniAlexaTrayIcon] = None,
         lockscreen_monitor: Optional[LockscreenMonitor] = None,
         song_recognizer: Optional[SongRecognizer] = None,
+        desktop_controller: Optional[DesktopController] = None,
         model_path: Optional[str] = None,
         enable_tts: bool = True,
     ) -> None:
         self.spotify = spotify_controller or SpotifyController()
+        self.desktop = desktop_controller or DesktopController()
         self.parser = intent_parser or IntentParser()
         self.tts = tts or TTSFeedback()
         self.widget = widget
@@ -57,6 +60,8 @@ class MiniAlexaDaemon:
         self.lockscreen_monitor = lockscreen_monitor
         self.enable_tts = enable_tts
         self._was_playing_before_wake = False
+        self.is_dictating: bool = False
+        self._last_dictation_time: float = 0.0
 
         # Initialize real-time IPC server for Quickshell lockscreen widget
         self.ipc = AlexaIPCServer(
@@ -188,6 +193,19 @@ class MiniAlexaDaemon:
     def on_listening_timeout(self) -> None:
         """Triggered if user stopped speaking or remained silent."""
         logger.info("Listening window timed out without valid speech.")
+
+        if self.is_dictating:
+            now = time.monotonic()
+            if self._last_dictation_time and (now - self._last_dictation_time) > 20.0:
+                logger.info("Dictation timed out after 20s of silence.")
+                self.is_dictating = False
+                self._notify("Dictation stopped due to silence.", CircleState.IDLE)
+                return
+            # Keep recording window active during continuous dictation
+            logger.debug("Dictation active: re-arming recording window.")
+            self.voice_engine._trigger_wake()
+            return
+
         self.ipc.broadcast("IDLE", "")
         # Resume playback if we paused for wake word
         if self._was_playing_before_wake:
@@ -219,7 +237,26 @@ class MiniAlexaDaemon:
         ).start()
 
     def process_command(self, raw_transcript: str) -> None:
-        """Parse spoken command and dispatch actions to Spotify and Audio controls."""
+        """Parse spoken command and dispatch actions to Spotify, Desktop and Audio controls."""
+        # Dictation mode: continuously stream recognized speech to active window
+        if self.is_dictating:
+            parsed: ParsedIntent = self.parser.parse(raw_transcript)
+            if parsed.intent == IntentType.STOP_DICTATION:
+                self.is_dictating = False
+                self._notify("Dictation stopped.", CircleState.RESPONDING)
+                return
+
+            text_to_type = parsed.query if parsed.intent == IntentType.TYPE_TEXT else raw_transcript
+            if text_to_type:
+                logger.info("Dictating text to active window: '%s'", text_to_type)
+                self.desktop.type_text(text_to_type)
+                self._last_dictation_time = time.monotonic()
+                self._notify(f"Typed: {text_to_type}", CircleState.RESPONDING, speak=False)
+
+            time.sleep(0.1)
+            self.voice_engine._trigger_wake()
+            return
+
         parsed: ParsedIntent = self.parser.parse(raw_transcript)
         logger.info("Parsed intent: %s (query=%s, value=%s)", parsed.intent.name, parsed.query, parsed.value)
 
@@ -382,6 +419,35 @@ class MiniAlexaDaemon:
             msg = get_sassy_how_are_you_response(parsed.query)
             self._notify(msg, CircleState.RESPONDING)
 
+        # 12e. Desktop Automation: Open Notepad
+        elif parsed.intent == IntentType.OPEN_NOTEPAD:
+            success = self.desktop.launch_notepad()
+            msg = "Opening Notepad" if success else "Failed to open notepad"
+            self._notify(msg, CircleState.RESPONDING)
+
+        # 12f. Desktop Automation: Type Text (Single-shot)
+        elif parsed.intent == IntentType.TYPE_TEXT:
+            text = parsed.query or ""
+            if text:
+                logger.info("Single-shot typing text to active window: '%s'", text)
+                self.desktop.type_text(text)
+                self._notify(f"Typed: {text}", CircleState.RESPONDING, speak=False)
+            else:
+                self._notify("Nothing to type", CircleState.IDLE)
+
+        # 12g. Desktop Automation: Start / Stop Continuous Dictation
+        elif parsed.intent == IntentType.START_DICTATION:
+            self.is_dictating = True
+            self._last_dictation_time = time.monotonic()
+            msg = "Dictation started. Speak freely, or say 'stop typing' when done."
+            self._notify(msg, CircleState.RESPONDING)
+            time.sleep(0.5)
+            self.voice_engine._trigger_wake()
+
+        elif parsed.intent == IntentType.STOP_DICTATION:
+            self.is_dictating = False
+            self._notify("Dictation stopped.", CircleState.RESPONDING)
+
         # 13. Unrecognized command
         else:
             self._notify("Sorry, I didn't catch that", CircleState.IDLE)
@@ -489,6 +555,32 @@ class MiniAlexaDaemon:
         elif parsed.intent == IntentType.HOW_ARE_YOU:
             status_msg = get_sassy_how_are_you_response(parsed.query)
             self._notify(status_msg, CircleState.RESPONDING, speak=True)
+
+        elif parsed.intent == IntentType.OPEN_NOTEPAD:
+            success = self.desktop.launch_notepad()
+            status_msg = "Opening Notepad" if success else "Failed to open notepad"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+
+        elif parsed.intent == IntentType.TYPE_TEXT:
+            text = parsed.query or ""
+            if text:
+                self.desktop.type_text(text)
+                status_msg = f"Typed: {text}"
+            else:
+                status_msg = "Nothing to type"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+
+        elif parsed.intent == IntentType.START_DICTATION:
+            self.is_dictating = True
+            self._last_dictation_time = time.monotonic()
+            status_msg = "Dictation started"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+            self.voice_engine._trigger_wake()
+
+        elif parsed.intent == IntentType.STOP_DICTATION:
+            self.is_dictating = False
+            status_msg = "Dictation stopped"
+            self._notify(status_msg, CircleState.RESPONDING, speak=False)
 
         else:
             status_msg = f"Command not recognized: {raw_command}"

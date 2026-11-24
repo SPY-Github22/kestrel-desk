@@ -46,6 +46,9 @@ def test_format_command_mappings():
     assert format_command(["playlist", "bollywood", "top", "50"]) == "play playlist bollywood top 50"
     assert format_command(["random"]) == "play some music"
     assert format_command(["random", "hindi"]) == "play some hindi music"
+    assert format_command(["notepad"]) == "open notepad"
+    assert format_command(["kwrite"]) == "open notepad"
+    assert format_command(["type", "hello", "world"]) == "type hello world"
 
     # Direct song / raw utterance
     assert format_command(["kesariya"]) == "kesariya"
@@ -104,6 +107,16 @@ def test_execute_direct_fallback():
         assert res_how["status"] == "ok"
         assert res_how["intent"] == "HOW_ARE_YOU"
         assert len(res_how["message"]) > 0
+
+        with patch("src.desktop_controller.DesktopController.launch_notepad", return_value=True), \
+             patch("src.desktop_controller.DesktopController.type_text", return_value=True):
+            res_np = execute_direct_fallback("open notepad")
+            assert res_np["intent"] == "OPEN_NOTEPAD"
+            assert res_np["status"] == "ok"
+
+            res_type = execute_direct_fallback("type quick test")
+            assert res_type["intent"] == "TYPE_TEXT"
+            assert res_type["status"] == "ok"
 
 
 def test_main_cli_help(capsys):

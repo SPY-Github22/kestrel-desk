@@ -143,6 +143,21 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
     elif parsed.intent == IntentType.HOW_ARE_YOU:
         msg = get_sassy_how_are_you_response(parsed.query)
 
+    elif parsed.intent == IntentType.OPEN_NOTEPAD:
+        from src.desktop_controller import DesktopController
+        dt = DesktopController()
+        success = dt.launch_notepad()
+        msg = "Opening Notepad" if success else "Failed to open notepad"
+
+    elif parsed.intent == IntentType.TYPE_TEXT:
+        from src.desktop_controller import DesktopController
+        dt = DesktopController()
+        dt.type_text(parsed.query or "")
+        msg = f"Typed: {parsed.query}"
+
+    elif parsed.intent in (IntentType.START_DICTATION, IntentType.STOP_DICTATION):
+        msg = "Dictation mode requires the Mini Alexa daemon running."
+
     else:
         # Default fallback: try playing the whole input string as a song search
         success = spotify.search_and_play(command_text)
@@ -202,6 +217,10 @@ def format_command(args: List[str]) -> str:
         return f"play playlist {rest}" if rest else "play playlist"
     if first in ("random", "shuffle"):
         return f"play some {rest} music" if rest else "play some music"
+    if first in ("notepad", "kwrite", "editor"):
+        return "open notepad"
+    if first == "type":
+        return f"type {rest}"
 
     # Default: if full arguments are e.g. "alexa muskaane jhoothi hain" or Hindi phrase
     full = " ".join(args).strip()

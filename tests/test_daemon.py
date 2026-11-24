@@ -35,9 +35,11 @@ def mock_components(qapp):
 
     mock_tts = MagicMock()
     mock_widget = MagicMock()
+    mock_desktop = MagicMock()
 
     daemon = MiniAlexaDaemon(
         spotify_controller=mock_spotify,
+        desktop_controller=mock_desktop,
         intent_parser=IntentParser(),
         tts=mock_tts,
         widget=mock_widget,
@@ -399,6 +401,18 @@ def test_daemon_execute_terminal_command(mock_components):
     assert res_how_are_you["message"] in SASSY_HOW_ARE_YOU_EN
     mock_tts.speak.assert_called_with(res_how_are_you["message"], non_blocking=True)
 
+    # Test open notepad via terminal
+    res_notepad = daemon.execute_terminal_command("open notepad")
+    assert res_notepad["status"] == "ok"
+    assert res_notepad["intent"] == "OPEN_NOTEPAD"
+    daemon.desktop.launch_notepad.assert_called_once()
+
+    # Test type text via terminal
+    res_type = daemon.execute_terminal_command("type hello world")
+    assert res_type["status"] == "ok"
+    assert res_type["intent"] == "TYPE_TEXT"
+    daemon.desktop.type_text.assert_called_with("hello world")
+
     # Test unknown command
     res_unknown = daemon.execute_terminal_command("xyz invalid utterance 123")
     assert res_unknown["status"] == "error"
@@ -438,6 +452,62 @@ def test_daemon_command_how_are_you_spoken(mock_components):
         state=CircleState.RESPONDING,
         duration_sec=4.0,
     )
+
+
+def test_daemon_command_open_notepad_spoken(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    daemon.process_command("alexa open notepad")
+    daemon.desktop.launch_notepad.assert_called_once()
+    mock_widget.show_status.assert_called_with(
+        "Opening Notepad",
+        state=CircleState.RESPONDING,
+        duration_sec=4.0,
+    )
+
+
+def test_daemon_command_type_text_spoken(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    daemon.process_command("alexa type meeting notes for tomorrow")
+    daemon.desktop.type_text.assert_called_with("meeting notes for tomorrow")
+    mock_widget.show_status.assert_called_with(
+        "Typed: meeting notes for tomorrow",
+        state=CircleState.RESPONDING,
+        duration_sec=4.0,
+    )
+
+
+def test_daemon_continuous_dictation(mock_components):
+    daemon, mock_spotify, mock_tts, mock_widget = mock_components
+
+    # 1. Start dictation
+    daemon.process_command("alexa start typing")
+    assert daemon.is_dictating is True
+    mock_widget.show_status.assert_called_with(
+        "Dictation started. Speak freely, or say 'stop typing' when done.",
+        state=CircleState.RESPONDING,
+        duration_sec=4.0,
+    )
+
+    # 2. Spoken phrases while dictating
+    daemon.process_command("this is sentence number one")
+    daemon.desktop.type_text.assert_called_with("this is sentence number one")
+    assert daemon.is_dictating is True
+
+    daemon.process_command("and here is sentence number two")
+    daemon.desktop.type_text.assert_called_with("and here is sentence number two")
+    assert daemon.is_dictating is True
+
+    # 3. Stop dictation
+    daemon.process_command("stop typing")
+    assert daemon.is_dictating is False
+    mock_widget.show_status.assert_called_with(
+        "Dictation stopped.",
+        state=CircleState.RESPONDING,
+        duration_sec=4.0,
+    )
+
 
 
 

@@ -672,3 +672,55 @@ def test_how_are_you_intents(parser):
         assert res.query == "hindi", f"Expected 'hindi' lang for '{text}', got {res.query}"
 
 
+def test_desktop_and_typing_intents(parser):
+    # Open Notepad
+    for phrase in [
+        "open notepad",
+        "alexa open notepad",
+        "launch notepad",
+        "open text editor",
+        "open kwrite",
+        "notepad kholo",
+        "नोटपैड खोलो",
+    ]:
+        res = parser.parse(phrase)
+        assert res.intent == IntentType.OPEN_NOTEPAD, f"Failed for '{phrase}': got {res.intent}"
+
+    # Start Dictation
+    for phrase in [
+        "start typing",
+        "alexa start typing",
+        "start dictation",
+        "dictation mode",
+        "टाइपिंग शुरू करो",
+    ]:
+        res = parser.parse(phrase)
+        assert res.intent == IntentType.START_DICTATION, f"Failed for '{phrase}': got {res.intent}"
+
+    # Stop Dictation
+    for phrase in [
+        "stop typing",
+        "alexa stop typing",
+        "stop dictation",
+        "done typing",
+        "exit dictation",
+        "टाइपिंग बंद करो",
+    ]:
+        res = parser.parse(phrase)
+        assert res.intent == IntentType.STOP_DICTATION, f"Failed for '{phrase}': got {res.intent}"
+
+    # Type Specific Text
+    typing_tests = [
+        ("type hello world", "hello world"),
+        ("alexa type something something", "something something"),
+        ("write this is a test", "this is a test"),
+        ("type out Meeting with John at 3 PM", "Meeting with John at 3 PM"),
+        ("टाइप करो नमस्ते", "नमस्ते"),
+    ]
+    for phrase, expected_text in typing_tests:
+        res = parser.parse(phrase)
+        assert res.intent == IntentType.TYPE_TEXT, f"Failed intent for '{phrase}': got {res.intent}"
+        assert res.query == expected_text, f"Failed text for '{phrase}': expected '{expected_text}', got '{res.query}'"
+
+
+

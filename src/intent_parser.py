@@ -41,6 +41,10 @@ class IntentType(Enum):
     PLAY_SOMETHING_ELSE = auto()
     TELL_SHUT_UP = auto()
     HOW_ARE_YOU = auto()
+    OPEN_NOTEPAD = auto()
+    TYPE_TEXT = auto()
+    START_DICTATION = auto()
+    STOP_DICTATION = auto()
     UNKNOWN = auto()
 
 
@@ -319,6 +323,53 @@ class IntentParser:
         ):
             is_hindi = bool(re.search(r"[\u0900-\u097F]|kaise|kaisi|kya\s+haal|chal\s+raha|theek", normalized))
             return ParsedIntent(intent=IntentType.HOW_ARE_YOU, raw_text=raw_transcript, query="hindi" if is_hindi else "english")
+
+        # ---------------------------------------------------------------------
+        # Desktop & Text Automation: Open Notepad
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:(?:open|launch|start)\s+(?:notepad|text\s+editor|kwrite|editor)"
+            r"|notepad\s+(?:open\s+karo|kholo)"
+            r"|(?:नोटपैड|टेक्स्ट\s+एडिटर)\s*(?:खोलो|ओपन\s*करो))$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.OPEN_NOTEPAD, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Desktop & Text Automation: Start / Stop Continuous Dictation Mode
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:(?:start|begin|turn\s+on)\s+(?:typing|dictation)(?:\s+mode)?"
+            r"|dictation\s+mode"
+            r"|(?:टाइपिंग|डिक्टेशन)\s*शुरू\s*करो)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.START_DICTATION, raw_text=raw_transcript)
+
+        if re.match(
+            r"^(?:(?:stop|finish|done|exit|turn\s+off)\s+(?:typing|dictation)(?:\s+mode)?"
+            r"|stop\s+typing|done\s+typing"
+            r"|(?:टाइपिंग|डिक्टेशन)\s*(?:बंद\s*करो|खत्म\s*करो))$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.STOP_DICTATION, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Desktop & Text Automation: Type Specific Text (Single-shot)
+        # ---------------------------------------------------------------------
+        type_match = re.match(
+            r"^(?:type(?:\s+out|\s+this|\s+down)?\s+|write(?:\s+out|\s+down)?\s+"
+            r"|(?:टाइप\s+करो|लिखो)\s+)(.+)$",
+            normalized,
+        )
+        if type_match:
+            raw_match = re.search(
+                r"\b(?:type(?:\s+out|\s+this|\s+down)?|write(?:\s+out|\s+down)?|टाइप\s+करो|लिखो)\s+(.+)$",
+                raw_transcript,
+                re.IGNORECASE,
+            )
+            text_to_type = (raw_match.group(1) if raw_match else type_match.group(1)).strip()
+            return ParsedIntent(intent=IntentType.TYPE_TEXT, raw_text=raw_transcript, query=text_to_type)
 
         # ---------------------------------------------------------------------
         # Volume: Mute / Unmute / Toggle
