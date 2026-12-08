@@ -1,0 +1,505 @@
+"""Universal Desktop, Application, Window, and KDE System Controller for Mini Alexa.
+
+Provides zero-LLM, CPU-only (< 20 ms) desktop superpowers on KDE Plasma Wayland:
+- Dynamic `.desktop` app indexing & launching (any installed GUI app)
+- KWin window actions (focus, minimize, maximize, restore, snap left/right, close)
+- Display brightness & Night Light controls via KDE PowerDevil / KWin D-Bus
+- Battery status, system resource stats, date/time, screen lock, & screenshots
+"""
+
+from __future__ import annotations
+
+import configparser
+import datetime
+import difflib
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import subprocess
+from dataclasses import dataclass
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from src.screen_locator import APP_SIGNATURES, KWinWindowProvider, ScreenLocator, ScreenQuery, WindowInfo
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class DesktopAppEntry:
+    """Indexed desktop application entry parsed from a `.desktop` file."""
+
+    desktop_id: str
+    name: str
+    exec_cmd: str
+    generic_name: str = ""
+    keywords: Tuple[str, ...] = ()
+
+
+CURATED_DESKTOP_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "notepad": ("org.kde.kwrite", "kwrite", "org.kde.kate", "kate", "gedit"),
+    "text editor": ("org.kde.kwrite", "kwrite", "org.kde.kate", "kate"),
+    "editor": ("org.kde.kwrite", "kwrite", "org.kde.kate", "kate"),
+    "browser": ("firefox", "google-chrome", "chromium"),
+    "firefox": ("firefox", "firefox-esr", "org.mozilla.firefox"),
+    "chrome": ("google-chrome", "chromium", "chromium-browser"),
+    "google chrome": ("google-chrome", "chromium"),
+    "files": ("org.kde.dolphin", "dolphin", "org.gnome.Nautilus", "thunar"),
+    "file manager": ("org.kde.dolphin", "dolphin", "thunar"),
+    "dolphin": ("org.kde.dolphin", "dolphin"),
+    "terminal": ("kitty", "org.kde.konsole", "konsole", "alacritty"),
+    "kitty": ("kitty",),
+    "konsole": ("org.kde.konsole", "konsole"),
+    "calculator": ("org.kde.kcalc", "kcalc", "org.gnome.Calculator"),
+    "settings": ("systemsettings", "org.kde.systemsettings"),
+    "system settings": ("systemsettings", "org.kde.systemsettings"),
+    "vscode": ("code", "code-oss", "vscodium"),
+    "vs code": ("code", "code-oss", "vscodium"),
+    "spotify": ("spotify", "spotify-launcher"),
+}
+
+
+def index_desktop_applications(search_dirs: Optional[List[str]] = None) -> Dict[str, DesktopAppEntry]:
+    """Scan standard `.desktop` application directories into a lowercase lookup index."""
+    dirs = search_dirs or [
+        os.path.expanduser("~/.local/share/applications"),
+        "/usr/share/applications",
+        "/usr/local/share/applications",
+    ]
+    index: Dict[str, DesktopAppEntry] = {}
+
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        try:
+            filenames = sorted(os.listdir(d))
+        except OSError:
+            continue
+
+        for fname in filenames:
+            if not fname.endswith(".desktop"):
+                continue
+            full_path = os.path.join(d, fname)
+            if not os.path.isfile(full_path):
+                continue
+
+            parser = configparser.ConfigParser(interpolation=None)
+            try:
+                parser.read(full_path, encoding="utf-8")
+            except Exception:
+                continue
+
+            if not parser.has_section("Desktop Entry"):
+                continue
+            sec = parser["Desktop Entry"]
+            if sec.get("Type", "").strip() != "Application":
+                continue
+            if sec.get("NoDisplay", "").strip().lower() == "true":
+                continue
+            if sec.get("Hidden", "").strip().lower() == "true":
+                continue
+
+            desktop_id = fname[:-8]  # strip '.desktop'
+            name = sec.get("Name", "").strip()
+            exec_cmd = sec.get("Exec", "").strip()
+            if not name or not exec_cmd:
+                continue
+
+            generic_name = sec.get("GenericName", "").strip()
+            kw_raw = sec.get("Keywords", "").strip()
+            keywords = tuple(k.strip().lower() for k in kw_raw.split(";") if k.strip())
+
+            entry = DesktopAppEntry(
+                desktop_id=desktop_id,
+                name=name,
+                exec_cmd=exec_cmd,
+                generic_name=generic_name,
+                keywords=keywords,
+            )
+            index.setdefault(desktop_id.lower(), entry)
+            short_id = desktop_id.split(".")[-1].lower()
+            if short_id:
+                index.setdefault(short_id, entry)
+            index.setdefault(name.lower(), entry)
+            if generic_name and len(generic_name) > 2:
+                index.setdefault(generic_name.lower(), entry)
+
+    return index
+
+
+def _clean_desktop_exec(exec_line: str) -> List[str]:
+    """Convert a `.desktop` Exec string into a safe subprocess argv list."""
+    # Remove XDG desktop field codes (%u, %U, %f, %F, %i, %c, %k, etc.)
+    cleaned = re.sub(r"%[a-zA-Z]", "", exec_line).strip()
+    try:
+        tokens = shlex.split(cleaned)
+    except ValueError:
+        tokens = cleaned.split()
+    return [t for t in tokens if t]
+
+
+class SystemController:
+    """Executes deterministic desktop, app launch, window, and hardware commands."""
+
+    def __init__(
+        self,
+        kwin_provider: Optional[KWinWindowProvider] = None,
+        screen_locator: Optional[ScreenLocator] = None,
+        app_dirs: Optional[List[str]] = None,
+        qdbus_runner: Optional[Callable[[List[str]], Tuple[int, str]]] = None,
+        popen_runner: Optional[Callable[..., Any]] = None,
+    ) -> None:
+        self._provider = kwin_provider or KWinWindowProvider()
+        self._locator = screen_locator or ScreenLocator(kwin_provider=self._provider)
+        self._apps = index_desktop_applications(app_dirs)
+        self._qdbus = qdbus_runner or self._default_qdbus
+        self._popen = popen_runner or subprocess.Popen
+
+    @staticmethod
+    def _default_qdbus(args: List[str]) -> Tuple[int, str]:
+        try:
+            proc = subprocess.run(
+                args,
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            return proc.returncode, (proc.stdout or "").strip()
+        except Exception as exc:
+            logger.debug("Command %s failed: %s", args, exc)
+            return 1, ""
+
+    def list_known_app_names(self) -> List[str]:
+        """Return unique searchable lowercase names for slot extraction."""
+        names = set(CURATED_DESKTOP_ALIASES.keys())
+        names.update(self._apps.keys())
+        return sorted(names)
+
+    # ------------------------------------------------------------------
+    # Universal Application Launching
+    # ------------------------------------------------------------------
+    def resolve_desktop_entry(self, app_query: str) -> Optional[DesktopAppEntry]:
+        """Resolve a user-spoken app name into a DesktopAppEntry."""
+        q = re.sub(r"^(?:the|my|app|application)\s+", "", (app_query or "").strip().lower()).strip()
+        if not q:
+            return None
+
+        # 1. Curated preference list first (e.g., notepad -> kwrite)
+        if q in CURATED_DESKTOP_ALIASES:
+            for candidate_id in CURATED_DESKTOP_ALIASES[q]:
+                entry = self._apps.get(candidate_id.lower())
+                if entry is not None:
+                    return entry
+
+        # 2. Exact desktop_id or display name match
+        if q in self._apps:
+            return self._apps[q]
+
+        # 3. Substring / prefix match against indexed apps
+        for key, entry in self._apps.items():
+            if q == entry.desktop_id.lower() or key.startswith(f"{q} ") or f" {q}" in key:
+                return entry
+
+        # 4. Fuzzy close match for speech-to-text spelling drift
+        if len(q) >= 4:
+            matches = difflib.get_close_matches(q, list(self._apps.keys()), n=1, cutoff=0.62)
+            if matches:
+                return self._apps[matches[0]]
+
+        return None
+
+    def open_app(self, app_query: str) -> Tuple[bool, str]:
+        """Launch any installed Linux GUI application without blocking."""
+        entry = self.resolve_desktop_entry(app_query)
+        if entry is not None:
+            if shutil.which("gtk-launch"):
+                try:
+                    self._popen(
+                        ["gtk-launch", f"{entry.desktop_id}.desktop"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return True, f"Opening {entry.name}."
+                except Exception as exc:
+                    logger.debug("gtk-launch failed for %s: %s", entry.desktop_id, exc)
+
+            argv = _clean_desktop_exec(entry.exec_cmd)
+            if argv and shutil.which(argv[0]):
+                try:
+                    self._popen(
+                        argv,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return True, f"Opening {entry.name}."
+                except Exception as exc:
+                    logger.debug("Direct exec failed for %s: %s", argv, exc)
+
+        # Fallback: direct binary name on PATH (e.g. 'htop', 'kitty')
+        clean_bin = (app_query or "").strip().lower().replace(" ", "")
+        resolved_bin = shutil.which(clean_bin)
+        if resolved_bin:
+            try:
+                self._popen(
+                    [resolved_bin],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return True, f"Opening {app_query.strip().title()}."
+            except Exception as exc:
+                logger.debug("PATH launch failed for %s: %s", resolved_bin, exc)
+
+        return False, f"I couldn't find an installed app called {app_query}."
+
+    # ------------------------------------------------------------------
+    # Window Management (KWin D-Bus Scripting)
+    # ------------------------------------------------------------------
+    def window_action(self, action: str, app_query: Optional[str] = None) -> Tuple[bool, str]:
+        """Execute window actions (minimize, maximize, restore, focus, snap_left, snap_right, close)."""
+        windows = [w for w in self._locator._window_lister() if w.is_normal_window]
+        if not windows:
+            return False, "No open windows found on screen."
+
+        target_app_key: Optional[str] = None
+        target_hint: Optional[str] = None
+        if app_query:
+            clean_q = app_query.strip().lower()
+            for canonical, meta in APP_SIGNATURES.items():
+                if clean_q == canonical or clean_q in meta["aliases"]:
+                    target_app_key = canonical
+                    break
+            if target_app_key is None:
+                target_hint = clean_q
+
+        parsed = ScreenQuery(action=action, app=target_app_key, target_hint=target_hint, raw_text=app_query or "")
+        win = self._locator._select_window(parsed, windows)
+        if win is None:
+            label = app_query or "that window"
+            return False, f"I couldn't find an open {label}."
+
+        display_name = self._locator._display_name_for_window(parsed, win)
+        ok = self._execute_kwin_window_op(win, action)
+        if not ok:
+            return False, f"Could not {action.replace('_', ' ')} {display_name}."
+
+        verb_msgs = {
+            "minimize": f"Minimized {display_name}.",
+            "maximize": f"Maximized {display_name}.",
+            "restore": f"Restored {display_name}.",
+            "focus": f"Switched to {display_name}.",
+            "snap_left": f"Snapped {display_name} to the left half.",
+            "snap_right": f"Snapped {display_name} to the right half.",
+            "close": f"Closed {display_name}.",
+        }
+        return True, verb_msgs.get(action, f"Updated {display_name}.")
+
+    def _execute_kwin_window_op(self, window: WindowInfo, action: str) -> bool:
+        """Apply a KWin compositor script operation on a resolved WindowInfo."""
+        if not window.internal_id and not window.pid:
+            return False
+
+        target_id_json = json.dumps(window.internal_id)
+        target_cap_json = json.dumps(window.caption)
+        op_js = self._kwin_op_snippet(action)
+        if not op_js:
+            return False
+
+        js_code = f"""
+var wins = workspace.windowList();
+var found = false;
+for (var i = 0; i < wins.length; i++) {{
+    var w = wins[i];
+    if (({target_id_json} !== "" && String(w.internalId) === {target_id_json})
+        || (w.pid === {int(window.pid)} && String(w.caption) === {target_cap_json})) {{
+        {op_js}
+        found = true;
+        break;
+    }}
+}}
+callDBus("{self._provider.dbus_service}", "{self._provider.DBUS_PATH}", "", "report", JSON.stringify({{ok: found}}));
+"""
+        raw = self._provider._run_kwin_query(js_code)
+        return bool(raw and '"ok":true' in raw.replace(" ", ""))
+
+    @staticmethod
+    def _kwin_op_snippet(action: str) -> str:
+        if action == "minimize":
+            return "w.minimized = true;"
+        if action == "maximize":
+            return "if (w.minimized) w.minimized = false; w.setMaximize(true, true); workspace.activeWindow = w;"
+        if action in ("restore", "focus"):
+            return "if (w.minimized) w.minimized = false; workspace.activeWindow = w;"
+        if action == "close":
+            return "w.closeWindow();"
+        if action in ("snap_left", "snap_right"):
+            side_x = "area.x" if action == "snap_left" else "area.x + Math.floor(area.width / 2)"
+            return (
+                "if (w.minimized) w.minimized = false;"
+                "w.setMaximize(false, false);"
+                "var area = workspace.clientArea(0, w);"
+                "var halfW = Math.floor(area.width / 2);"
+                f"w.frameGeometry = {{x: {side_x}, y: area.y, width: halfW, height: area.height}};"
+                "workspace.activeWindow = w;"
+            )
+        return ""
+
+    # ------------------------------------------------------------------
+    # Brightness & Night Light Controls
+    # ------------------------------------------------------------------
+    def get_brightness_percent(self) -> Optional[int]:
+        """Return current display brightness as an integer percentage (0..100)."""
+        rc1, cur_raw = self._qdbus(
+            ["qdbus", "org.kde.org_kde_powerdevil", "/org/kde/Solid/PowerManagement/Actions/BrightnessControl", "brightness"]
+        )
+        rc2, max_raw = self._qdbus(
+            ["qdbus", "org.kde.org_kde_powerdevil", "/org/kde/Solid/PowerManagement/Actions/BrightnessControl", "brightnessMax"]
+        )
+        if rc1 != 0 or rc2 != 0:
+            return None
+        try:
+            cur = float(cur_raw)
+            max_v = float(max_raw)
+            if max_v <= 0:
+                return None
+            return max(0, min(100, round((cur / max_v) * 100.0)))
+        except ValueError:
+            return None
+
+    def set_brightness_percent(self, percent: int) -> Tuple[bool, str]:
+        """Set display brightness clamped cleanly between 5% and 100%."""
+        pct = max(5, min(100, int(percent)))
+        rc2, max_raw = self._qdbus(
+            ["qdbus", "org.kde.org_kde_powerdevil", "/org/kde/Solid/PowerManagement/Actions/BrightnessControl", "brightnessMax"]
+        )
+        try:
+            max_v = int(float(max_raw)) if rc2 == 0 and max_raw else 10000
+        except ValueError:
+            max_v = 10000
+        target_raw = max(1, round((pct / 100.0) * max_v))
+        rc, _ = self._qdbus(
+            [
+                "qdbus",
+                "org.kde.org_kde_powerdevil",
+                "/org/kde/Solid/PowerManagement/Actions/BrightnessControl",
+                "setBrightness",
+                str(target_raw),
+            ]
+        )
+        if rc == 0:
+            return True, f"Brightness set to {pct} percent."
+        return False, "Could not adjust screen brightness."
+
+    def adjust_brightness(self, delta_percent: int) -> Tuple[bool, str]:
+        """Increase or decrease display brightness relative to current level."""
+        curr = self.get_brightness_percent()
+        if curr is None:
+            return False, "Could not read current brightness."
+        target = max(5, min(100, curr + int(delta_percent)))
+        return self.set_brightness_percent(target)
+
+    def toggle_night_light(self, enable: Optional[bool] = None) -> Tuple[bool, str]:
+        """Enable, disable, or toggle KDE Night Light via kwinrc + KWin reconfigure."""
+        kwinrc = os.path.expanduser("~/.config/kwinrc")
+        current = True
+        if os.path.exists(kwinrc):
+            try:
+                parser = configparser.ConfigParser(interpolation=None)
+                parser.read(kwinrc, encoding="utf-8")
+                if parser.has_option("NightColor", "Active"):
+                    current = parser.get("NightColor", "Active").strip().lower() == "true"
+            except Exception:
+                pass
+
+        new_state = (not current) if enable is None else bool(enable)
+        state_str = "true" if new_state else "false"
+        if shutil.which("kwriteconfig6"):
+            self._qdbus(
+                ["kwriteconfig6", "--file", "kwinrc", "--group", "NightColor", "--key", "Active", state_str, "--type", "bool"]
+            )
+            self._qdbus(["qdbus", "org.kde.KWin", "/KWin", "reconfigure"])
+            return True, "Night Light turned on." if new_state else "Night Light turned off."
+
+        return False, "Night Light configuration tool not available."
+
+    # ------------------------------------------------------------------
+    # Battery, Time, Lock Screen & Screenshot
+    # ------------------------------------------------------------------
+    def get_battery_status(self) -> Tuple[bool, str]:
+        """Query UPower DisplayDevice battery percentage and charging status."""
+        rc, out = self._qdbus(
+            [
+                "qdbus",
+                "--system",
+                "org.freedesktop.UPower",
+                "/org/freedesktop/UPower/devices/DisplayDevice",
+                "org.freedesktop.DBus.Properties.GetAll",
+                "org.freedesktop.UPower.Device",
+            ]
+        )
+        if rc != 0 or not out:
+            return False, "Battery information is unavailable."
+
+        pct_m = re.search(r"Percentage:\s*([0-9]+(?:\.[0-9]+)?)", out)
+        state_m = re.search(r"State:\s*(\d+)", out)
+        pct = round(float(pct_m.group(1))) if pct_m else None
+        state_code = int(state_m.group(1)) if state_m else 0
+
+        if pct is None:
+            return False, "Could not read battery percentage."
+
+        state_desc = {
+            1: "and charging",
+            2: "and discharging",
+            4: "and fully charged",
+            5: "on AC power",
+        }.get(state_code, "")
+        suffix = f" {state_desc}" if state_desc else ""
+        return True, f"Battery is at {pct} percent{suffix}."
+
+    @staticmethod
+    def get_time_summary(now: Optional[datetime.datetime] = None) -> str:
+        """Return spoken-friendly current local time and date."""
+        dt = now or datetime.datetime.now()
+        time_str = dt.strftime("%-I:%M %p")
+        date_str = dt.strftime("%A, %B %-d")
+        return f"It's {time_str} on {date_str}."
+
+    def lock_screen(self) -> Tuple[bool, str]:
+        """Trigger KDE/FreeDesktop session lock cleanly."""
+        rc, _ = self._qdbus(["qdbus", "org.freedesktop.ScreenSaver", "/ScreenSaver", "Lock"])
+        if rc == 0:
+            return True, "Locking your screen."
+        return False, "Could not lock the screen."
+
+    def take_screenshot(self, save_dir: Optional[str] = None) -> Tuple[bool, str]:
+        """Capture a full-screen PNG via Spectacle into ~/Pictures/Screenshots."""
+        if not shutil.which("spectacle"):
+            return False, "Spectacle screenshot utility is not installed."
+
+        target_dir = save_dir or os.path.expanduser("~/Pictures/Screenshots")
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+        except OSError:
+            target_dir = os.path.expanduser("~")
+
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_path = os.path.join(target_dir, f"MiniAlexa_{stamp}.png")
+        try:
+            proc = subprocess.run(
+                ["spectacle", "-f", "-b", "-n", "-o", out_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=4.0,
+                check=False,
+            )
+            if proc.returncode == 0 and os.path.exists(out_path):
+                return True, f"Screenshot saved."
+        except Exception as exc:
+            logger.debug("Spectacle screenshot failed: %s", exc)
+        return False, "Failed to take screenshot."

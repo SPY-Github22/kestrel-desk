@@ -1,0 +1,133 @@
+"""Unit tests for SystemController desktop app launching, KWin window actions, and D-Bus controls."""
+
+import datetime
+import os
+from unittest.mock import MagicMock
+
+from src.screen_locator import ScreenLocator, WindowInfo
+from src.system_controller import DesktopAppEntry, SystemController, _clean_desktop_exec, index_desktop_applications
+
+
+def test_desktop_indexing_and_exec_cleanup(tmp_path):
+    app_dir = tmp_path / "apps"
+    app_dir.mkdir()
+
+    (app_dir / "org.kde.kcalc.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=KCalc\nGenericName=Calculator\nExec=kcalc %U\n",
+        encoding="utf-8",
+    )
+    (app_dir / "hidden.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Hidden Tool\nNoDisplay=true\nExec=hidden\n",
+        encoding="utf-8",
+    )
+
+    index = index_desktop_applications([str(app_dir)])
+    assert "kcalc" in index
+    assert "calculator" in index
+    assert "hidden tool" not in index
+    assert _clean_desktop_exec("kcalc %U --option \"a b\"") == ["kcalc", "--option", "a b"]
+
+    ctrl = SystemController(app_dirs=[str(app_dir)])
+    assert ctrl.resolve_desktop_entry("calculator").desktop_id == "org.kde.kcalc"
+    # Fuzzy spelling drift matches KCalc
+    assert ctrl.resolve_desktop_entry("kalk").desktop_id == "org.kde.kcalc"
+
+
+def test_open_app_invokes_non_blocking_popen(tmp_path):
+    app_dir = tmp_path / "apps"
+    app_dir.mkdir()
+    (app_dir / "firefox.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\n",
+        encoding="utf-8",
+    )
+    mock_popen = MagicMock()
+    ctrl = SystemController(app_dirs=[str(app_dir)], popen_runner=mock_popen)
+
+    ok, msg = ctrl.open_app("firefox")
+    assert ok is True
+    assert "Opening Firefox" in msg
+    mock_popen.assert_called_once()
+
+
+def test_brightness_and_battery_and_time():
+    calls = []
+
+    def fake_qdbus(args):
+        calls.append(args)
+        if args[-1] == "brightness":
+            return 0, "4500"
+        if args[-1] == "brightnessMax":
+            return 0, "10000"
+        if args[-2] == "setBrightness":
+            return 0, ""
+        if "org.freedesktop.UPower.Device" in args[-1]:
+            return 0, "Percentage: 82.0\nState: 1"
+        if args[-1] == "Lock":
+            return 0, ""
+        return 1, ""
+
+    ctrl = SystemController(app_dirs=[], qdbus_runner=fake_qdbus)
+
+    assert ctrl.get_brightness_percent() == 45
+    ok_b, msg_b = ctrl.adjust_brightness(-15)
+    assert ok_b is True
+    assert "30 percent" in msg_b
+    assert any("setBrightness" in c and "3000" in c for c in calls)
+
+    # Clamped lower bound
+    ok_low, msg_low = ctrl.set_brightness_percent(0)
+    assert ok_low is True
+    assert "5 percent" in msg_low
+
+    ok_bat, msg_bat = ctrl.get_battery_status()
+    assert ok_bat is True
+    assert "82 percent" in msg_bat
+    assert "charging" in msg_bat
+
+    ok_lock, msg_lock = ctrl.lock_screen()
+    assert ok_lock is True
+    assert "Locking" in msg_lock
+
+    t_str = ctrl.get_time_summary(datetime.datetime(2026, 12, 8, 21, 5))
+    assert "9:05 PM" in t_str
+    assert "December 8" in t_str
+
+
+def test_window_action_snap_and_minimize():
+    ff = WindowInfo(
+        caption="Mozilla Firefox",
+        resource_class="firefox",
+        resource_name="firefox",
+        x=0,
+        y=36,
+        width=1920,
+        height=1044,
+        client_x=0,
+        client_y=36,
+        client_width=1920,
+        client_height=1044,
+        internal_id="{ff-uuid}",
+    )
+    executed_js = []
+    mock_provider = MagicMock()
+    mock_provider.dbus_service = "org.minialexa.Test"
+    mock_provider.DBUS_PATH = "/ScreenLocator"
+    mock_provider.list_windows.return_value = [ff]
+
+    def fake_run_kwin(js_code):
+        executed_js.append(js_code)
+        return '{"ok":true}'
+
+    mock_provider._run_kwin_query.side_effect = fake_run_kwin
+    locator = ScreenLocator(window_lister=lambda: [ff], window_raiser=lambda w: True)
+    ctrl = SystemController(kwin_provider=mock_provider, screen_locator=locator, app_dirs=[])
+
+    ok, msg = ctrl.window_action("snap_left", "firefox")
+    assert ok is True
+    assert "left half" in msg
+    assert "area.x" in executed_js[-1]
+
+    ok_min, msg_min = ctrl.window_action("minimize", "firefox")
+    assert ok_min is True
+    assert "Minimized Firefox" in msg_min
+    assert "w.minimized = true" in executed_js[-1]
