@@ -111,7 +111,37 @@ def test_press_key_invalid(mock_uinput):
 
 
 def test_close(mock_uinput):
-    controller = DesktopController(uinput_device=mock_uinput)
+    mock_ptr = MagicMock()
+    mock_wheel = MagicMock()
+    controller = DesktopController(
+        uinput_device=mock_uinput,
+        pointer_device=mock_ptr,
+        wheel_device=mock_wheel,
+    )
     controller.close()
     mock_uinput.close.assert_called_once()
+    mock_ptr.close.assert_called_once()
+    mock_wheel.close.assert_called_once()
     assert controller._uinput is None
+    assert controller._pointer is None
+    assert controller._wheel is None
+
+
+def test_click_at_and_scroll():
+    mock_ptr = MagicMock()
+    mock_wheel = MagicMock()
+    controller = DesktopController(
+        pointer_device=mock_ptr,
+        wheel_device=mock_wheel,
+        screen_size=(1920, 1080),
+    )
+
+    with patch("time.sleep"):
+        assert controller.click_at(500, 300) is True
+        assert mock_ptr.write.call_count == 4  # ABS_X, ABS_Y, BTN press, BTN release
+        assert mock_ptr.syn.call_count == 3
+
+        assert controller.scroll("down", steps=4) is True
+        assert mock_wheel.write.call_count == 1
+        assert mock_wheel.syn.call_count == 1
+

@@ -16,13 +16,14 @@ from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
-# Try importing evdev for kernel virtual keyboard input
+# Try importing evdev for kernel virtual keyboard & pointer input
 try:
     import evdev
-    from evdev import ecodes
+    from evdev import AbsInfo, ecodes
     HAS_EVDEV = True
 except ImportError:
     evdev = None
+    AbsInfo = None
     ecodes = None
     HAS_EVDEV = False
 
@@ -40,11 +41,22 @@ class DesktopController:
         "escape": getattr(ecodes, "KEY_ESC", 1) if ecodes else 1,
     }
 
-    def __init__(self, uinput_device: Optional[Any] = None) -> None:
-        """Initialize DesktopController with optional injected UInput device."""
+    def __init__(
+        self,
+        uinput_device: Optional[Any] = None,
+        pointer_device: Optional[Any] = None,
+        wheel_device: Optional[Any] = None,
+        screen_size: Optional[tuple[int, int]] = None,
+    ) -> None:
+        """Initialize DesktopController with optional injected UInput devices."""
         self._uinput: Optional[Any] = uinput_device
+        self._pointer: Optional[Any] = pointer_device
+        self._wheel: Optional[Any] = wheel_device
+        self._screen_size = screen_size
         self._lock = threading.Lock()
         self._failed_uinput = False
+        self._failed_pointer = False
+        self._failed_wheel = False
 
     def _get_uinput(self) -> Optional[Any]:
         """Lazily initialize and return the virtual keyboard device."""
@@ -213,12 +225,125 @@ class DesktopController:
                 logger.error("Failed to press key %s: %s", key_name, exc)
                 return False
 
-    def close(self) -> None:
-        """Cleanly close and destroy the virtual keyboard device."""
+    def _get_screen_bounds(self) -> tuple[int, int]:
+        if self._screen_size:
+            return self._screen_size
+        try:
+            from PyQt6.QtWidgets import QApplication
+
+            app = QApplication.instance()
+            screen = app.primaryScreen() if app else None
+            if screen is not None:
+                geom = screen.geometry()
+                return max(1, int(geom.width())), max(1, int(geom.height()))
+        except Exception:
+            pass
+        return (1920, 1080)
+
+    def _get_pointer(self) -> Optional[Any]:
+        """Lazily initialize absolute virtual pointer mapped to primary screen dimensions."""
+        if not HAS_EVDEV or self._failed_pointer:
+            return None
+        if self._pointer is None:
+            try:
+                w, h = self._get_screen_bounds()
+                caps = {
+                    ecodes.EV_KEY: [ecodes.BTN_LEFT, ecodes.BTN_RIGHT],
+                    ecodes.EV_ABS: [
+                        (ecodes.ABS_X, AbsInfo(value=0, min=0, max=w, fuzz=0, flat=0, resolution=0)),
+                        (ecodes.ABS_Y, AbsInfo(value=0, min=0, max=h, fuzz=0, flat=0, resolution=0)),
+                    ],
+                }
+                self._pointer = evdev.UInput(caps, name="MiniAlexaVirtualPointer")
+                logger.info("Initialized Mini Alexa virtual pointer (%dx%d).", w, h)
+                time.sleep(0.05)
+            except Exception as exc:
+                self._failed_pointer = True
+                logger.warning("Failed to initialize evdev virtual pointer: %s", exc)
+                return None
+        return self._pointer
+
+    def _get_wheel(self) -> Optional[Any]:
+        """Lazily initialize virtual scroll wheel mouse device."""
+        if not HAS_EVDEV or self._failed_wheel:
+            return None
+        if self._wheel is None:
+            try:
+                caps = {
+                    ecodes.EV_KEY: [ecodes.BTN_LEFT, ecodes.BTN_RIGHT],
+                    ecodes.EV_REL: [ecodes.REL_X, ecodes.REL_Y, ecodes.REL_WHEEL],
+                }
+                self._wheel = evdev.UInput(caps, name="MiniAlexaVirtualWheel")
+                time.sleep(0.05)
+            except Exception as exc:
+                self._failed_wheel = True
+                logger.warning("Failed to initialize evdev virtual wheel: %s", exc)
+                return None
+        return self._wheel
+
+    def click_at(self, x: int, y: int, button: str = "left", clicks: int = 1) -> bool:
+        """Move virtual pointer to exact screen `(x, y)` and click safely."""
         with self._lock:
-            if self._uinput is not None:
+            ptr = self._get_pointer()
+            if not ptr or not ecodes:
+                logger.warning("Virtual pointer unavailable; cannot click at (%s, %s).", x, y)
+                return False
+
+            w, h = self._get_screen_bounds()
+            tx = max(0, min(w - 1, int(x)))
+            ty = max(0, min(h - 1, int(y)))
+            btn_code = ecodes.BTN_RIGHT if button.lower() == "right" else ecodes.BTN_LEFT
+
+            try:
+                ptr.write(ecodes.EV_ABS, ecodes.ABS_X, tx)
+                ptr.write(ecodes.EV_ABS, ecodes.ABS_Y, ty)
+                ptr.syn()
+                time.sleep(0.025)
+
+                for _ in range(max(1, clicks)):
+                    ptr.write(ecodes.EV_KEY, btn_code, 1)
+                    ptr.syn()
+                    time.sleep(0.02)
+                    ptr.write(ecodes.EV_KEY, btn_code, 0)
+                    ptr.syn()
+                    if clicks > 1:
+                        time.sleep(0.05)
+                return True
+            except Exception as exc:
+                logger.error("Failed to click at (%d, %d): %s", tx, ty, exc)
                 try:
-                    self._uinput.close()
-                except Exception as exc:
-                    logger.debug("Error closing virtual keyboard: %s", exc)
-                self._uinput = None
+                    ptr.write(ecodes.EV_KEY, btn_code, 0)
+                    ptr.syn()
+                except Exception:
+                    pass
+                return False
+
+    def scroll(self, direction: str = "down", steps: int = 5) -> bool:
+        """Scroll up or down via virtual mouse wheel events."""
+        with self._lock:
+            wh = self._get_wheel()
+            if not wh or not ecodes:
+                return False
+
+            delta = abs(int(steps)) if direction.lower() == "up" else -abs(int(steps))
+            if delta == 0:
+                return False
+            try:
+                wh.write(ecodes.EV_REL, ecodes.REL_WHEEL, delta)
+                wh.syn()
+                return True
+            except Exception as exc:
+                logger.error("Failed to scroll %s: %s", direction, exc)
+                return False
+
+    def close(self) -> None:
+        """Cleanly close and destroy all virtual input devices."""
+        with self._lock:
+            for attr in ("_uinput", "_pointer", "_wheel"):
+                dev = getattr(self, attr, None)
+                if dev is not None:
+                    try:
+                        dev.close()
+                    except Exception as exc:
+                        logger.debug("Error closing virtual device %s: %s", attr, exc)
+                    setattr(self, attr, None)
