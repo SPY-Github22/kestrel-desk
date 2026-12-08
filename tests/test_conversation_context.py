@@ -1,0 +1,127 @@
+"""Unit tests for ConversationContext multi-turn memory and reference resolution."""
+
+from src.conversation_context import ConversationContext
+
+
+class _FakeClock:
+    def __init__(self, start: float = 100.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def test_three_sentence_multi_turn_resolution():
+    clock = _FakeClock()
+    ctx = ConversationContext(ttl_sec=90.0, clock=clock)
+
+    # Sentence 1: Locate Firefox close button
+    ctx.record_turn(
+        raw_text="where to close firefox",
+        intent_name="FIND_ON_SCREEN",
+        app="firefox",
+        window_id="{ff-1}",
+        target_action="close",
+        target_point=(1898, 58),
+        target_label="Firefox: Close button",
+    )
+
+    # Sentence 2: "actually minimize it instead"
+    clock.advance(5.0)
+    resolved_2 = ctx.resolve_text("actually minimize it instead")
+    assert resolved_2 == "minimize firefox"
+    ctx.record_turn(
+        raw_text="actually minimize it instead",
+        intent_name="WINDOW_ACTION",
+        app="firefox",
+        window_id="{ff-1}",
+        target_action="minimize",
+    )
+
+    # Minimizing clears stale close-button point so "click it" won't hit empty air
+    assert ctx.resolve_click_target("click it") is None
+
+    # Sentence 3: "bring it back up and snap that window left"
+    clock.advance(4.0)
+    resolved_3 = ctx.resolve_text("bring it back up")
+    assert resolved_3 == "restore firefox"
+
+    resolved_4 = ctx.resolve_text("snap that window left")
+    assert resolved_4 == "snap firefox left"
+
+
+def test_topic_shift_followup_preserves_prior_action():
+    clock = _FakeClock()
+    ctx = ConversationContext(ttl_sec=90.0, clock=clock)
+
+    ctx.record_turn(
+        raw_text="where to close firefox",
+        intent_name="FIND_ON_SCREEN",
+        app="firefox",
+        target_action="close",
+        target_point=(1898, 58),
+    )
+
+    clock.advance(3.0)
+    assert ctx.resolve_text("what about notepad?") == "where to close notepad"
+    assert ctx.resolve_text("same for chrome please") == "where to close chrome"
+
+
+def test_click_there_uses_last_target_point():
+    clock = _FakeClock()
+    ctx = ConversationContext(ttl_sec=90.0, clock=clock)
+
+    ctx.record_turn(
+        raw_text="where is ChatGPT tab",
+        intent_name="FIND_ON_SCREEN",
+        app="firefox",
+        window_id="{ff-1}",
+        target_action="ocr_text",
+        target_point=(520, 56),
+        target_label="ChatGPT",
+    )
+
+    click_info = ctx.resolve_click_target("click there")
+    assert click_info is not None
+    assert click_info["point"] == (520, 56)
+    assert click_info["label"] == "ChatGPT"
+    assert click_info["window_id"] == "{ff-1}"
+
+
+def test_ttl_expiration_clears_stale_context():
+    clock = _FakeClock()
+    ctx = ConversationContext(ttl_sec=60.0, clock=clock)
+
+    ctx.record_turn(
+        raw_text="open notepad",
+        intent_name="OPEN_APP",
+        app="notepad",
+        target_action="open",
+        target_point=(960, 54),
+    )
+
+    clock.advance(61.0)
+    snap = ctx.get_snapshot()
+    assert snap["active_app"] is None
+    assert snap["turn_count"] == 0
+    assert ctx.resolve_text("minimize it") == "minimize it"
+    assert ctx.resolve_click_target("click that") is None
+
+
+def test_playback_and_conversational_pronouns_not_corrupted():
+    clock = _FakeClock()
+    ctx = ConversationContext(ttl_sec=90.0, clock=clock)
+    ctx.record_turn(
+        raw_text="open firefox",
+        intent_name="OPEN_APP",
+        app="firefox",
+        target_action="open",
+    )
+
+    # Media / conversational sentences must NOT replace "it" with "firefox"
+    assert ctx.resolve_text("turn it up") == "turn it up"
+    assert ctx.resolve_text("what time is it") == "what time is it"
+    assert ctx.resolve_text("pause it") == "pause it"

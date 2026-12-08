@@ -1,0 +1,249 @@
+"""Sliding Multi-Turn Conversation & Reference Context for Mini Alexa.
+
+Enables natural 3+ sentence conversations about the same app, UI element, or
+action without any LLM (e.g., "where to close firefox" -> "minimize it instead"
+-> "what about notepad?"). Thread-safe with automatic TTL decay.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Callable, Deque, Dict, Optional, Tuple
+
+
+@dataclass
+class TurnRecord:
+    """Single resolved user command and its extracted entity/target slots."""
+
+    raw_text: str
+    intent_name: str
+    timestamp: float
+    app: Optional[str] = None
+    window_id: Optional[str] = None
+    target_action: Optional[str] = None
+    target_point: Optional[Tuple[int, int]] = None
+    target_label: Optional[str] = None
+    query: Optional[str] = None
+
+
+_DESKTOP_ACTION_VERBS = re.compile(
+    r"\b(?:close|minimi[sz]e|maximi[sz]e|unmaximi[sz]e|restore|focus|switch|"
+    r"bring|snap|tile|move|open|launch|find|save|hide|kill|show|pin)\b",
+    re.IGNORECASE,
+)
+
+# Standalone anaphoric references in desktop/window commands
+_APP_PRONOUN_RE = re.compile(
+    r"\b(?:the\s+same\s+(?:app|window|one)|that\s+(?:app|window|one)|"
+    r"this\s+(?:app|window|one)|the\s+(?:app|window)|it|that)\b",
+    re.IGNORECASE,
+)
+
+# Commands explicitly referring to previously pointed UI location ("click it", "click there")
+_POINT_CLICK_RE = re.compile(
+    r"^(?:(?:ok|okay|now|yes|yeah|please)\s+)*"
+    r"(?:click|press|tap|hit)(?:\s+on)?\s+"
+    r"(?:it|there|that|that\s+(?:button|one|icon|tab|spot|place)|here)"
+    r"(?:\s+(?:please|now))?$",
+    re.IGNORECASE,
+)
+
+# Follow-up topic shifts carrying prior action ("what about notepad", "same for chrome", "and terminal")
+_TOPIC_SHIFT_RE = re.compile(
+    r"^(?:(?:now\s+|and\s+)?(?:what\s+about|how\s+about|(?:do\s+the\s+)?same\s+(?:for|on|with|to)|for)\s+|now\s+)(.+)$",
+    re.IGNORECASE,
+)
+
+# Restore / bring back patterns referencing an active window
+_BRING_BACK_RE = re.compile(
+    r"\b(?:bring\s+(?:it|that|the\s+window|the\s+app)\s+back(?:\s+up)?|"
+    r"unminimi[sz]e\s+(?:it|that|the\s+window)|"
+    r"pull\s+(?:it|that)\s+back\s+up)\b",
+    re.IGNORECASE,
+)
+
+
+class ConversationContext:
+    """Tracks recent turns and resolves pronouns / follow-up queries deterministically."""
+
+    def __init__(
+        self,
+        max_turns: int = 8,
+        ttl_sec: float = 90.0,
+        clock: Optional[Callable[[], float]] = None,
+    ) -> None:
+        self.max_turns = max_turns
+        self.ttl_sec = ttl_sec
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._turns: Deque[TurnRecord] = deque(maxlen=max_turns)
+
+        self._active_app: Optional[str] = None
+        self._active_window_id: Optional[str] = None
+        self._last_action: Optional[str] = None
+        self._last_target_point: Optional[Tuple[int, int]] = None
+        self._last_target_label: Optional[str] = None
+        self._last_updated: float = 0.0
+
+    def _is_expired_unlocked(self, now: float) -> bool:
+        return bool(self._last_updated and (now - self._last_updated) > self.ttl_sec)
+
+    def clear(self) -> None:
+        """Reset all stored conversation turns and entity bindings."""
+        with self._lock:
+            self._turns.clear()
+            self._active_app = None
+            self._active_window_id = None
+            self._last_action = None
+            self._last_target_point = None
+            self._last_target_label = None
+            self._last_updated = 0.0
+
+    def record_turn(
+        self,
+        raw_text: str,
+        intent_name: str,
+        app: Optional[str] = None,
+        window_id: Optional[str] = None,
+        target_action: Optional[str] = None,
+        target_point: Optional[Tuple[int, int]] = None,
+        target_label: Optional[str] = None,
+        query: Optional[str] = None,
+    ) -> None:
+        """Persist a completed command turn and refresh active entity slots."""
+        now = self._clock()
+        with self._lock:
+            if self._is_expired_unlocked(now):
+                self._turns.clear()
+                self._active_app = None
+                self._active_window_id = None
+                self._last_action = None
+                self._last_target_point = None
+                self._last_target_label = None
+
+            rec = TurnRecord(
+                raw_text=raw_text,
+                intent_name=intent_name,
+                timestamp=now,
+                app=app,
+                window_id=window_id,
+                target_action=target_action,
+                target_point=target_point,
+                target_label=target_label,
+                query=query,
+            )
+            self._turns.append(rec)
+            self._last_updated = now
+
+            if app:
+                # If topic switched to a different app without specifying a new point, clear old coordinates
+                if self._active_app and self._active_app.lower() != app.lower() and target_point is None:
+                    self._last_target_point = None
+                    self._last_target_label = None
+                self._active_app = app
+            if window_id:
+                self._active_window_id = window_id
+            if target_action:
+                self._last_action = target_action
+            if target_point is not None:
+                self._last_target_point = target_point
+            elif target_action in ("minimize", "close", "snap_left", "snap_right"):
+                # Moving/hiding window invalidates old on-screen button coordinates
+                self._last_target_point = None
+                self._last_target_label = None
+            if target_label:
+                self._last_target_label = target_label
+
+    def get_snapshot(self) -> Dict[str, Any]:
+        """Return active context state if within TTL, else empty defaults."""
+        now = self._clock()
+        with self._lock:
+            if self._is_expired_unlocked(now):
+                return {
+                    "active_app": None,
+                    "active_window_id": None,
+                    "last_action": None,
+                    "last_target_point": None,
+                    "last_target_label": None,
+                    "turn_count": 0,
+                }
+            return {
+                "active_app": self._active_app,
+                "active_window_id": self._active_window_id,
+                "last_action": self._last_action,
+                "last_target_point": self._last_target_point,
+                "last_target_label": self._last_target_label,
+                "turn_count": len(self._turns),
+            }
+
+    def resolve_click_target(self, text: str) -> Optional[Dict[str, Any]]:
+        """Return prior pointer coordinates when user says 'click it' / 'click there'."""
+        if not _POINT_CLICK_RE.match((text or "").strip()):
+            return None
+        snap = self.get_snapshot()
+        if snap["last_target_point"] is None:
+            return None
+        return {
+            "point": snap["last_target_point"],
+            "label": snap["last_target_label"] or snap["active_app"] or "target",
+            "app": snap["active_app"],
+            "window_id": snap["active_window_id"],
+            "action": snap["last_action"] or "click",
+        }
+
+    def resolve_text(self, text: str, fallback_active_app: Optional[str] = None) -> str:
+        """Expand contextual pronouns and follow-up phrasing using recent turns."""
+        raw = (text or "").strip()
+        if not raw:
+            return raw
+
+        snap = self.get_snapshot()
+        active_app = snap["active_app"] or fallback_active_app
+        last_action = snap["last_action"]
+        last_intent = self._get_last_intent()
+
+        # 1. Handle topic-shift follow-ups ("what about notepad?", "same for chrome")
+        shift_m = _TOPIC_SHIFT_RE.match(raw)
+        if shift_m and active_app:
+            candidate = shift_m.group(1).strip(" ?!.,")
+            # Strip trailing polite words before checking concise app/topic name
+            candidate_clean = re.sub(r"\s+(?:please|now|instead)$", "", candidate, flags=re.IGNORECASE).strip()
+            if candidate_clean and len(candidate_clean.split()) <= 3:
+                if last_intent == "FIND_ON_SCREEN" and last_action:
+                    return f"where to {last_action} {candidate_clean}"
+                if last_action:
+                    return f"{last_action} {candidate_clean}"
+
+        # 2. Do not touch playback/volume pronouns ("turn it up", "pause it") unless desktop verb present
+        if not active_app:
+            return raw
+
+        if _BRING_BACK_RE.search(raw):
+            rewritten = _BRING_BACK_RE.sub(f"restore {active_app}", raw)
+            return self._clean_filler_adverbs(rewritten)
+
+        # Normalize "show/bring that back up" or "minimize it instead"
+        has_desktop_verb = bool(_DESKTOP_ACTION_VERBS.search(raw))
+        has_question_ref = bool(re.search(r"\b(?:where|how)\b.*\b(?:it|that|that\s+window|that\s+app)\b", raw, re.IGNORECASE))
+        if (has_desktop_verb or has_question_ref) and _APP_PRONOUN_RE.search(raw):
+            rewritten = _APP_PRONOUN_RE.sub(active_app, raw)
+            return self._clean_filler_adverbs(rewritten)
+
+        return raw
+
+    def _get_last_intent(self) -> Optional[str]:
+        now = self._clock()
+        with self._lock:
+            if self._is_expired_unlocked(now) or not self._turns:
+                return None
+            return self._turns[-1].intent_name
+
+    @staticmethod
+    def _clean_filler_adverbs(text: str) -> str:
+        cleaned = re.sub(r"^(?:actually|well|ok|okay|so|and)\s+", "", text.strip(), flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s+\binstead\b\s*$", "", cleaned, flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", cleaned).strip()
