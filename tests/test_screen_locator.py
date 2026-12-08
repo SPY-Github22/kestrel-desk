@@ -1,8 +1,19 @@
 """Unit tests for ScreenLocator query interpretation and window target calculation."""
 
 import pytest
+from PIL import Image
 
-from src.screen_locator import ScreenLocator, ScreenQuery, WindowInfo, parse_screen_query
+from src.screen_locator import (
+    OcrTargetFinder,
+    OcrWordBox,
+    ScreenLocator,
+    ScreenQuery,
+    WindowInfo,
+    is_risky_target,
+    match_ocr_target,
+    parse_screen_query,
+    parse_tesseract_tsv,
+)
 
 
 def _make_kwrite_window(
@@ -397,6 +408,79 @@ def test_locate_ignores_active_terminal_whose_title_mentions_target_app():
     assert loc_term.window.internal_id == "{kitty-uuid}"
     assert loc_term.x == 962 + 954 - 15
     assert loc_term.y == 40 + 14
+
+
+def test_ocr_tsv_parsing_phrase_merge_and_screen_locator_integration():
+    sample_tsv = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "5\t1\t1\t1\t1\t1\t200\t30\t120\t28\t92\tChatGPT\n"
+        "5\t1\t1\t1\t1\t2\t400\t30\t80\t28\t89\tNew\n"
+        "5\t1\t1\t1\t1\t3\t492\t30\t70\t28\t91\tTab\n"
+        "5\t1\t2\t1\t2\t1\t1600\t600\t100\t32\t88\tDelete\n"
+    )
+    boxes = parse_tesseract_tsv(sample_tsv, offset_x=4, offset_y=40, scale=2.0)
+    assert len(boxes) == 4
+    # 'ChatGPT' left=200/2+4=104, width=120/2=60 -> cx=134; top=30/2+40=55, h=14 -> cy=62
+    m_single = match_ocr_target("chatgpt", boxes)
+    assert m_single is not None
+    assert m_single.cx == 134
+    assert m_single.cy == 62
+
+    # Multi-word phrase merging ("New" + "Tab")
+    m_phrase = match_ocr_target("new tab", boxes)
+    assert m_phrase is not None
+    assert m_phrase.text == "New Tab"
+    assert m_phrase.x == 4 + 200
+    assert m_phrase.width == round((492 + 70 - 400) / 2.0)
+
+    # Full ScreenLocator integration using fake capture + fake TSV
+    firefox = WindowInfo(
+        caption="Mozilla Firefox",
+        resource_class="firefox",
+        resource_name="firefox",
+        x=4,
+        y=40,
+        width=1912,
+        height=1036,
+        client_x=4,
+        client_y=40,
+        client_width=1912,
+        client_height=1036,
+        active=True,
+        internal_id="{ff-1}",
+    )
+
+    def fake_capture(out_path: str) -> bool:
+        Image.new("RGB", (1920, 1080), (24, 24, 28)).save(out_path)
+        return True
+
+    finder = OcrTargetFinder(screen_capturer=fake_capture, ocr_runner=lambda _p: sample_tsv)
+    locator = ScreenLocator(
+        window_lister=lambda: [firefox],
+        window_raiser=lambda _w: True,
+        ocr_finder=finder,
+    )
+
+    loc = locator.locate("where is ChatGPT tab in firefox")
+    assert loc.found is True
+    assert loc.action == "ocr_text"
+    assert loc.x == 134
+    assert loc.y == 62
+    assert "ChatGPT" in loc.description
+
+    # Nonexistent label with no app specified must cleanly fail instead of clicking center
+    loc_miss = locator.locate("click NonexistentButton")
+    assert loc_miss.found is False
+    assert loc_miss.reason == "not_found"
+
+
+def test_is_risky_target_classification():
+    assert is_risky_target("close", "Firefox: Close button") is True
+    assert is_risky_target("ocr_text", "Screen: 'Delete Account'") is True
+    assert is_risky_target("ocr_text", "Firefox: 'Submit Order'") is True
+    assert is_risky_target("ocr_text", "Firefox: 'ChatGPT'") is False
+    assert is_risky_target("open", "Application Launcher") is False
+
 
 
 

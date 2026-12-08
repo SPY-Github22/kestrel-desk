@@ -9,10 +9,13 @@ geometry, KDE Breeze titlebar metrics, and optional AT-SPI2 fallback.
 from __future__ import annotations
 
 import configparser
+import difflib
 import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -76,7 +79,28 @@ class ScreenQuery:
     action: str
     app: Optional[str] = None
     target_hint: Optional[str] = None
+    ocr_label: Optional[str] = None
     raw_text: str = ""
+
+
+@dataclass
+class OcrWordBox:
+    """Bounding box for a recognized word or merged phrase from Tesseract TSV."""
+
+    text: str
+    x: int
+    y: int
+    width: int
+    height: int
+    conf: float
+
+    @property
+    def cx(self) -> int:
+        return self.x + self.width // 2
+
+    @property
+    def cy(self) -> int:
+        return self.y + self.height // 2
 
 
 @dataclass
@@ -307,7 +331,309 @@ def parse_screen_query(query: str) -> ScreenQuery:
                         target_hint = candidate
                         break
 
-    return ScreenQuery(action=action, app=matched_app, target_hint=target_hint, raw_text=query)
+    ocr_label = _extract_ocr_label(cleaned, action=action, matched_app=matched_app)
+    return ScreenQuery(
+        action=action,
+        app=matched_app,
+        target_hint=target_hint,
+        ocr_label=ocr_label,
+        raw_text=query,
+    )
+
+
+_KNOWN_APP_SURFACE_TOKENS = {
+    alias
+    for meta in APP_SIGNATURES.values()
+    for alias in meta["aliases"]
+} | set(_ACTIVE_WINDOW_TOKENS)
+
+_RISKY_ACTIONS = {"close", "close_tab", "lock", "shutdown", "reboot", "sleep", "logout"}
+_RISKY_KEYWORDS_RE = re.compile(
+    r"\b(?:close|quit|exit|kill|delete|remove|erase|clear|discard|trash|"
+    r"format|uninstall|terminate|shut\s*down|reboot|restart|sleep|suspend|"
+    r"logout|log\s*out|sign\s*out|send|submit|pay|purchase|checkout|buy|transfer)\b",
+    re.IGNORECASE,
+)
+
+
+def is_risky_target(action: str, label: str = "", raw_query: str = "") -> bool:
+    """Return True if interacting with the target is potentially destructive or irreversible."""
+    if action in _RISKY_ACTIONS:
+        return True
+    combined = f"{label} {raw_query}".strip()
+    return bool(_RISKY_KEYWORDS_RE.search(combined))
+
+
+def _extract_ocr_label(cleaned: str, action: str, matched_app: Optional[str]) -> Optional[str]:
+    """Extract an in-app visible text label (e.g. 'ChatGPT', 'Sign In') when requested."""
+    if action in ("close", "minimize", "maximize", "open", "address_bar", "back", "refresh"):
+        return None
+
+    # Remove trailing app clause like "in firefox", "on chrome", "for notepad"
+    work = re.sub(
+        r"\s+(?:in|on|inside|from|for|of)\s+(?:the\s+|my\s+)?[a-z0-9\s_-]+$",
+        "",
+        cleaned,
+    ).strip()
+
+    patterns = (
+        r"^(?:show\s+me\s+|tell\s+me\s+)?where\s+(?:is|are|can\s+i\s+(?:find|click)|to\s+(?:click|find))\s+(?:the\s+)?(.+)$",
+        r"^(?:find|locate|point(?:\s+(?:to|at|out))?|highlight|click(?:\s+on)?|press|tap|hit|select)\s+(?:the\s+)?(.+)$",
+    )
+    candidate: Optional[str] = None
+    for pat in patterns:
+        m = re.match(pat, work)
+        if m:
+            candidate = m.group(1).strip()
+            break
+
+    if not candidate:
+        return None
+
+    # Trim generic UI suffix words ("chatgpt tab" -> "chatgpt", "sign in button" -> "sign in")
+    candidate = re.sub(
+        r"\s+(?:button|tab|icon|link|menu|option|item|field|box|bar)$",
+        "",
+        candidate,
+    ).strip()
+    candidate = re.sub(r"^(?:the|a|an)\s+", "", candidate).strip()
+
+    if not candidate or len(candidate) < 2:
+        return None
+    if candidate in _KNOWN_APP_SURFACE_TOKENS:
+        return None
+    if matched_app and candidate == matched_app:
+        return None
+
+    return candidate
+
+
+def parse_tesseract_tsv(
+    tsv_text: str,
+    offset_x: int = 0,
+    offset_y: int = 0,
+    scale: float = 1.0,
+    min_conf: float = 25.0,
+) -> List[OcrWordBox]:
+    """Parse Tesseract `--psm 11 tsv` output into global-coordinate `OcrWordBox` items."""
+    boxes: List[OcrWordBox] = []
+    if not tsv_text or scale <= 0:
+        return boxes
+
+    lines = tsv_text.splitlines()
+    for line in lines[1:]:
+        parts = line.split("\t")
+        if len(parts) < 12:
+            continue
+        raw_word = parts[11].strip()
+        if not raw_word:
+            continue
+        try:
+            conf = float(parts[10])
+            left = float(parts[6])
+            top = float(parts[7])
+            width = float(parts[8])
+            height = float(parts[9])
+        except ValueError:
+            continue
+        if conf < min_conf or width <= 1 or height <= 1:
+            continue
+
+        boxes.append(
+            OcrWordBox(
+                text=raw_word,
+                x=round(offset_x + left / scale),
+                y=round(offset_y + top / scale),
+                width=max(2, round(width / scale)),
+                height=max(2, round(height / scale)),
+                conf=conf,
+            )
+        )
+    return boxes
+
+
+def match_ocr_target(query_phrase: str, boxes: Sequence[OcrWordBox]) -> Optional[OcrWordBox]:
+    """Find best matching single-word or adjacent multi-word bounding box for `query_phrase`."""
+    q_clean = re.sub(r"[^\w\s]+", " ", (query_phrase or "").lower()).strip()
+    q_tokens = q_clean.split()
+    if not q_tokens or not boxes:
+        return None
+
+    best_score = 0.0
+    best_box: Optional[OcrWordBox] = None
+    n = len(q_tokens)
+
+    # Sort reading-order top-to-bottom, left-to-right so adjacent phrase spans align
+    ordered = sorted(boxes, key=lambda b: (b.y // 16, b.x))
+
+    if n > 1:
+        for i in range(len(ordered) - n + 1):
+            window_slice = ordered[i : i + n]
+            # Verify words share roughly the same horizontal text band and sit nearby horizontally
+            y_spread = max(b.cy for b in window_slice) - min(b.cy for b in window_slice)
+            max_h = max(b.height for b in window_slice)
+            if y_spread > max(16, max_h * 0.9):
+                continue
+
+            horizontal_ok = True
+            for a, b in zip(window_slice, window_slice[1:]):
+                gap = b.x - (a.x + a.width)
+                if gap < -10 or gap > 140:
+                    horizontal_ok = False
+                    break
+            if not horizontal_ok:
+                continue
+
+            joined = " ".join(re.sub(r"[^\w]+", "", w.text.lower()) for w in window_slice).strip()
+            ratio = 1.0 if joined == q_clean else difflib.SequenceMatcher(None, q_clean, joined).ratio()
+            if ratio >= 0.78:
+                avg_conf = sum(w.conf for w in window_slice) / n
+                score = ratio * 100.0 + min(20.0, avg_conf * 0.15)
+                if score > best_score:
+                    x1 = min(w.x for w in window_slice)
+                    y1 = min(w.y for w in window_slice)
+                    x2 = max(w.x + w.width for w in window_slice)
+                    y2 = max(w.y + w.height for w in window_slice)
+                    best_score = score
+                    best_box = OcrWordBox(
+                        text=" ".join(w.text for w in window_slice),
+                        x=x1,
+                        y=y1,
+                        width=max(2, x2 - x1),
+                        height=max(2, y2 - y1),
+                        conf=avg_conf,
+                    )
+
+    # Single-word / combined-token comparison (handles "ChatGPT", "Extensions", etc.)
+    compact_q = "".join(q_tokens)
+    for b in ordered:
+        b_norm = re.sub(r"[^\w]+", "", b.text.lower())
+        if not b_norm:
+            continue
+        if b_norm == compact_q:
+            ratio = 1.0
+        elif len(compact_q) >= 4 and compact_q in b_norm:
+            ratio = 0.88
+        else:
+            ratio = difflib.SequenceMatcher(None, compact_q, b_norm).ratio()
+
+        if ratio >= 0.78:
+            score = ratio * 100.0 + min(20.0, b.conf * 0.15)
+            if score > best_score:
+                best_score = score
+                best_box = b
+
+    return best_box
+
+
+class OcrTargetFinder:
+    """CPU-only Tier 2 screen text locator using KDE Spectacle + Tesseract TSV."""
+
+    def __init__(
+        self,
+        screen_capturer: Optional[Callable[[str], bool]] = None,
+        ocr_runner: Optional[Callable[[str], str]] = None,
+    ) -> None:
+        self._capture = screen_capturer or self._default_capture_screen
+        self._run_ocr = ocr_runner or self._default_tesseract_tsv
+
+    @staticmethod
+    def _default_capture_screen(out_path: str) -> bool:
+        if not shutil.which("spectacle"):
+            return False
+        try:
+            proc = subprocess.run(
+                ["spectacle", "-f", "-b", "-n", "-o", out_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+                check=False,
+            )
+            return proc.returncode == 0 and os.path.exists(out_path)
+        except Exception as exc:
+            logger.debug("Spectacle capture failed: %s", exc)
+            return False
+
+    @staticmethod
+    def _default_tesseract_tsv(image_path: str) -> str:
+        if not shutil.which("tesseract"):
+            return ""
+        try:
+            proc = subprocess.run(
+                ["tesseract", image_path, "stdout", "--psm", "11", "tsv"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            return proc.stdout if proc.returncode == 0 else ""
+        except Exception as exc:
+            logger.debug("Tesseract OCR failed: %s", exc)
+            return ""
+
+    def find_text(
+        self,
+        label_query: str,
+        window: Optional[WindowInfo] = None,
+        query_hint: str = "",
+    ) -> Optional[OcrWordBox]:
+        """Locate visible UI text matching `label_query` on screen or inside `window`."""
+        if not label_query:
+            return None
+
+        fd_shot, shot_path = tempfile.mkstemp(prefix="minialexa_ocr_raw_", suffix=".png")
+        os.close(fd_shot)
+        fd_proc, proc_path = tempfile.mkstemp(prefix="minialexa_ocr_proc_", suffix=".png")
+        os.close(fd_proc)
+
+        try:
+            if not self._capture(shot_path):
+                return None
+
+            from PIL import Image, ImageOps
+            import numpy as np
+
+            img = Image.open(shot_path).convert("L")
+            img_w, img_h = img.size
+
+            if window is not None and window.width > 40 and window.height > 40:
+                crop_x = max(0, min(img_w - 2, int(window.x)))
+                crop_y = max(0, min(img_h - 2, int(window.y)))
+                crop_x2 = min(img_w, int(window.x + window.width))
+                max_h = 220 if re.search(r"\b(?:tab|toolbar|bookmark|address|menu|header)\b", query_hint.lower()) else int(window.height)
+                crop_y2 = min(img_h, crop_y + max(60, max_h))
+                crop = img.crop((crop_x, crop_y, crop_x2, crop_y2))
+            else:
+                crop_x, crop_y = 0, 0
+                crop = img
+
+            arr = np.asarray(crop)
+            # Auto-invert dark-theme UI surfaces so white-on-dark labels match Tesseract dark-on-light training
+            if float(arr.mean()) < 128.0:
+                enhanced = ImageOps.autocontrast(ImageOps.invert(crop))
+            else:
+                enhanced = ImageOps.autocontrast(crop)
+
+            scale = 2.0
+            upscaled = enhanced.resize(
+                (max(4, int(enhanced.width * scale)), max(4, int(enhanced.height * scale))),
+                Image.Resampling.LANCZOS,
+            )
+            upscaled.save(proc_path)
+
+            tsv = self._run_ocr(proc_path)
+            boxes = parse_tesseract_tsv(tsv, offset_x=crop_x, offset_y=crop_y, scale=scale)
+            return match_ocr_target(label_query, boxes)
+        except Exception as exc:
+            logger.debug("OCR target finder failed: %s", exc)
+            return None
+        finally:
+            for p in (shot_path, proc_path):
+                try:
+                    if os.path.exists(p):
+                        os.unlink(p)
+                except OSError:
+                    pass
 
 
 class KWinWindowProvider:
@@ -552,12 +878,14 @@ class ScreenLocator:
         kwin_provider: Optional[KWinWindowProvider] = None,
         buttons_on_right: Optional[str] = None,
         buttons_on_left: Optional[str] = None,
+        ocr_finder: Optional[OcrTargetFinder] = None,
     ) -> None:
         self._provider = kwin_provider or KWinWindowProvider()
         self._window_lister = window_lister or self._provider.list_windows
         self._window_raiser = window_raiser or self._provider.raise_window
         self._buttons_on_right = buttons_on_right
         self._buttons_on_left = buttons_on_left
+        self._ocr_finder = ocr_finder or OcrTargetFinder()
 
     def locate(self, query: str, bring_to_front: bool = True) -> TargetLocation:
         """Locate the target UI element for `query` and return exact coordinates."""
@@ -599,6 +927,21 @@ class ScreenLocator:
 
         matched = self._select_window(parsed, windows)
         if matched is None:
+            # Explicit in-app text label lookup across entire screen if no specific app window matched
+            if parsed.ocr_label:
+                ocr_hit = self._ocr_finder.find_text(parsed.ocr_label, window=None, query_hint=query)
+                if ocr_hit is not None:
+                    return TargetLocation(
+                        x=ocr_hit.cx,
+                        y=ocr_hit.cy,
+                        description=f"Screen: '{ocr_hit.text}'",
+                        target_app="Screen",
+                        action="ocr_text",
+                        found=True,
+                        window=None,
+                        reason="ok",
+                        speech=f"Here is {ocr_hit.text} on your screen.",
+                    )
             return TargetLocation(
                 x=0,
                 y=0,
@@ -623,6 +966,36 @@ class ScreenLocator:
                     matched = refreshed
 
         display_app = self._display_name_for_window(parsed, matched)
+
+        # Tier 2 OCR fallback: when user named an arbitrary visible label/tab/button inside window
+        if parsed.ocr_label:
+            ocr_hit = self._ocr_finder.find_text(parsed.ocr_label, window=matched, query_hint=query)
+            if ocr_hit is not None:
+                return TargetLocation(
+                    x=ocr_hit.cx,
+                    y=ocr_hit.cy,
+                    description=f"{display_app}: '{ocr_hit.text}'",
+                    target_app=display_app,
+                    action="ocr_text",
+                    found=True,
+                    window=matched,
+                    reason="ok",
+                    speech=f"Here is {ocr_hit.text} in {display_app}.",
+                )
+            # If query requested a specific label in active window (not just app name), do not click wrong spot
+            if parsed.app is None:
+                return TargetLocation(
+                    x=0,
+                    y=0,
+                    description=f"'{parsed.ocr_label}' not found on screen",
+                    target_app=display_app,
+                    action="ocr_text",
+                    found=False,
+                    window=matched,
+                    reason="not_found",
+                    speech=f"I couldn't see {parsed.ocr_label} on your screen.",
+                )
+
         tx, ty, elem_desc = self.compute_target_point(matched, parsed.action)
         speech = self._build_speech(parsed.action, display_app)
 
