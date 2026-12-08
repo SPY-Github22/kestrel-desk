@@ -550,7 +550,7 @@ def test_unknown_or_empty_intents(parser):
     assert parser.parse("   ").intent == IntentType.UNKNOWN
     # Conversational sentences must NEVER be converted to song playback!
     assert parser.parse("You might want to phrase it differently.").intent == IntentType.UNKNOWN
-    assert parser.parse("what time is it").intent == IntentType.UNKNOWN
+    assert parser.parse("who won the cricket match").intent == IntentType.UNKNOWN
     assert parser.parse("can you hear me").intent == IntentType.UNKNOWN
     assert parser.parse("never mind").intent == IntentType.UNKNOWN
     assert parser.parse("cancel").intent == IntentType.UNKNOWN
@@ -751,4 +751,53 @@ def test_find_on_screen_intents(parser):
     # Verify music searches mentioning "find" are NOT swallowed by FIND_ON_SCREEN
     assert parser.parse("find song starboy").intent == IntentType.SEARCH_AND_PLAY
     assert parser.parse("find this song").intent == IntentType.RECOGNIZE_SONG
+
+
+def test_system_window_timer_and_approximate_nlu_intents(parser):
+    # Open any app
+    res_ff = parser.parse("open firefox")
+    assert res_ff.intent == IntentType.OPEN_APP
+    assert res_ff.query == "firefox"
+
+    # Keep song playback with 'start' intact
+    assert parser.parse("start some music").intent == IntentType.PLAY_RANDOM_MUSIC
+
+    # Brightness & Night Light & System status
+    assert parser.parse("set brightness to 40").intent == IntentType.BRIGHTNESS_SET
+    assert parser.parse("set brightness to 40").value == 40
+    assert parser.parse("increase brightness by 15").intent == IntentType.BRIGHTNESS_UP
+    assert parser.parse("dim the screen").intent == IntentType.BRIGHTNESS_DOWN
+    assert parser.parse("the screen is way too bright turn it down").intent == IntentType.BRIGHTNESS_DOWN
+    assert parser.parse("toggle night light").intent == IntentType.NIGHT_LIGHT_TOGGLE
+    assert parser.parse("how much battery is left").intent == IntentType.BATTERY_STATUS
+    assert parser.parse("what time is it").intent == IntentType.SYSTEM_TIME
+    assert parser.parse("lock my screen").intent == IntentType.LOCK_SCREEN
+    assert parser.parse("take a screenshot").intent == IntentType.SCREENSHOT
+
+    # Timers
+    res_t = parser.parse("set a 5 minute timer")
+    assert res_t.intent == IntentType.TIMER_SET
+    assert res_t.value == 300
+    assert parser.parse("how much time left on timer").intent == IntentType.TIMER_STATUS
+    assert parser.parse("cancel timer").intent == IntentType.TIMER_CANCEL
+
+    # Window actions & Scroll & Explicit Click
+    assert parser.parse("minimize firefox").query == "minimize:firefox"
+    assert parser.parse("snap notepad to the left half").query == "snap_left:notepad"
+    assert parser.parse("scroll down").intent == IntentType.SCROLL
+    assert parser.parse("click ChatGPT tab").intent == IntentType.CLICK_ON_SCREEN
+
+
+def test_split_chained_commands(parser):
+    assert parser.split_chained_commands("open notepad and type hello world") == [
+        "open notepad",
+        "type hello world",
+    ]
+    assert parser.split_chained_commands("open notepad and type salt and pepper") == [
+        "open notepad",
+        "type salt and pepper",
+    ]
+    # Must NEVER break song names containing "and"
+    assert parser.split_chained_commands("play rock and roll") == ["play rock and roll"]
+
 

@@ -11,7 +11,9 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from src.phrase_matcher import PhraseMatcher, parse_duration_seconds
 
 
 class IntentType(Enum):
@@ -42,10 +44,25 @@ class IntentType(Enum):
     TELL_SHUT_UP = auto()
     HOW_ARE_YOU = auto()
     OPEN_NOTEPAD = auto()
+    OPEN_APP = auto()
     TYPE_TEXT = auto()
     START_DICTATION = auto()
     STOP_DICTATION = auto()
     FIND_ON_SCREEN = auto()
+    CLICK_ON_SCREEN = auto()
+    SCROLL = auto()
+    WINDOW_ACTION = auto()
+    BRIGHTNESS_UP = auto()
+    BRIGHTNESS_DOWN = auto()
+    BRIGHTNESS_SET = auto()
+    NIGHT_LIGHT_TOGGLE = auto()
+    BATTERY_STATUS = auto()
+    SYSTEM_TIME = auto()
+    LOCK_SCREEN = auto()
+    SCREENSHOT = auto()
+    TIMER_SET = auto()
+    TIMER_STATUS = auto()
+    TIMER_CANCEL = auto()
     UNKNOWN = auto()
 
 
@@ -187,8 +204,73 @@ def parse_spoken_number(text: str) -> Optional[int]:
     return None
 
 
+_ROUTE_TO_INTENT: Dict[str, IntentType] = {
+    "PLAY": IntentType.PLAY,
+    "PAUSE": IntentType.PAUSE,
+    "NEXT": IntentType.NEXT,
+    "PREVIOUS": IntentType.PREVIOUS,
+    "VOLUME_UP": IntentType.VOLUME_UP,
+    "VOLUME_DOWN": IntentType.VOLUME_DOWN,
+    "MUTE": IntentType.MUTE,
+    "UNMUTE": IntentType.UNMUTE,
+    "HOW_ARE_YOU": IntentType.HOW_ARE_YOU,
+    "OPEN_APP": IntentType.OPEN_APP,
+    "FIND_ON_SCREEN": IntentType.FIND_ON_SCREEN,
+    "CLICK_ON_SCREEN": IntentType.CLICK_ON_SCREEN,
+    "SCROLL_UP": IntentType.SCROLL,
+    "SCROLL_DOWN": IntentType.SCROLL,
+    "BRIGHTNESS_UP": IntentType.BRIGHTNESS_UP,
+    "BRIGHTNESS_DOWN": IntentType.BRIGHTNESS_DOWN,
+    "BRIGHTNESS_SET": IntentType.BRIGHTNESS_SET,
+    "NIGHT_LIGHT_TOGGLE": IntentType.NIGHT_LIGHT_TOGGLE,
+    "BATTERY_STATUS": IntentType.BATTERY_STATUS,
+    "SYSTEM_TIME": IntentType.SYSTEM_TIME,
+    "LOCK_SCREEN": IntentType.LOCK_SCREEN,
+    "SCREENSHOT": IntentType.SCREENSHOT,
+    "TIMER_SET": IntentType.TIMER_SET,
+    "TIMER_STATUS": IntentType.TIMER_STATUS,
+    "TIMER_CANCEL": IntentType.TIMER_CANCEL,
+}
+
+_WINDOW_ROUTE_ACTIONS: Dict[str, str] = {
+    "WINDOW_MINIMIZE": "minimize",
+    "WINDOW_MAXIMIZE": "maximize",
+    "WINDOW_RESTORE": "restore",
+    "WINDOW_SNAP_LEFT": "snap_left",
+    "WINDOW_SNAP_RIGHT": "snap_right",
+    "WINDOW_FOCUS": "focus",
+    "WINDOW_CLOSE": "close",
+}
+
+_CONFIRM_YES_RE = re.compile(
+    r"^(?:(?:hey|ok|okay)\s+alexa\s+)?(?:yes|yeah|yep|yup|sure|confirm|confirmed|go\s+ahead|do\s+it|proceed|ok|okay|affirmative|हाँ|हां|जी)\b",
+    re.IGNORECASE,
+)
+_CONFIRM_NO_RE = re.compile(
+    r"^(?:(?:hey|ok|okay)\s+alexa\s+)?(?:no|nope|nah|cancel|abort|never\s+mind|stop|don\s*t|do\s+not|reject|नहीं|रद्द)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_confirmation_reply(raw_transcript: str) -> Optional[bool]:
+    """Return True for confirmation, False for cancellation, None if unclear."""
+    cleaned = re.sub(r"[?!.,'\"]+", " ", (raw_transcript or "").strip())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return None
+    if _CONFIRM_NO_RE.match(cleaned):
+        return False
+    if _CONFIRM_YES_RE.match(cleaned):
+        return True
+    return None
+
+
 class IntentParser:
-    """Parses spoken natural language commands into structured audio/media actions."""
+    """Parses spoken natural language commands into structured audio/desktop actions."""
+
+    def __init__(self, extra_app_names: Sequence[str] = ()) -> None:
+        self.extra_app_names = tuple(extra_app_names)
+        self._phrase_matcher = PhraseMatcher()
 
     # Leading prefixes to strip (wake words, pleasantries, conversational filler, acoustic artifacts)
     STRIP_PREFIXES_REGEX = re.compile(
@@ -235,7 +317,36 @@ class IntentParser:
         cleaned = self.STRIP_SUFFIXES_REGEX.sub("", cleaned).strip()
         return cleaned
 
-    def parse(self, raw_transcript: str) -> ParsedIntent:
+    def split_chained_commands(self, raw_transcript: str) -> List[str]:
+        """Split compound commands like 'open notepad and type hi' while protecting song titles."""
+        text = (raw_transcript or "").strip()
+        if not text:
+            return []
+
+        parts = re.split(r"\s+(?:and\s+then|then|and)\s+", text, flags=re.IGNORECASE)
+        if len(parts) <= 1:
+            return [text]
+
+        merged: List[str] = []
+        idx = 0
+        while idx < len(parts):
+            seg = parts[idx].strip()
+            norm_seg = self.normalize(seg)
+            if re.match(r"^(?:type|write)\b", norm_seg):
+                merged.append(" and ".join(p.strip() for p in parts[idx:]))
+                break
+            merged.append(seg)
+            idx += 1
+
+        if len(merged) <= 1:
+            return [text]
+
+        parsed_chunks = [self.parse(chunk, allow_song_fallback=False) for chunk in merged]
+        if all(p.intent != IntentType.UNKNOWN for p in parsed_chunks):
+            return merged
+        return [text]
+
+    def parse(self, raw_transcript: str, allow_song_fallback: bool = True) -> ParsedIntent:
         """Parse raw speech transcript into a ParsedIntent."""
         normalized = self.normalize(raw_transcript)
         if not normalized:
@@ -326,7 +437,7 @@ class IntentParser:
             return ParsedIntent(intent=IntentType.HOW_ARE_YOU, raw_text=raw_transcript, query="hindi" if is_hindi else "english")
 
         # ---------------------------------------------------------------------
-        # Desktop & Text Automation: Open Notepad
+        # Desktop & Text Automation: Open Notepad / Launch Any App
         # ---------------------------------------------------------------------
         if re.match(
             r"^(?:(?:open|launch|start)\s+(?:notepad|text\s+editor|kwrite|editor)"
@@ -335,6 +446,141 @@ class IntentParser:
             normalized,
         ):
             return ParsedIntent(intent=IntentType.OPEN_NOTEPAD, raw_text=raw_transcript)
+
+        open_app_match = re.match(
+            r"^(?:open|launch|start|run)\s+(?!music\b|songs?\b|tracks?\b|playlists?\b|tunes?\b|audio\b|something\b|anything\b|typing\b|dictation\b|random\b|some\b|the\s+(?:music|song|next|prev|previous)\b|a\s+new\b|previous\b|next\b|artist\b)(?:the\s+|my\s+)?(.+)$",
+            normalized,
+        )
+        if open_app_match:
+            target_app = open_app_match.group(1).strip()
+            # Do not intercept "start eminem songs" / "start workout playlist" / "start something else"
+            if (
+                target_app
+                and target_app not in {"it", "this", "that"}
+                and not re.search(r"\b(?:songs?|tracks?|music|playlist|playlists)\b$", target_app)
+            ):
+                return ParsedIntent(intent=IntentType.OPEN_APP, raw_text=raw_transcript, query=target_app)
+
+        # ---------------------------------------------------------------------
+        # System Hardware, Power, Timers & Window Actions
+        # ---------------------------------------------------------------------
+        b_set = re.match(
+            r"^(?:set|change|put|turn|adjust)\s+(?:the\s+)?(?:screen\s+|display\s+)?brightness\s+(?:to\s+)?(.+)$"
+            r"|^brightness\s+(?:to\s+)?(\d{1,3}|half|max|maximum)(?:\s*percent)?$",
+            normalized,
+        )
+        if b_set:
+            val = parse_spoken_number(b_set.group(1) or b_set.group(2) or "")
+            if val is not None:
+                return ParsedIntent(intent=IntentType.BRIGHTNESS_SET, raw_text=raw_transcript, value=val)
+
+        b_up = re.match(
+            r"^(?:increase|raise|turn\s+up|boost|brighten)\s+(?:the\s+)?(?:screen\s+|display\s+)?(?:brightness|screen|display)(?:\s+by\s+(.+))?$"
+            r"|^brightness\s+up(?:\s+by\s+(.+))?$",
+            normalized,
+        )
+        if b_up:
+            step = parse_spoken_number(b_up.group(1) or b_up.group(2) or "") or 10
+            return ParsedIntent(intent=IntentType.BRIGHTNESS_UP, raw_text=raw_transcript, value=step)
+
+        b_down = re.match(
+            r"^(?:decrease|lower|reduce|turn\s+down|dim)\s+(?:the\s+)?(?:screen\s+|display\s+)?(?:brightness|screen|display)(?:\s+by\s+(.+))?$"
+            r"|^brightness\s+down(?:\s+by\s+(.+))?$",
+            normalized,
+        )
+        if b_down:
+            step = parse_spoken_number(b_down.group(1) or b_down.group(2) or "") or 10
+            return ParsedIntent(intent=IntentType.BRIGHTNESS_DOWN, raw_text=raw_transcript, value=step)
+
+        nl_match = re.match(
+            r"^(?:(turn\s+on|enable|start|turn\s+off|disable|stop|toggle|switch)\s+)?(?:night\s+light|night\s+mode|blue\s+light\s+filter)$",
+            normalized,
+        )
+        if nl_match:
+            verb = (nl_match.group(1) or "").strip()
+            mode = "on" if verb in ("turn on", "enable", "start") else ("off" if verb in ("turn off", "disable", "stop") else "toggle")
+            return ParsedIntent(intent=IntentType.NIGHT_LIGHT_TOGGLE, raw_text=raw_transcript, query=mode)
+
+        if re.match(r"^(?:check\s+)?(?:my\s+)?(?:battery(?:\s+(?:level|percentage|status))?|how\s+much\s+battery(?:\s+is\s+left)?|is\s+(?:my\s+)?(?:laptop|battery)\s+charging)$", normalized):
+            return ParsedIntent(intent=IntentType.BATTERY_STATUS, raw_text=raw_transcript)
+
+        if re.match(r"^(?:what\s+(?:time|day|date)\s+is\s+it|current\s+time|tell\s+me\s+the\s+time)$", normalized):
+            return ParsedIntent(intent=IntentType.SYSTEM_TIME, raw_text=raw_transcript)
+
+        if re.match(r"^(?:lock\s+(?:the\s+|my\s+)?(?:screen|computer|laptop|pc)|lock\s+screen)$", normalized):
+            return ParsedIntent(intent=IntentType.LOCK_SCREEN, raw_text=raw_transcript)
+
+        if re.match(r"^(?:take\s+(?:a\s+)?screenshot|screenshot|capture\s+(?:the\s+)?screen)$", normalized):
+            return ParsedIntent(intent=IntentType.SCREENSHOT, raw_text=raw_transcript)
+
+        if re.match(r"^(?:how\s+much\s+time(?:\s+is)?\s+left(?:\s+on\s+(?:the\s+)?timer)?|timer\s+status|check\s+(?:my\s+)?timers?)$", normalized):
+            return ParsedIntent(intent=IntentType.TIMER_STATUS, raw_text=raw_transcript)
+
+        if re.match(r"^(?:cancel|stop|clear|delete)\s+(?:all\s+|the\s+|my\s+)?timers?$", normalized):
+            return ParsedIntent(intent=IntentType.TIMER_CANCEL, raw_text=raw_transcript)
+
+        timer_m = re.match(
+            r"^(?:(?:set|start|create)\s+(?:a\s+)?timer\s+(?:for\s+)?(.+)|timer\s+(?:for\s+)?(.+)|remind\s+me\s+in\s+(.+))$",
+            normalized,
+        )
+        if timer_m:
+            tail = (timer_m.group(1) or timer_m.group(2) or timer_m.group(3) or "").strip()
+            secs = parse_duration_seconds(tail)
+            if secs:
+                label_m = re.search(r"(?:\bfor\b|\bto\b|\bcalled\b)\s+([a-z0-9\s]+)$", tail)
+                lbl = label_m.group(1).strip() if label_m and not re.search(r"\b(?:sec|min|hour|hr)\b", label_m.group(1)) else None
+                return ParsedIntent(intent=IntentType.TIMER_SET, raw_text=raw_transcript, query=lbl, value=secs)
+
+        scroll_m = re.match(r"^scroll\s+(up|down)(?:\s+(?:the\s+)?(?:page|screen))?$", normalized)
+        if scroll_m:
+            return ParsedIntent(intent=IntentType.SCROLL, raw_text=raw_transcript, query=scroll_m.group(1), value=5)
+
+        snap_m = re.match(
+            r"^(?:snap|tile|move|put)\s+(.+?)\s+(?:to\s+(?:the\s+)?)?(left|right)(?:\s+(?:side|half))?$",
+            normalized,
+        )
+        if snap_m:
+            app_part = snap_m.group(1).strip()
+            side = snap_m.group(2).strip()
+            app_clean = re.sub(r"^(?:the|my)\s+|\s+window$", "", app_part).strip()
+            return ParsedIntent(
+                intent=IntentType.WINDOW_ACTION,
+                raw_text=raw_transcript,
+                query=f"snap_{side}:{'' if app_clean in ('window', 'this', 'current') else app_clean}",
+            )
+
+        win_act_m = re.match(
+            r"^(minimi[sz]e|maximi[sz]e|restore|unminimi[sz]e|focus|switch\s+to|bring\s+(?:up\s+)?|close)\s+(?:the\s+|my\s+)?(.+?)(?:\s+window)?$",
+            normalized,
+        )
+        if win_act_m:
+            verb_raw = win_act_m.group(1).strip()
+            target_raw = win_act_m.group(2).strip()
+            if not re.search(r"\b(?:song|track|playlist|music|video|button|tab)\b", target_raw):
+                action_norm = {
+                    "minimize": "minimize",
+                    "minimise": "minimize",
+                    "maximize": "maximize",
+                    "maximise": "maximize",
+                    "restore": "restore",
+                    "unminimize": "restore",
+                    "unminimise": "restore",
+                    "focus": "focus",
+                    "switch to": "focus",
+                    "bring": "focus",
+                    "bring up": "focus",
+                    "close": "close",
+                }.get(verb_raw, "focus")
+                app_name = "" if target_raw in {"window", "this", "this window", "current", "it"} else target_raw
+                return ParsedIntent(
+                    intent=IntentType.WINDOW_ACTION,
+                    raw_text=raw_transcript,
+                    query=f"{action_norm}:{app_name}",
+                )
+
+        click_m = re.match(r"^(?:click(?:\s+on)?|press|tap|hit)\s+(.+)$", normalized)
+        if click_m:
+            return ParsedIntent(intent=IntentType.CLICK_ON_SCREEN, raw_text=raw_transcript, query=normalized)
 
         # ---------------------------------------------------------------------
         # Desktop & Text Automation: Start / Stop Continuous Dictation Mode
@@ -771,6 +1017,32 @@ class IntentParser:
             if q and q not in {"a", "the", "this", "my", "play", "next", "previous"}:
                 corrected = PHONETIC_SONG_CORRECTIONS.get(q.lower(), q)
                 return ParsedIntent(intent=IntentType.SEARCH_AND_PLAY, raw_text=raw_transcript, query=corrected)
+
+        # ---------------------------------------------------------------------
+        # Tier 1 Approximate CPU PhraseMatcher (before direct 1-3 word song fallback)
+        # ---------------------------------------------------------------------
+        approx = self._phrase_matcher.match(normalized, extra_apps=self.extra_app_names)
+        if approx is not None:
+            if approx.route_key in _WINDOW_ROUTE_ACTIONS:
+                win_act = _WINDOW_ROUTE_ACTIONS[approx.route_key]
+                return ParsedIntent(
+                    intent=IntentType.WINDOW_ACTION,
+                    raw_text=raw_transcript,
+                    query=f"{win_act}:{approx.query or ''}",
+                    value=approx.value,
+                )
+            mapped_intent = _ROUTE_TO_INTENT.get(approx.route_key)
+            if mapped_intent is not None:
+                scroll_dir = "up" if approx.route_key == "SCROLL_UP" else ("down" if approx.route_key == "SCROLL_DOWN" else approx.query)
+                return ParsedIntent(
+                    intent=mapped_intent,
+                    raw_text=raw_transcript,
+                    query=scroll_dir,
+                    value=5 if approx.route_key in ("SCROLL_UP", "SCROLL_DOWN") else approx.value,
+                )
+
+        if not allow_song_fallback:
+            return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
         # Fallback 2: Direct Song Names (e.g. "kesariya", "tum hi ho", "believer")
