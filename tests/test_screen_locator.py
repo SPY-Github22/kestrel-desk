@@ -346,3 +346,57 @@ def test_locate_firefox_csd_and_open_app_launcher():
     assert loc_open.y == 1008 + 36
 
 
+def test_locate_ignores_active_terminal_whose_title_mentions_target_app():
+    # Reproduces Kitty/fish setting window caption to running CLI command:
+    # '~: .venv/bin/python -m src.cli "where to close firefox" - fish'
+    kitty_active = WindowInfo(
+        caption='~: .venv/bin/python -m src.cli "where to close firefox" - fish',
+        resource_class="kitty",
+        resource_name="kitty",
+        x=962,
+        y=40,
+        width=954,
+        height=1036,
+        client_x=962,
+        client_y=68,
+        client_width=954,
+        client_height=1008,
+        active=True,
+        stacking_order=5,
+        internal_id="{kitty-uuid}",
+    )
+    firefox_tiled = WindowInfo(
+        caption="Original profile — Mozilla Firefox",
+        resource_class="firefox",
+        resource_name="firefox",
+        x=4,
+        y=40,
+        width=954,
+        height=1036,
+        client_x=4,
+        client_y=40,
+        client_width=954,
+        client_height=1036,
+        active=False,
+        stacking_order=2,
+        internal_id="{ff-uuid}",
+    )
+    locator = ScreenLocator(
+        window_lister=lambda: [kitty_active, firefox_tiled],
+        window_raiser=lambda w: True,
+    )
+
+    loc = locator.locate("where to close firefox", bring_to_front=True)
+    assert loc.found is True
+    assert loc.window.internal_id == "{ff-uuid}"
+    assert loc.x == 4 + 954 - 22
+    assert loc.y == 40 + 22
+
+    # When querying terminal directly, terminal still matches cleanly
+    loc_term = locator.locate("where to close terminal", bring_to_front=False)
+    assert loc_term.window.internal_id == "{kitty-uuid}"
+    assert loc_term.x == 962 + 954 - 15
+    assert loc_term.y == 40 + 14
+
+
+

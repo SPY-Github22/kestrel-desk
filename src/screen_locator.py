@@ -639,39 +639,60 @@ class ScreenLocator:
         )
 
     def _select_window(self, parsed: ScreenQuery, windows: Sequence[WindowInfo]) -> Optional[WindowInfo]:
-        """Find best matching window sorted by visibility, focus, and stacking order."""
-        if parsed.app is None and parsed.target_hint is None:
-            candidates = list(windows)
-        else:
-            candidates = [w for w in windows if self._window_matches(w, parsed.app, parsed.target_hint)]
+        """Find best matching window sorted by match strength, visibility, focus, and stack."""
+        scored: List[Tuple[int, WindowInfo]] = []
+        for w in windows:
+            score = self._match_score(w, parsed.app, parsed.target_hint)
+            if score > 0:
+                scored.append((score, w))
 
-        if not candidates:
+        if not scored:
             return None
 
-        # Prefer unminimized > active > topmost stacking order
-        candidates.sort(
-            key=lambda w: (not w.minimized, w.active, w.stacking_order),
+        # Exact class/app matches (score=3) strictly outrank caption-only matches (score=1)
+        scored.sort(
+            key=lambda item: (item[0], not item[1].minimized, item[1].active, item[1].stacking_order),
             reverse=True,
         )
-        return candidates[0]
+        return scored[0][1]
+
+    @classmethod
+    def _window_matches(cls, window: WindowInfo, app_key: Optional[str], target_hint: Optional[str]) -> bool:
+        return cls._match_score(window, app_key, target_hint) > 0
 
     @staticmethod
-    def _window_matches(window: WindowInfo, app_key: Optional[str], target_hint: Optional[str]) -> bool:
+    def _match_score(window: WindowInfo, app_key: Optional[str], target_hint: Optional[str]) -> int:
+        if app_key is None and target_hint is None:
+            return 1
+
         cls_lower = window.resource_class.lower()
         name_lower = window.resource_name.lower()
         cap_lower = window.caption.lower()
+        terminal_classes = APP_SIGNATURES["terminal"]["classes"]
+        is_terminal_win = cls_lower in terminal_classes or name_lower in terminal_classes
 
         if app_key and app_key in APP_SIGNATURES:
             sig = APP_SIGNATURES[app_key]
             if cls_lower in sig["classes"] or name_lower in sig["classes"]:
-                return True
-            return any(hint in cap_lower for hint in sig["caption_hints"])
+                return 3
+            # Prevent shell/terminal command titles (e.g. fish setting title to CLI args)
+            # from hijacking queries meant for another application.
+            if app_key != "terminal" and is_terminal_win:
+                return 0
+            if any(hint in cap_lower for hint in sig["caption_hints"]):
+                return 1
+            return 0
 
         if target_hint:
             hint_lower = target_hint.lower()
-            return hint_lower in cls_lower or hint_lower in name_lower or hint_lower in cap_lower
+            if hint_lower in cls_lower or hint_lower in name_lower:
+                return 3
+            if is_terminal_win:
+                return 0
+            if hint_lower in cap_lower:
+                return 1
 
-        return False
+        return 0
 
     def compute_target_point(self, window: WindowInfo, action: str) -> Tuple[int, int, str]:
         """Calculate exact screen coordinates (x, y) for an action inside `window`."""

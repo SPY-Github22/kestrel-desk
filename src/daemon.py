@@ -617,15 +617,19 @@ class MiniAlexaDaemon:
         screen = app.primaryScreen() if app else None
         screen_w = screen.geometry().width() if screen else 1920
 
-        # Default top-center MiniAlexaOverlay position: x=(screen_w-260)//2, y=40; circle center at (+130, +37)
+        # Top-center MiniAlexaOverlay position (KWin rule puts it at ((screen_w-260)//2, 40); circle center (+130, +37))
         default_x = screen_w // 2
         default_y = 77
+
+        # On Wayland, Qt clients may report (0, 0) or pre-rule coordinates; trust the pinned KWin geometry.
+        platform = app.platformName().lower() if app else ""
+        if "wayland" in platform:
+            return (default_x, default_y)
 
         if self.widget is not None:
             try:
                 wx = int(self.widget.x())
                 wy = int(self.widget.y())
-                # On Wayland, KWin rule positions MiniAlexaOverlay while Qt may still report (0, 0)
                 if wx != 0 or wy != 0:
                     circle = getattr(self.widget, "circle", None)
                     if circle is not None:
@@ -648,6 +652,21 @@ class MiniAlexaDaemon:
             return False, msg
 
         origin = self._get_alexa_emblem_origin()
+        win_box = (
+            f"({location.window.x:.0f},{location.window.y:.0f},{location.window.width:.0f}x{location.window.height:.0f})"
+            if location.window is not None
+            else "none"
+        )
+        logger.info(
+            "Pointer resolved: query=%r -> target=(%d,%d) origin=%s win=%s app=%s id=%s",
+            query,
+            location.x,
+            location.y,
+            origin,
+            win_box,
+            location.target_app,
+            location.window.internal_id if location.window is not None else "",
+        )
         if self.pointer_overlay is not None:
             target_win_id = location.window.internal_id if location.window is not None else ""
             if target_win_id:
