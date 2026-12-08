@@ -52,6 +52,10 @@ def test_format_command_mappings():
     assert format_command(["type", "hello", "world"]) == "type hello world"
     assert format_command(["find", "close", "notepad"]) == "find close notepad"
     assert format_command(["where", "to", "click", "to", "close", "notepad"]) == "where to click to close notepad"
+    assert format_command(["brightness", "60"]) == "set brightness to 60"
+    assert format_command(["timer", "5", "minutes"]) == "timer for 5 minutes"
+    assert format_command(["battery"]) == "check battery"
+    assert format_command(["screenshot"]) == "take a screenshot"
 
     # Direct song / raw utterance
     assert format_command(["kesariya"]) == "kesariya"
@@ -135,6 +139,16 @@ def test_execute_direct_fallback():
             assert res_find["status"] == "ok"
             assert res_find["intent"] == "FIND_ON_SCREEN"
             assert "(1200, 54)" in res_find["message"]
+
+        with patch("src.system_controller.SystemController.set_brightness_percent", return_value=(True, "Brightness set to 60 percent.")):
+            res_br = execute_direct_fallback("set brightness to 60")
+            assert res_br["status"] == "ok"
+            assert res_br["intent"] == "BRIGHTNESS_SET"
+            assert "60 percent" in res_br["message"]
+
+        res_click = execute_direct_fallback("click ChatGPT")
+        assert res_click["status"] == "ok"
+        assert "daemon" in res_click["message"].lower()
 
 
 def test_main_cli_help(capsys):

@@ -186,6 +186,66 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
         else:
             msg = loc.speech
 
+    elif parsed.intent == IntentType.OPEN_APP and parsed.query:
+        from src.system_controller import SystemController
+        _, msg = SystemController().open_app(parsed.query)
+
+    elif parsed.intent == IntentType.WINDOW_ACTION and parsed.query:
+        action, _, app_part = parsed.query.partition(":")
+        if action == "close":
+            msg = "Closing windows via CLI fallback requires the Mini Alexa daemon running."
+        else:
+            from PyQt6.QtCore import QCoreApplication
+            from src.system_controller import SystemController
+            _app = QCoreApplication.instance() or QCoreApplication(["mini-alexa-cli"])
+            _, msg = SystemController().window_action(action, app_part or None)
+
+    elif parsed.intent == IntentType.BRIGHTNESS_SET and parsed.value is not None:
+        from src.system_controller import SystemController
+        _, msg = SystemController().set_brightness_percent(parsed.value)
+
+    elif parsed.intent == IntentType.BRIGHTNESS_UP:
+        from src.system_controller import SystemController
+        _, msg = SystemController().adjust_brightness(parsed.value or 10)
+
+    elif parsed.intent == IntentType.BRIGHTNESS_DOWN:
+        from src.system_controller import SystemController
+        _, msg = SystemController().adjust_brightness(-(parsed.value or 10))
+
+    elif parsed.intent == IntentType.NIGHT_LIGHT_TOGGLE:
+        from src.system_controller import SystemController
+        mode = parsed.query or "toggle"
+        enable = True if mode == "on" else (False if mode == "off" else None)
+        _, msg = SystemController().toggle_night_light(enable=enable)
+
+    elif parsed.intent == IntentType.BATTERY_STATUS:
+        from src.system_controller import SystemController
+        _, msg = SystemController().get_battery_status()
+
+    elif parsed.intent == IntentType.SYSTEM_TIME:
+        from src.system_controller import SystemController
+        msg = SystemController.get_time_summary()
+
+    elif parsed.intent == IntentType.LOCK_SCREEN:
+        from src.system_controller import SystemController
+        _, msg = SystemController().lock_screen()
+
+    elif parsed.intent == IntentType.SCREENSHOT:
+        from src.system_controller import SystemController
+        _, msg = SystemController().take_screenshot()
+
+    elif parsed.intent == IntentType.SCROLL:
+        from src.desktop_controller import DesktopController
+        direction = parsed.query or "down"
+        ok = DesktopController().scroll(direction, steps=parsed.value or 5)
+        msg = f"Scrolled {direction}." if ok else f"Could not scroll {direction}."
+
+    elif parsed.intent in (IntentType.TIMER_SET, IntentType.TIMER_STATUS, IntentType.TIMER_CANCEL):
+        msg = "Timers require the Mini Alexa daemon running."
+
+    elif parsed.intent == IntentType.CLICK_ON_SCREEN:
+        msg = "Clicking UI elements requires the Mini Alexa daemon running."
+
     else:
         # Default fallback: try playing the whole input string as a song search
         success = spotify.search_and_play(command_text)
@@ -193,10 +253,25 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
 
     if parsed.intent in (
         IntentType.OPEN_NOTEPAD,
+        IntentType.OPEN_APP,
         IntentType.TYPE_TEXT,
         IntentType.START_DICTATION,
         IntentType.STOP_DICTATION,
         IntentType.FIND_ON_SCREEN,
+        IntentType.CLICK_ON_SCREEN,
+        IntentType.SCROLL,
+        IntentType.WINDOW_ACTION,
+        IntentType.BRIGHTNESS_UP,
+        IntentType.BRIGHTNESS_DOWN,
+        IntentType.BRIGHTNESS_SET,
+        IntentType.NIGHT_LIGHT_TOGGLE,
+        IntentType.BATTERY_STATUS,
+        IntentType.SYSTEM_TIME,
+        IntentType.LOCK_SCREEN,
+        IntentType.SCREENSHOT,
+        IntentType.TIMER_SET,
+        IntentType.TIMER_STATUS,
+        IntentType.TIMER_CANCEL,
         IntentType.TELL_SHUT_UP,
         IntentType.HOW_ARE_YOU,
     ):
@@ -260,6 +335,22 @@ def format_command(args: List[str]) -> str:
         return "open notepad"
     if first == "type":
         return f"type {rest}"
+    if first in ("brightness", "bright"):
+        if rest.lower() in ("up", "higher", "+"):
+            return "brightness up"
+        if rest.lower() in ("down", "lower", "-"):
+            return "brightness down"
+        return f"set brightness to {rest}" if rest else "brightness"
+    if first == "timer" and rest:
+        return f"timer {rest}" if rest.startswith("for ") else f"timer for {rest}"
+    if first == "battery":
+        return "check battery"
+    if first in ("time", "clock"):
+        return "what time is it"
+    if first == "screenshot":
+        return "take a screenshot"
+    if first == "lock":
+        return "lock screen"
 
     # Default: if full arguments are e.g. "alexa muskaane jhoothi hain" or Hindi phrase
     full = " ".join(args).strip()

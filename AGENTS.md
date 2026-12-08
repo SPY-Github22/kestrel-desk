@@ -9,8 +9,12 @@ Zero local LLMs; deterministic intent routing + KDE D-Bus + Tesseract OCR.
 | :--- | :--- | :--- |
 | System contract | [CONTEXT.md](./CONTEXT.md) | Inputs, Wayland/D-Bus invariants, and verification checks |
 | Voice pipeline | [src/voice_engine.py](./src/voice_engine.py) | Vosk wake word ("Alexa"), faster-whisper STT, edge-tts/espeak |
-| Intent parser | [src/intent_parser.py](./src/intent_parser.py) | Deterministic regex + fuzzy song corrections |
-| Screen locator | [src/screen_locator.py](./src/screen_locator.py) | KWin D-Bus window geometry & UI coordinate resolution |
+| Intent parser | [src/intent_parser.py](./src/intent_parser.py) | Deterministic regex + compound command chaining |
+| Approx NLU | [src/phrase_matcher.py](./src/phrase_matcher.py) | CPU char n-gram TF-IDF paraphrase & slot matching |
+| Context memory | [src/conversation_context.py](./src/conversation_context.py) | Sliding 90s multi-turn entity & reference memory |
+| System & apps | [src/system_controller.py](./src/system_controller.py) | `.desktop` app launcher, KWin windows, KDE D-Bus hardware |
+| Timers | [src/timer_manager.py](./src/timer_manager.py) | Background countdown timers & spoken alerts |
+| Screen locator | [src/screen_locator.py](./src/screen_locator.py) | KWin geometry + Tesseract OCR UI coordinate finder |
 | Pointer overlay | [src/screen_pointer_overlay.py](./src/screen_pointer_overlay.py) | 60 FPS transparent click-through shaky cyan ray canvas |
 | Desktop input | [src/desktop_controller.py](./src/desktop_controller.py) | Notepad launch, Qt clipboard typing, `evdev.UInput` input |
 | Lockscreen UI | [src/circle_widget.py](./src/circle_widget.py) | Floating Alexa ring + `kwinrulesrc` top-center overlay |

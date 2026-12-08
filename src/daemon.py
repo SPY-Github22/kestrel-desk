@@ -12,9 +12,10 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+from dataclasses import dataclass
 import threading
 import time
-from typing import Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 # Ensure project root is in sys.path
 _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -24,17 +25,35 @@ if _PROJECT_ROOT not in sys.path:
 from PyQt6.QtWidgets import QApplication
 
 from src.circle_widget import AlexaLockscreenWidget, CircleState
+from src.conversation_context import ConversationContext
 from src.desktop_controller import DesktopController
-from src.intent_parser import IntentParser, IntentType, ParsedIntent, get_sassy_how_are_you_response
+from src.intent_parser import (
+    IntentParser,
+    IntentType,
+    ParsedIntent,
+    get_sassy_how_are_you_response,
+    parse_confirmation_reply,
+)
 from src.ipc_server import AlexaIPCServer
-from src.screen_locator import ScreenLocator
+from src.screen_locator import ScreenLocator, is_risky_target
 from src.screen_pointer_overlay import ScreenPointerOverlay
 from src.song_recognizer import SongRecognizer
 from src.spotify_controller import SpotifyController
+from src.system_controller import SystemController
+from src.timer_manager import TimerEntry, TimerManager, format_duration_speech
 from src.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
 from src.voice_engine import TTSFeedback, VoiceEngine
 
 logger = logging.getLogger("mini_alexa")
+
+
+@dataclass
+class PendingConfirmation:
+    """Deferred risky action awaiting explicit user voice/CLI confirmation."""
+
+    description: str
+    callback: Callable[[], str]
+    expires_at: float
 
 
 class MiniAlexaDaemon:
@@ -52,6 +71,9 @@ class MiniAlexaDaemon:
         desktop_controller: Optional[DesktopController] = None,
         screen_locator: Optional[ScreenLocator] = None,
         pointer_overlay: Optional[ScreenPointerOverlay] = None,
+        system_controller: Optional[SystemController] = None,
+        timer_manager: Optional[TimerManager] = None,
+        conversation_context: Optional[ConversationContext] = None,
         model_path: Optional[str] = None,
         enable_tts: bool = True,
     ) -> None:
@@ -59,7 +81,10 @@ class MiniAlexaDaemon:
         self.desktop = desktop_controller or DesktopController()
         self.screen_locator = screen_locator or ScreenLocator()
         self.pointer_overlay = pointer_overlay
-        self.parser = intent_parser or IntentParser()
+        self.system = system_controller or SystemController(screen_locator=self.screen_locator)
+        self.timers = timer_manager or TimerManager(on_timer_expired=self._on_timer_expired)
+        self.context = conversation_context or ConversationContext()
+        self.parser = intent_parser or IntentParser(extra_app_names=self.system.list_known_app_names())
         self.tts = tts or TTSFeedback()
         self.widget = widget
         self.tray = tray_icon
@@ -68,6 +93,7 @@ class MiniAlexaDaemon:
         self._was_playing_before_wake = False
         self.is_dictating: bool = False
         self._last_dictation_time: float = 0.0
+        self._pending_confirmation: Optional[PendingConfirmation] = None
 
         # Initialize real-time IPC server for Quickshell lockscreen widget
         self.ipc = AlexaIPCServer(
@@ -263,7 +289,24 @@ class MiniAlexaDaemon:
             self.voice_engine._trigger_wake()
             return
 
-        parsed: ParsedIntent = self.parser.parse(raw_transcript)
+        # Check active confirmation gate first (yes/confirm vs no/cancel)
+        conf_res = self._try_consume_confirmation(raw_transcript, speak=True)
+        if conf_res is not None:
+            return
+
+        # Support "click there" / "click it" directly using last pointed coordinate
+        ctx_click = self.context.resolve_click_target(raw_transcript)
+        if ctx_click is not None:
+            self._execute_context_click(ctx_click, speak=True, arm_voice_confirm=True)
+            return
+
+        resolved_full = self.context.resolve_text(raw_transcript)
+        clauses = self.parser.split_chained_commands(resolved_full)
+        if len(clauses) > 1:
+            self._run_chained_voice_commands(clauses)
+            return
+
+        parsed: ParsedIntent = self.parser.parse(resolved_full)
         logger.info("Parsed intent: %s (query=%s, value=%s)", parsed.intent.name, parsed.query, parsed.value)
 
         # 1. Search and Play Song/Artist
@@ -429,6 +472,8 @@ class MiniAlexaDaemon:
         elif parsed.intent == IntentType.OPEN_NOTEPAD:
             success = self.desktop.launch_notepad()
             msg = "Opening Notepad" if success else "Failed to open notepad"
+            if success:
+                self.context.record_turn(raw_transcript, parsed.intent.name, app="notepad", target_action="open")
             self._notify(msg, CircleState.RESPONDING)
 
         # 12f. Desktop Automation: Type Text (Single-shot)
@@ -454,13 +499,16 @@ class MiniAlexaDaemon:
             self.is_dictating = False
             self._notify("Dictation stopped.", CircleState.RESPONDING)
 
-        # 12h. Visual Screen Guidance: Point to target UI element on screen
-        elif parsed.intent == IntentType.FIND_ON_SCREEN:
-            self._handle_find_on_screen(parsed.query or raw_transcript, speak=True)
-
-        # 13. Unrecognized command
+        # 12h. Visual Screen Guidance, System, App, Window, Timer & Explicit Click Automation
         else:
-            self._notify("Sorry, I didn't catch that", CircleState.IDLE)
+            handled = self._dispatch_desktop_and_system_intent(
+                parsed,
+                resolved_full,
+                speak_default=True,
+                arm_voice_confirm=True,
+            )
+            if handled is None:
+                self._notify("Sorry, I didn't catch that", CircleState.IDLE)
 
         # Resume playback if music was active before wake word ducking
         if self._was_playing_before_wake:
@@ -472,7 +520,31 @@ class MiniAlexaDaemon:
     def execute_terminal_command(self, raw_command: str) -> Dict[str, Any]:
         """Execute a text command received over IPC (CLI) and return status payload."""
         logger.info("Executing terminal command: '%s'", raw_command)
-        parsed: ParsedIntent = self.parser.parse(raw_command)
+
+        conf_res = self._try_consume_confirmation(raw_command, speak=True)
+        if conf_res is not None:
+            return {"status": "ok", "message": conf_res, "intent": "CONFIRMATION", "track": None}
+
+        ctx_click = self.context.resolve_click_target(raw_command)
+        if ctx_click is not None:
+            _, status_msg = self._execute_context_click(ctx_click, speak=True, arm_voice_confirm=False)
+            return {"status": "ok", "message": status_msg, "intent": "CLICK_ON_SCREEN", "track": None}
+
+        resolved_full = self.context.resolve_text(raw_command)
+        clauses = self.parser.split_chained_commands(resolved_full)
+        if len(clauses) > 1:
+            last_msg = ""
+            last_intent = "MULTI_STEP"
+            for idx, clause in enumerate(clauses):
+                clause_resolved = self.context.resolve_text(clause) if idx > 0 else clause
+                res = self.execute_terminal_command(clause_resolved)
+                last_msg = res.get("message", last_msg)
+                last_intent = res.get("intent", last_intent)
+                if idx + 1 < len(clauses) and res.get("intent") in ("OPEN_NOTEPAD", "OPEN_APP"):
+                    time.sleep(0.45)
+            return {"status": "ok", "message": last_msg, "intent": last_intent, "track": None}
+
+        parsed: ParsedIntent = self.parser.parse(resolved_full)
         logger.info("Terminal parsed intent: %s (query=%s, value=%s)", parsed.intent.name, parsed.query, parsed.value)
 
         status_msg = ""
@@ -569,6 +641,8 @@ class MiniAlexaDaemon:
         elif parsed.intent == IntentType.OPEN_NOTEPAD:
             success = self.desktop.launch_notepad()
             status_msg = "Opening Notepad" if success else "Failed to open notepad"
+            if success:
+                self.context.record_turn(raw_command, parsed.intent.name, app="notepad", target_action="open")
             self._notify(status_msg, CircleState.RESPONDING, speak=False)
 
         elif parsed.intent == IntentType.TYPE_TEXT:
@@ -592,12 +666,17 @@ class MiniAlexaDaemon:
             status_msg = "Dictation stopped"
             self._notify(status_msg, CircleState.RESPONDING, speak=False)
 
-        elif parsed.intent == IntentType.FIND_ON_SCREEN:
-            _, status_msg = self._handle_find_on_screen(parsed.query or raw_command, speak=True)
-
         else:
-            status_msg = f"Command not recognized: {raw_command}"
-            return {"status": "error", "message": status_msg, "intent": parsed.intent.name}
+            handled = self._dispatch_desktop_and_system_intent(
+                parsed,
+                resolved_full,
+                speak_default=True,
+                arm_voice_confirm=False,
+            )
+            if handled is None:
+                status_msg = f"Command not recognized: {raw_command}"
+                return {"status": "error", "message": status_msg, "intent": parsed.intent.name}
+            _, status_msg = handled
 
         time.sleep(0.2)
         curr = self.spotify.get_current_track()
@@ -684,8 +763,284 @@ class MiniAlexaDaemon:
                 )
 
         msg = location.speech or location.description
+        self.context.record_turn(
+            raw_text=query,
+            intent_name=IntentType.FIND_ON_SCREEN.name,
+            app=location.target_app.lower() if location.target_app else None,
+            window_id=location.window.internal_id if location.window is not None else None,
+            target_action=location.action,
+            target_point=(location.x, location.y),
+            target_label=location.description,
+        )
         self._notify(msg, CircleState.RESPONDING, speak=speak)
         return True, msg
+
+    def _on_timer_expired(self, entry: TimerEntry) -> None:
+        """Announce expired countdown timer via chime, overlay, and TTS."""
+        dur = format_duration_speech(entry.duration_sec)
+        if entry.label:
+            msg = f"Time's up! Your {entry.label} timer is finished."
+        else:
+            msg = f"Time's up! Your {dur} timer is finished."
+        try:
+            self.voice_engine.play_chime()
+        except Exception:
+            pass
+        self._notify(msg, CircleState.RESPONDING, speak=True)
+
+    def _run_chained_voice_commands(self, clauses: list[str]) -> None:
+        """Execute multi-clause spoken instructions sequentially with short launch settle delay."""
+        for idx, clause in enumerate(clauses):
+            clause_resolved = self.context.resolve_text(clause) if idx > 0 else clause
+            self.process_command(clause_resolved)
+            if idx + 1 < len(clauses):
+                p = self.parser.parse(clause_resolved)
+                if p.intent in (IntentType.OPEN_NOTEPAD, IntentType.OPEN_APP):
+                    time.sleep(0.45)
+
+    def _try_consume_confirmation(self, raw_text: str, speak: bool = True) -> Optional[str]:
+        """Handle reply to an active destructive-action confirmation prompt."""
+        pending = self._pending_confirmation
+        if pending is None:
+            return None
+        if time.monotonic() > pending.expires_at:
+            self._pending_confirmation = None
+            return None
+
+        verdict = parse_confirmation_reply(raw_text)
+        if verdict is True:
+            self._pending_confirmation = None
+            msg = pending.callback()
+            self._notify(msg, CircleState.RESPONDING, speak=speak)
+            return msg
+        if verdict is False:
+            self._pending_confirmation = None
+            msg = "Cancelled."
+            self._notify(msg, CircleState.IDLE, speak=speak)
+            return msg
+
+        # User issued a new unrelated command instead of answering: clear pending so we don't block them
+        self._pending_confirmation = None
+        return None
+
+    def _arm_confirmation(self, prompt_msg: str, callback: Callable[[], str], speak: bool, arm_voice: bool) -> str:
+        """Store deferred callback for 10 seconds and prompt user cleanly."""
+        self._pending_confirmation = PendingConfirmation(
+            description=prompt_msg,
+            callback=callback,
+            expires_at=time.monotonic() + 10.0,
+        )
+        self._notify(prompt_msg, CircleState.RESPONDING, speak=speak)
+        if arm_voice:
+            def _rearm() -> None:
+                time.sleep(1.3)
+                if self._pending_confirmation is not None:
+                    self.voice_engine._trigger_wake()
+            threading.Thread(target=_rearm, daemon=True).start()
+        return prompt_msg
+
+    def _execute_context_click(
+        self,
+        ctx_click: Dict[str, Any],
+        speak: bool,
+        arm_voice_confirm: bool,
+    ) -> Tuple[bool, str]:
+        """Click the previously highlighted point after checking destructive risk."""
+        tx, ty = ctx_click["point"]
+        label = ctx_click["label"]
+        action = ctx_click["action"]
+
+        if self.pointer_overlay is not None:
+            self.pointer_overlay.point_to(
+                self._get_alexa_emblem_origin(),
+                (tx, ty),
+                label=label,
+                target_window_id=ctx_click.get("window_id") or "",
+            )
+
+        if is_risky_target(action, label=label, raw_query=label):
+            msg = self._arm_confirmation(
+                f"Confirm clicking {label}?",
+                lambda: self._perform_click_action(tx, ty, label),
+                speak=speak,
+                arm_voice=arm_voice_confirm,
+            )
+            return True, msg
+
+        time.sleep(0.32)
+        msg = self._perform_click_action(tx, ty, label)
+        self._notify(msg, CircleState.RESPONDING, speak=speak)
+        return True, msg
+
+    def _perform_click_action(self, x: int, y: int, label: str) -> str:
+        ok = self.desktop.click_at(x, y, button="left", clicks=1)
+        return f"Clicked {label}." if ok else f"Could not click {label}."
+
+    def _handle_click_on_screen(self, query: str, speak: bool, arm_voice_confirm: bool) -> Tuple[bool, str]:
+        """Locate UI target, show shaky ray first, and click or request confirmation if risky."""
+        location = self.screen_locator.locate(query, bring_to_front=True)
+        if not location.found:
+            msg = location.speech or "I couldn't find that target on your screen."
+            self._notify(msg, CircleState.IDLE, speak=speak)
+            return False, msg
+
+        origin = self._get_alexa_emblem_origin()
+        target_win_id = location.window.internal_id if location.window is not None else ""
+        if self.pointer_overlay is not None:
+            self.pointer_overlay.point_to(
+                origin,
+                (location.x, location.y),
+                label=location.description,
+                target_window_id=target_win_id,
+            )
+
+        self.context.record_turn(
+            raw_text=query,
+            intent_name=IntentType.CLICK_ON_SCREEN.name,
+            app=location.target_app.lower() if location.target_app else None,
+            window_id=target_win_id or None,
+            target_action=location.action,
+            target_point=(location.x, location.y),
+            target_label=location.description,
+        )
+
+        if is_risky_target(location.action, label=location.description, raw_query=query):
+            msg = self._arm_confirmation(
+                f"Confirm clicking {location.description}?",
+                lambda: self._perform_click_action(location.x, location.y, location.description),
+                speak=speak,
+                arm_voice=arm_voice_confirm,
+            )
+            return True, msg
+
+        time.sleep(0.32)
+        msg = self._perform_click_action(location.x, location.y, location.description)
+        self._notify(msg, CircleState.RESPONDING, speak=speak)
+        return True, msg
+
+    def _dispatch_desktop_and_system_intent(
+        self,
+        parsed: ParsedIntent,
+        raw_text: str,
+        speak_default: bool,
+        arm_voice_confirm: bool,
+    ) -> Optional[Tuple[bool, str]]:
+        """Shared dispatcher for screen pointer, system controls, window actions, timers, and clicks."""
+        if parsed.intent == IntentType.FIND_ON_SCREEN:
+            return self._handle_find_on_screen(parsed.query or raw_text, speak=True)
+
+        if parsed.intent == IntentType.CLICK_ON_SCREEN:
+            return self._handle_click_on_screen(
+                parsed.query or raw_text,
+                speak=speak_default,
+                arm_voice_confirm=arm_voice_confirm,
+            )
+
+        if parsed.intent == IntentType.OPEN_APP and parsed.query:
+            ok, msg = self.system.open_app(parsed.query)
+            if ok:
+                self.context.record_turn(raw_text, parsed.intent.name, app=parsed.query, target_action="open")
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.WINDOW_ACTION and parsed.query:
+            action, _, app_part = parsed.query.partition(":")
+            target_app = app_part or self.context.get_snapshot().get("active_app")
+            if action == "close":
+                # Point out the close button visually and gate destructive close behind confirmation
+                loc = self.screen_locator.locate(f"close {target_app or 'this window'}", bring_to_front=True)
+                if loc.found and self.pointer_overlay is not None:
+                    self.pointer_overlay.point_to(
+                        self._get_alexa_emblem_origin(),
+                        (loc.x, loc.y),
+                        label=loc.description,
+                        target_window_id=loc.window.internal_id if loc.window else "",
+                    )
+                label = target_app or (loc.target_app if loc.found else "this window")
+                msg = self._arm_confirmation(
+                    f"Confirm closing {label}?",
+                    lambda: self.system.window_action("close", target_app)[1],
+                    speak=speak_default,
+                    arm_voice=arm_voice_confirm,
+                )
+                return True, msg
+
+            ok, msg = self.system.window_action(action, target_app)
+            if ok:
+                self.context.record_turn(
+                    raw_text,
+                    parsed.intent.name,
+                    app=target_app or msg.split()[-1].rstrip(".").lower(),
+                    target_action=action,
+                )
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.BRIGHTNESS_SET and parsed.value is not None:
+            ok, msg = self.system.set_brightness_percent(parsed.value)
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.BRIGHTNESS_UP:
+            ok, msg = self.system.adjust_brightness(parsed.value or 10)
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.BRIGHTNESS_DOWN:
+            ok, msg = self.system.adjust_brightness(-(parsed.value or 10))
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.NIGHT_LIGHT_TOGGLE:
+            mode = parsed.query or "toggle"
+            enable = True if mode == "on" else (False if mode == "off" else None)
+            ok, msg = self.system.toggle_night_light(enable=enable)
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.BATTERY_STATUS:
+            ok, msg = self.system.get_battery_status()
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.SYSTEM_TIME:
+            msg = self.system.get_time_summary()
+            self._notify(msg, CircleState.RESPONDING, speak=speak_default)
+            return True, msg
+
+        if parsed.intent == IntentType.LOCK_SCREEN:
+            ok, msg = self.system.lock_screen()
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.SCREENSHOT:
+            ok, msg = self.system.take_screenshot()
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.TIMER_SET and parsed.value:
+            ok, msg, _ = self.timers.set_timer(parsed.value, label=parsed.query)
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.TIMER_STATUS:
+            ok, msg = self.timers.get_status()
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.TIMER_CANCEL:
+            ok, msg = self.timers.cancel_all()
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.SCROLL:
+            direction = parsed.query or "down"
+            ok = self.desktop.scroll(direction, steps=parsed.value or 5)
+            msg = f"Scrolled {direction}." if ok else f"Could not scroll {direction}."
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=False)
+            return ok, msg
+
+        return None
 
     def _notify(self, message: str, state: CircleState, speak: bool = True) -> None:
         """Display visual badge on the lockscreen widget and speak aloud via TTS."""
@@ -721,9 +1076,14 @@ class MiniAlexaDaemon:
     def stop(self) -> None:
         """Stop voice engine listening cleanly."""
         logger.info("Stopping Mini Alexa daemon...")
+        self.timers.stop()
         self.ipc.stop()
         self.spotify.stop_playback_watcher()
         self.voice_engine.stop_listening()
+        try:
+            self.desktop.close()
+        except Exception:
+            pass
 
 
 def main() -> None:

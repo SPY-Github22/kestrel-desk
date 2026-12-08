@@ -45,12 +45,19 @@ def mock_components(qapp):
     mock_desktop = MagicMock()
     mock_locator = MagicMock()
     mock_overlay = MagicMock()
+    mock_system = MagicMock()
+    mock_system.open_app.return_value = (True, "Opening Firefox.")
+    mock_system.window_action.return_value = (True, "Minimized Firefox.")
+    mock_system.adjust_brightness.return_value = (True, "Brightness set to 35 percent.")
+    mock_system.get_battery_status.return_value = (True, "Battery is at 80 percent.")
+    mock_system.get_time_summary.return_value = "It's 9:00 PM on Tuesday, December 8."
 
     daemon = MiniAlexaDaemon(
         spotify_controller=mock_spotify,
         desktop_controller=mock_desktop,
         screen_locator=mock_locator,
         pointer_overlay=mock_overlay,
+        system_controller=mock_system,
         intent_parser=IntentParser(),
         tts=mock_tts,
         widget=mock_widget,
@@ -598,4 +605,91 @@ def test_daemon_find_on_screen_found_and_not_found(mock_components):
         label="Firefox: Close button",
         target_window_id="{ff-uuid}",
     )
+
+
+def test_daemon_three_turn_context_and_chaining(mock_components):
+    daemon, _, mock_tts, _ = mock_components
+
+    # Turn 1: Open Firefox
+    res1 = daemon.execute_terminal_command("open firefox")
+    assert res1["intent"] == "OPEN_APP"
+    daemon.system.open_app.assert_called_with("firefox")
+
+    # Turn 2: Follow-up referring to "it" -> resolves to firefox
+    res2 = daemon.execute_terminal_command("actually minimize it instead")
+    assert res2["intent"] == "WINDOW_ACTION"
+    daemon.system.window_action.assert_called_with("minimize", "firefox")
+
+    # Turn 3: Follow-up topic shift ("what about notepad?") carries prior action (minimize)
+    res3 = daemon.execute_terminal_command("what about notepad?")
+    assert res3["intent"] == "WINDOW_ACTION"
+    daemon.system.window_action.assert_called_with("minimize", "notepad")
+
+    # Chained multi-step command ("open notepad and type meeting notes")
+    with patch("time.sleep"):
+        res_chain = daemon.execute_terminal_command("open notepad and type meeting notes")
+    daemon.desktop.launch_notepad.assert_called_once()
+    daemon.desktop.type_text.assert_called_with("meeting notes")
+    assert "meeting notes" in res_chain["message"]
+
+
+def test_daemon_explicit_click_and_confirmation_safety_gate(mock_components):
+    daemon, _, mock_tts, _ = mock_components
+
+    # 1. Safe target ("click ChatGPT tab") -> points ray & clicks cleanly
+    daemon.screen_locator.locate.return_value = TargetLocation(
+        x=450,
+        y=56,
+        description="Firefox: 'ChatGPT'",
+        target_app="Firefox",
+        action="ocr_text",
+        found=True,
+        speech="Here is ChatGPT in Firefox.",
+    )
+    with patch("time.sleep"):
+        res_safe = daemon.execute_terminal_command("click ChatGPT tab")
+    assert res_safe["status"] == "ok"
+    daemon.pointer_overlay.point_to.assert_called()
+    daemon.desktop.click_at.assert_called_once_with(450, 56, button="left", clicks=1)
+
+    # 2. Risky target ("click Delete") -> points ray, arms confirmation, does NOT click yet!
+    daemon.desktop.click_at.reset_mock()
+    daemon.screen_locator.locate.return_value = TargetLocation(
+        x=800,
+        y=320,
+        description="Files: 'Delete'",
+        target_app="Files",
+        action="ocr_text",
+        found=True,
+        speech="Here is Delete in Files.",
+    )
+    res_risky = daemon.execute_terminal_command("click Delete")
+    assert "Confirm clicking" in res_risky["message"]
+    daemon.desktop.click_at.assert_not_called()
+
+    # Cancel aborts cleanly
+    res_cancel = daemon.execute_terminal_command("cancel")
+    assert res_cancel["message"] == "Cancelled."
+    daemon.desktop.click_at.assert_not_called()
+
+    # Re-trigger risky click and approve -> executes click
+    daemon.execute_terminal_command("click Delete")
+    res_yes = daemon.execute_terminal_command("confirm")
+    assert "Clicked" in res_yes["message"]
+    daemon.desktop.click_at.assert_called_once_with(800, 320, button="left", clicks=1)
+
+
+def test_daemon_approximate_nlu_and_timers(mock_components):
+    daemon, _, _, _ = mock_components
+
+    res_dim = daemon.execute_terminal_command("the screen is way too bright turn it down")
+    assert res_dim["intent"] == "BRIGHTNESS_DOWN"
+    daemon.system.adjust_brightness.assert_called_with(-10)
+
+    res_t = daemon.execute_terminal_command("set a 5 minute timer")
+    assert res_t["intent"] == "TIMER_SET"
+    assert "5 minutes" in res_t["message"]
+    res_tc = daemon.execute_terminal_command("cancel timer")
+    assert "cancelled" in res_tc["message"].lower()
+
 
