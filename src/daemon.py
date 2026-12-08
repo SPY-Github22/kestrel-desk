@@ -649,11 +649,20 @@ class MiniAlexaDaemon:
 
         origin = self._get_alexa_emblem_origin()
         if self.pointer_overlay is not None:
-            self.pointer_overlay.point_to(
-                origin,
-                (location.x, location.y),
-                label=location.description,
-            )
+            target_win_id = location.window.internal_id if location.window is not None else ""
+            if target_win_id:
+                self.pointer_overlay.point_to(
+                    origin,
+                    (location.x, location.y),
+                    label=location.description,
+                    target_window_id=target_win_id,
+                )
+            else:
+                self.pointer_overlay.point_to(
+                    origin,
+                    (location.x, location.y),
+                    label=location.description,
+                )
 
         msg = location.speech or location.description
         self._notify(msg, CircleState.RESPONDING, speak=speak)

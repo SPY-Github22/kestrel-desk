@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import QApplication
 from src.circle_widget import CircleState
 from src.daemon import MiniAlexaDaemon
 from src.intent_parser import IntentParser, SASSY_HOW_ARE_YOU_EN, SASSY_HOW_ARE_YOU_HI
-from src.screen_locator import TargetLocation
+from src.screen_locator import TargetLocation, WindowInfo
 from src.song_recognizer import RecognizedSong
 from src.spotify_controller import TrackInfo
 
@@ -564,4 +564,38 @@ def test_daemon_find_on_screen_found_and_not_found(mock_components):
     assert res["intent"] == "FIND_ON_SCREEN"
     assert "couldn't find an open notepad" in res["message"].lower()
     daemon.pointer_overlay.point_to.assert_not_called()
+
+    # 3. Target with WindowInfo forwards target_window_id to pointer overlay
+    daemon.pointer_overlay.point_to.reset_mock()
+    ff_win = WindowInfo(
+        caption="Mozilla Firefox",
+        resource_class="firefox",
+        resource_name="firefox",
+        x=4,
+        y=40,
+        width=1912,
+        height=1036,
+        client_x=4,
+        client_y=40,
+        client_width=1912,
+        client_height=1036,
+        internal_id="{ff-uuid}",
+    )
+    daemon.screen_locator.locate.return_value = TargetLocation(
+        x=1894,
+        y=62,
+        description="Firefox: Close button",
+        target_app="Firefox",
+        action="close",
+        found=True,
+        window=ff_win,
+        speech="Here is where you click to close Firefox.",
+    )
+    daemon.process_command("where i can close firefox")
+    daemon.pointer_overlay.point_to.assert_called_once_with(
+        (960, 77),
+        (1894, 62),
+        label="Firefox: Close button",
+        target_window_id="{ff-uuid}",
+    )
 

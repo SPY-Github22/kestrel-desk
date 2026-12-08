@@ -107,7 +107,7 @@ def compute_shaky_ray_points(
 class ScreenPointerOverlay(QWidget):
     """Full-screen transparent click-through overlay rendering the shaky Alexa pointer."""
 
-    point_requested = pyqtSignal(int, int, int, int, str)
+    point_requested = pyqtSignal(int, int, int, int, str, str)
     animation_finished = pyqtSignal()
 
     def __init__(
@@ -126,6 +126,7 @@ class ScreenPointerOverlay(QWidget):
         self._origin = (960.0, 77.0)
         self._target = (960.0, 400.0)
         self._label = ""
+        self._target_window_id = ""
         self._progress = 0.0
         self._wave_phase = 0.0
         self._phase_started_at = 0.0
@@ -154,6 +155,7 @@ class ScreenPointerOverlay(QWidget):
         origin: Tuple[int, int],
         target: Tuple[int, int],
         label: str = "",
+        target_window_id: str = "",
     ) -> None:
         """Thread-safe entry point to animate a shaky ray from `origin` to `target`."""
         self.point_requested.emit(
@@ -162,9 +164,10 @@ class ScreenPointerOverlay(QWidget):
             int(target[0]),
             int(target[1]),
             str(label),
+            str(target_window_id),
         )
 
-    @pyqtSlot(int, int, int, int, str)
+    @pyqtSlot(int, int, int, int, str, str)
     def _start_animation_slot(
         self,
         ox: int,
@@ -172,12 +175,14 @@ class ScreenPointerOverlay(QWidget):
         tx: int,
         ty: int,
         label: str,
+        target_window_id: str = "",
     ) -> None:
         """Initialize overlay geometry and begin the EXTENDING -> HOLDING -> RETRACTING sequence."""
         self._fit_to_screen()
         self._origin = (float(ox), float(oy))
         self._target = (float(tx), float(ty))
         self._label = label
+        self._target_window_id = target_window_id
         self._progress = 0.0
         self._wave_phase = 0.0
         self.phase = AnimationPhase.EXTENDING
@@ -187,7 +192,7 @@ class ScreenPointerOverlay(QWidget):
         platform = app.platformName().lower() if app else ""
         if "wayland" in platform:
             self.showFullScreen()
-            self._configure_wayland_non_activating()
+            self._configure_wayland_non_activating(target_window_id)
         else:
             self.show()
 
@@ -204,9 +209,10 @@ class ScreenPointerOverlay(QWidget):
         else:
             self.setGeometry(0, 0, 1920, 1080)
 
-    def _configure_wayland_non_activating(self) -> None:
-        """Keep overlay above panels on Wayland without stealing active window focus."""
+    def _configure_wayland_non_activating(self, target_window_id: str = "") -> None:
+        """Keep overlay above panels on Wayland and ensure the intended target window stays in front."""
         try:
+            import json
             import os
             import tempfile
             from PyQt6.QtDBus import QDBusConnection, QDBusInterface
@@ -216,28 +222,39 @@ class ScreenPointerOverlay(QWidget):
             if not scripting.isValid():
                 return
 
-            js = """
+            target_id_json = json.dumps(target_window_id or "")
+            js = f"""
 var wins = workspace.windowList();
 var overlay = null;
+var targetWin = null;
 var prevActive = null;
-for (var i = 0; i < wins.length; i++) {
+var wantedId = {target_id_json};
+for (var i = 0; i < wins.length; i++) {{
     var w = wins[i];
     var cap = String(w.caption || "");
-    if (cap === "MiniAlexaPointerOverlay") {
+    if (cap === "MiniAlexaPointerOverlay") {{
         overlay = w;
         w.skipTaskbar = true;
         w.skipPager = true;
         w.skipSwitcher = true;
         w.keepAbove = true;
-    } else if (!w.dock && !w.desktopWindow && !w.minimized && cap.indexOf("MiniAlexa") !== 0) {
-        if (!prevActive || w.stackingOrder > prevActive.stackingOrder) {
-            prevActive = w;
-        }
-    }
-}
-if (overlay && overlay.active && prevActive) {
+    }} else {{
+        if (wantedId !== "" && String(w.internalId || "") === wantedId) {{
+            targetWin = w;
+        }}
+        if (!w.dock && !w.desktopWindow && !w.minimized && cap.indexOf("MiniAlexa") !== 0) {{
+            if (!prevActive || w.stackingOrder > prevActive.stackingOrder) {{
+                prevActive = w;
+            }}
+        }}
+    }}
+}}
+if (targetWin) {{
+    if (targetWin.minimized) targetWin.minimized = false;
+    workspace.activeWindow = targetWin;
+}} else if (overlay && overlay.active && prevActive) {{
     workspace.activeWindow = prevActive;
-}
+}}
 """
             fd, path = tempfile.mkstemp(prefix="minialexa_overlay_", suffix=".js")
             with os.fdopen(fd, "w", encoding="utf-8") as fh:

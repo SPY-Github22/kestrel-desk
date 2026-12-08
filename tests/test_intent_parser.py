@@ -727,6 +727,10 @@ def test_find_on_screen_intents(parser):
     visual_phrases = [
         "where to click to close notepad",
         "alexa, where do i click to close the notepad?",
+        "where i can close firefox",
+        "where can i close firefox",
+        "where do i close notepad",
+        "how i can close notepad",
         "show me where to click to close chrome",
         "how to close notepad",
         "how do i minimize firefox",

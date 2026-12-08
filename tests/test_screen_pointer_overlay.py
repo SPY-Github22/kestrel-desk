@@ -109,8 +109,9 @@ def test_overlay_zero_distance_and_retrigger_edge_cases():
     assert overlay.phase == AnimationPhase.HOLDING
     overlay.grab()  # Ensure screen-edge reticle pill renders without error
 
-    overlay.point_to((960, 77), (200, 900), "New target")
+    overlay.point_to((960, 77), (200, 900), "New target", target_window_id="{ff-win}")
     app.processEvents()
     assert overlay.phase == AnimationPhase.EXTENDING
     assert overlay._target == (200.0, 900.0)
+    assert overlay._target_window_id == "{ff-win}"
 

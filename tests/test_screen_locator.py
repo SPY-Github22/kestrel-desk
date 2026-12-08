@@ -275,3 +275,74 @@ def test_locate_empty_query_or_empty_desktop_handles_gracefully():
     assert res.found is False
     assert res.reason == "no_windows"
 
+
+def test_locate_firefox_csd_and_open_app_launcher():
+    firefox = WindowInfo(
+        caption="Mozilla Firefox",
+        resource_class="firefox",
+        resource_name="firefox",
+        x=4,
+        y=40,
+        width=1912,
+        height=1036,
+        client_x=4,
+        client_y=40,
+        client_width=1912,
+        client_height=1036,
+        active=False,
+        stacking_order=2,
+        internal_id="{ff-uuid}",
+    )
+    bottom_dock = WindowInfo(
+        caption="",
+        resource_class="plasmashell",
+        resource_name="plasmashell",
+        x=408,
+        y=1008,
+        width=1103,
+        height=72,
+        client_x=408,
+        client_y=1008,
+        client_width=1103,
+        client_height=72,
+        dock=True,
+    )
+    tiny_tooltip = WindowInfo(
+        caption="",
+        resource_class="",
+        resource_name="",
+        x=944,
+        y=67,
+        width=43,
+        height=26,
+        client_x=944,
+        client_y=67,
+        client_width=43,
+        client_height=26,
+        active=False,
+        stacking_order=9,
+    )
+    locator = ScreenLocator(
+        window_lister=lambda: [tiny_tooltip, bottom_dock, firefox],
+        window_raiser=lambda w: True,
+    )
+
+    loc_ff = locator.locate("where i can close firefox", bring_to_front=True)
+    assert loc_ff.found is True
+    assert loc_ff.target_app == "Firefox"
+    assert loc_ff.window.internal_id == "{ff-uuid}"
+    assert loc_ff.x == 4 + 1912 - 22
+    assert loc_ff.y == 40 + 22
+
+    # Tiny tooltip should never be picked as "this window"
+    loc_this = locator.locate("where to click to close this window")
+    assert loc_this.window.internal_id == "{ff-uuid}"
+
+    # "where to click to open notepad" points to bottom dock Application Launcher
+    loc_open = locator.locate("where to click to open notepad")
+    assert loc_open.found is True
+    assert loc_open.action == "open"
+    assert loc_open.x == 408 + 30
+    assert loc_open.y == 1008 + 36
+
+

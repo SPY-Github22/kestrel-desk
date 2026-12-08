@@ -381,9 +381,10 @@ class IntentParser:
             r"chrome|firefox|browser|terminal|kitty|konsole|dolphin|vscode|spotify)"
         )
         if (
-            re.match(r"^(?:show\s+me\s+|tell\s+me\s+)?where\s+(?:do\s+i\s+|should\s+i\s+|can\s+i\s+|to\s+)?(?:click|press|tap|hit)\b", normalized)
+            re.match(r"^(?:show\s+me\s+|tell\s+me\s+)?where\s+(?:do\s+i\s+|i\s+do\s+|should\s+i\s+|i\s+should\s+|can\s+i\s+|i\s+can\s+|could\s+i\s+|i\s+could\s+|to\s+)?(?:click|press|tap|hit)\b", normalized)
+            or re.match(rf"^(?:show\s+me\s+|tell\s+me\s+)?where\s+(?:do\s+i\s+|i\s+do\s+|should\s+i\s+|i\s+should\s+|can\s+i\s+|i\s+can\s+|could\s+i\s+|i\s+could\s+|to\s+)(?:close|minimi[sz]e|maximi[sz]e|save|open|exit|quit|find)\b.*{_ui_keywords}?", normalized)
             or re.match(r"^(?:point(?:\s+(?:to|at|out))?|highlight|locate)\s+.+$", normalized)
-            or re.match(r"^how\s+(?:do\s+i\s+|can\s+i\s+|should\s+i\s+|to\s+)(?:close|minimi[sz]e|maximi[sz]e|save|open\s+(?:a\s+)?new\s+tab|close\s+(?:a\s+|the\s+)?tab)\b", normalized)
+            or re.match(r"^how\s+(?:do\s+i\s+|i\s+do\s+|can\s+i\s+|i\s+can\s+|should\s+i\s+|to\s+)(?:close|minimi[sz]e|maximi[sz]e|save|open\s+(?:a\s+)?new\s+tab|close\s+(?:a\s+|the\s+)?tab)\b", normalized)
             or re.match(rf"^(?:show\s+me\s+)?where\s+(?:is|are)\s+.*{_ui_keywords}", normalized)
             or re.match(rf"^find\s+.*{_ui_keywords}", normalized)
             or re.search(r"(?:कहाँ\s*क्लिक|क्लोज़?\s*बटन\s*कहाँ|बंद\s+करने\s+के\s+लिए\s+कहाँ|कहाँ\s+दबाएं)", normalized)

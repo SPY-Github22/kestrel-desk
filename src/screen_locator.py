@@ -65,7 +65,8 @@ class WindowInfo:
             return False
         if self.resource_class in ("plasmashell", "kwin_wayland"):
             return False
-        return self.width > 10 and self.height > 10
+        # Filter tiny popups/tooltips (e.g. 43x26 badges) while keeping small app windows
+        return self.width >= 60 and self.height >= 45
 
 
 @dataclass
@@ -222,6 +223,7 @@ _ACTION_PATTERNS: Tuple[Tuple[str, str], ...] = (
     ("menu", r"\b(?:menu|hamburger|settings|options|preferences|three\s+dots)\b|मेनू"),
     ("back", r"\b(?:go\s+back|back\s+button|previous\s+page)\b"),
     ("refresh", r"\b(?:refresh|reload)\b"),
+    ("open", r"\b(?:open|launch|start)\b|खोल(?:ो|ने)"),
 )
 
 _BROWSER_CLASSES = APP_SIGNATURES["browser"]["classes"]
@@ -311,11 +313,11 @@ def parse_screen_query(query: str) -> ScreenQuery:
 class KWinWindowProvider:
     """Fast KDE Plasma Wayland window enumerator via QtDBus KWin Scripting."""
 
-    DBUS_SERVICE = "org.minialexa.ScreenLocator"
     DBUS_PATH = "/ScreenLocator"
 
     def __init__(self, bus_timeout_sec: float = 1.0) -> None:
         self.bus_timeout_sec = bus_timeout_sec
+        self.dbus_service = f"org.minialexa.ScreenLocator.p{os.getpid()}"
         self._dbus_lock = threading.Lock()
         self._bridge: Optional[Any] = None
         if threading.current_thread() is threading.main_thread():
@@ -337,6 +339,8 @@ class KWinWindowProvider:
         if app is None:
             return None
 
+        service_name = self.dbus_service
+
         class _KWinScriptBridge(QObject):
             _trigger_query = pyqtSignal(str)
             _trigger_raise = pyqtSignal(str)
@@ -346,7 +350,7 @@ class KWinWindowProvider:
                 self.event = threading.Event()
                 self.payload: Optional[str] = None
                 self.bus = QDBusConnection.sessionBus()
-                self.bus.registerService(KWinWindowProvider.DBUS_SERVICE)
+                self.bus.registerService(service_name)
                 self.bus.registerObject(
                     KWinWindowProvider.DBUS_PATH,
                     self,
@@ -437,7 +441,7 @@ for (var i = 0; i < wins.length; i++) {{
         internalId: String(w.internalId || "")
     }});
 }}
-callDBus("{self.DBUS_SERVICE}", "{self.DBUS_PATH}", "", "report", JSON.stringify(out));
+callDBus("{self.dbus_service}", "{self.DBUS_PATH}", "", "report", JSON.stringify(out));
 """
         raw_json = self._run_kwin_query(js_code)
         if not raw_json:
@@ -496,7 +500,7 @@ for (var i = 0; i < wins.length; i++) {{
         break;
     }}
 }}
-callDBus("{self.DBUS_SERVICE}", "{self.DBUS_PATH}", "", "report", JSON.stringify({{ok: found}}));
+callDBus("{self.dbus_service}", "{self.DBUS_PATH}", "", "report", JSON.stringify({{ok: found}}));
 """
         raw = self._run_kwin_query(js_code)
         return bool(raw and '"ok":true' in raw.replace(" ", ""))
@@ -558,9 +562,29 @@ class ScreenLocator:
     def locate(self, query: str, bring_to_front: bool = True) -> TargetLocation:
         """Locate the target UI element for `query` and return exact coordinates."""
         parsed = parse_screen_query(query)
-        windows = [w for w in self._window_lister() if w.is_normal_window]
+        all_windows = self._window_lister()
+        windows = [w for w in all_windows if w.is_normal_window]
 
         target_label = self._display_name_for_query(parsed)
+        if parsed.action == "open":
+            dock = self._find_launcher_dock(all_windows)
+            if dock is not None:
+                lx = round(dock.x + 30)
+                ly = round(dock.y + dock.height * 0.5)
+            else:
+                lx, ly = 440, 1044
+            return TargetLocation(
+                x=lx,
+                y=ly,
+                description="Application Launcher",
+                target_app=target_label,
+                action="open",
+                found=True,
+                window=None,
+                reason="ok",
+                speech=f"Here is the Application Launcher where you can open {target_label}.",
+            )
+
         if not windows:
             return TargetLocation(
                 x=0,
@@ -590,8 +614,8 @@ class ScreenLocator:
         if bring_to_front and (matched.minimized or not matched.active):
             was_minimized = matched.minimized
             if self._window_raiser(matched):
-                if was_minimized:
-                    time.sleep(0.18)
+                # Allow KWin/Polonium to commit stacking order and updated frameGeometry
+                time.sleep(0.18 if was_minimized else 0.06)
                 refreshed = self._select_window(
                     parsed, [w for w in self._window_lister() if w.is_normal_window]
                 )
@@ -692,14 +716,18 @@ class ScreenLocator:
 
         # 2. Client-side decorated windows (Chrome, Firefox, Electron, VSCode)
         is_browser = cls_lower in _BROWSER_CLASSES
-        csd_y = round(fy + 18)
+        is_firefox = "firefox" in cls_lower or "librewolf" in cls_lower
+        csd_y = round(fy + (22 if is_firefox else 18))
 
         if action == "close":
-            return round(fx + fw - 18), csd_y, "Close button"
+            offset_x = 22 if is_firefox else 18
+            return round(fx + fw - offset_x), csd_y, "Close button"
         if action == "maximize":
-            return round(fx + fw - 52), csd_y, "Maximize button"
+            offset_x = 60 if is_firefox else 52
+            return round(fx + fw - offset_x), csd_y, "Maximize button"
         if action == "minimize":
-            return round(fx + fw - 86), csd_y, "Minimize button"
+            offset_x = 97 if is_firefox else 86
+            return round(fx + fw - offset_x), csd_y, "Minimize button"
         if is_browser:
             if action == "address_bar":
                 return round(fx + fw * 0.45), round(fy + 56), "Address & search bar"
@@ -708,13 +736,22 @@ class ScreenLocator:
             if action == "back":
                 return round(fx + 22), round(fy + 56), "Back button"
             if action == "new_tab":
-                return round(fx + min(fw - 140, 290)), round(fy + 18), "New tab button"
+                return round(fx + min(fw - 140, 290)), csd_y, "New tab button"
             if action == "close_tab":
-                return round(fx + 215), round(fy + 18), "Close tab button"
+                return round(fx + 215), csd_y, "Close tab button"
         if action == "menu":
             return round(fx + fw - 22), round(fy + 56), "Menu button"
 
         return round(fx + fw * 0.5), round(fy + fh * 0.5), "Window center"
+
+    @staticmethod
+    def _find_launcher_dock(windows: Sequence[WindowInfo]) -> Optional[WindowInfo]:
+        """Find bottom Plasma launcher dock holding the Application Launcher."""
+        docks = [w for w in windows if w.dock and w.y > 400 and w.width >= 200]
+        if not docks:
+            return None
+        docks.sort(key=lambda w: w.y, reverse=True)
+        return docks[0]
 
     @staticmethod
     def _display_name_for_query(parsed: ScreenQuery) -> str:

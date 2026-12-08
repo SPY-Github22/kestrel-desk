@@ -174,7 +174,12 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
         msg = "Dictation mode requires the Mini Alexa daemon running."
 
     elif parsed.intent == IntentType.FIND_ON_SCREEN:
+        from PyQt6.QtCore import QCoreApplication
         from src.screen_locator import ScreenLocator
+
+        _app = QCoreApplication.instance()
+        if _app is None:
+            _app = QCoreApplication(["mini-alexa-cli"])
         loc = ScreenLocator().locate(parsed.query or command_text, bring_to_front=False)
         if loc.found:
             msg = f"{loc.speech} ({loc.x}, {loc.y})"
