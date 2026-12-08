@@ -50,6 +50,7 @@ def test_paraphrased_system_window_timer_and_typos():
     assert m_timer is not None
     assert m_timer.route_key == "TIMER_SET"
     assert m_timer.value == 300
+    assert m_timer.query is None
 
     # Whisper typos / light corruption still resolve safely
     m_typo = matcher.match("lower scren briteness please")

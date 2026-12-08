@@ -778,6 +778,15 @@ def test_system_window_timer_and_approximate_nlu_intents(parser):
     res_t = parser.parse("set a 5 minute timer")
     assert res_t.intent == IntentType.TIMER_SET
     assert res_t.value == 300
+    assert res_t.query is None
+    res_t2 = parser.parse("set a 5 second timer")
+    assert res_t2.intent == IntentType.TIMER_SET
+    assert res_t2.value == 5
+    assert res_t2.query is None
+    res_t3 = parser.parse("set a 10 minute timer called pasta")
+    assert res_t3.intent == IntentType.TIMER_SET
+    assert res_t3.value == 600
+    assert res_t3.query == "pasta"
     assert parser.parse("how much time left on timer").intent == IntentType.TIMER_STATUS
     assert parser.parse("cancel timer").intent == IntentType.TIMER_CANCEL
 

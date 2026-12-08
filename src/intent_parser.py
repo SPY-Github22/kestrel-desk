@@ -520,15 +520,22 @@ class IntentParser:
             return ParsedIntent(intent=IntentType.TIMER_CANCEL, raw_text=raw_transcript)
 
         timer_m = re.match(
-            r"^(?:(?:set|start|create)\s+(?:a\s+)?timer\s+(?:for\s+)?(.+)|timer\s+(?:for\s+)?(.+)|remind\s+me\s+in\s+(.+))$",
+            r"^(?:(?:set|start|create)\s+(?:a\s+)?timer\s+(?:for\s+)?(.+)"
+            r"|(?:set|start|create)\s+(?:a\s+)?(.+?)\s+timer(?:\s+(?:called|named|for)\s+(.+))?"
+            r"|timer\s+(?:for\s+)?(.+)"
+            r"|remind\s+me\s+in\s+(.+))$",
             normalized,
         )
         if timer_m:
-            tail = (timer_m.group(1) or timer_m.group(2) or timer_m.group(3) or "").strip()
+            tail = (timer_m.group(1) or timer_m.group(2) or timer_m.group(4) or timer_m.group(5) or "").strip()
+            explicit_lbl = (timer_m.group(3) or "").strip()
             secs = parse_duration_seconds(tail)
             if secs:
-                label_m = re.search(r"(?:\bfor\b|\bto\b|\bcalled\b)\s+([a-z0-9\s]+)$", tail)
-                lbl = label_m.group(1).strip() if label_m and not re.search(r"\b(?:sec|min|hour|hr)\b", label_m.group(1)) else None
+                if explicit_lbl:
+                    lbl = explicit_lbl if not re.search(r"\b(?:sec|min|hour|hr)\b", explicit_lbl) else None
+                else:
+                    label_m = re.search(r"(?:\bfor\b|\bto\b|\bcalled\b|\bnamed\b)\s+([a-z0-9\s]+)$", tail)
+                    lbl = label_m.group(1).strip() if label_m and not re.search(r"\b(?:sec|min|hour|hr)\b", label_m.group(1)) else None
                 return ParsedIntent(intent=IntentType.TIMER_SET, raw_text=raw_transcript, query=lbl, value=secs)
 
         scroll_m = re.match(r"^scroll\s+(up|down)(?:\s+(?:the\s+)?(?:page|screen))?$", normalized)

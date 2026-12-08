@@ -352,7 +352,9 @@ class PhraseMatcher:
 
         if route == "TIMER_SET":
             secs = parse_duration_seconds(cleaned)
-            return cleaned, secs
+            lbl_m = re.search(r"\b(?:called|named|for\s+my)\s+([a-z0-9\s]+)$", cleaned)
+            lbl = lbl_m.group(1).strip() if lbl_m and not re.search(r"\b(?:sec|min|hour|hr)\b", lbl_m.group(1)) else None
+            return lbl, secs
 
         if route in (
             "OPEN_APP",
