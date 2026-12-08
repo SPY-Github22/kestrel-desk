@@ -71,10 +71,25 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
     parsed = parser.parse(command_text)
     spotify = SpotifyController()
 
-    if not spotify.ensure_running():
-        return {"status": "error", "message": "Failed to launch or connect to Spotify."}
-
     track_info = None
+
+    if parsed.intent in (
+        IntentType.SEARCH_AND_PLAY,
+        IntentType.PLAY_ARTIST,
+        IntentType.PLAY_PLAYLIST,
+        IntentType.PLAY_RANDOM_MUSIC,
+        IntentType.PLAY,
+        IntentType.PAUSE,
+        IntentType.NEXT,
+        IntentType.PREVIOUS,
+        IntentType.VOLUME_UP,
+        IntentType.VOLUME_DOWN,
+        IntentType.SET_VOLUME,
+        IntentType.WHAT_IS_PLAYING,
+        IntentType.UNKNOWN,
+    ):
+        if not spotify.ensure_running():
+            return {"status": "error", "message": "Failed to launch or connect to Spotify."}
 
     if parsed.intent == IntentType.SEARCH_AND_PLAY and parsed.query:
         success = spotify.search_and_play(parsed.query)
@@ -158,10 +173,29 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
     elif parsed.intent in (IntentType.START_DICTATION, IntentType.STOP_DICTATION):
         msg = "Dictation mode requires the Mini Alexa daemon running."
 
+    elif parsed.intent == IntentType.FIND_ON_SCREEN:
+        from src.screen_locator import ScreenLocator
+        loc = ScreenLocator().locate(parsed.query or command_text, bring_to_front=False)
+        if loc.found:
+            msg = f"{loc.speech} ({loc.x}, {loc.y})"
+        else:
+            msg = loc.speech
+
     else:
         # Default fallback: try playing the whole input string as a song search
         success = spotify.search_and_play(command_text)
         msg = f"Playing {command_text}" if success else f"Could not find {command_text}"
+
+    if parsed.intent in (
+        IntentType.OPEN_NOTEPAD,
+        IntentType.TYPE_TEXT,
+        IntentType.START_DICTATION,
+        IntentType.STOP_DICTATION,
+        IntentType.FIND_ON_SCREEN,
+        IntentType.TELL_SHUT_UP,
+        IntentType.HOW_ARE_YOU,
+    ):
+        return {"status": "ok", "message": msg, "intent": parsed.intent.name, "track": None}
 
     curr = spotify.get_current_track()
     if curr and curr.title:

@@ -7,6 +7,7 @@ import pytest
 
 from src.cli import execute_direct_fallback, format_command, main, send_ipc_command
 from src.intent_parser import IntentType, ParsedIntent
+from src.screen_locator import TargetLocation
 from src.spotify_controller import TrackInfo
 
 
@@ -49,6 +50,8 @@ def test_format_command_mappings():
     assert format_command(["notepad"]) == "open notepad"
     assert format_command(["kwrite"]) == "open notepad"
     assert format_command(["type", "hello", "world"]) == "type hello world"
+    assert format_command(["find", "close", "notepad"]) == "find close notepad"
+    assert format_command(["where", "to", "click", "to", "close", "notepad"]) == "where to click to close notepad"
 
     # Direct song / raw utterance
     assert format_command(["kesariya"]) == "kesariya"
@@ -117,6 +120,21 @@ def test_execute_direct_fallback():
             res_type = execute_direct_fallback("type quick test")
             assert res_type["intent"] == "TYPE_TEXT"
             assert res_type["status"] == "ok"
+
+        fake_loc = TargetLocation(
+            x=1200,
+            y=54,
+            description="Notepad: Close button",
+            target_app="Notepad",
+            action="close",
+            found=True,
+            speech="Here is where you click to close Notepad.",
+        )
+        with patch("src.screen_locator.ScreenLocator.locate", return_value=fake_loc):
+            res_find = execute_direct_fallback("where to click to close notepad")
+            assert res_find["status"] == "ok"
+            assert res_find["intent"] == "FIND_ON_SCREEN"
+            assert "(1200, 54)" in res_find["message"]
 
 
 def test_main_cli_help(capsys):

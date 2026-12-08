@@ -45,6 +45,7 @@ class IntentType(Enum):
     TYPE_TEXT = auto()
     START_DICTATION = auto()
     STOP_DICTATION = auto()
+    FIND_ON_SCREEN = auto()
     UNKNOWN = auto()
 
 
@@ -370,6 +371,26 @@ class IntentParser:
             )
             text_to_type = (raw_match.group(1) if raw_match else type_match.group(1)).strip()
             return ParsedIntent(intent=IntentType.TYPE_TEXT, raw_text=raw_transcript, query=text_to_type)
+
+        # ---------------------------------------------------------------------
+        # Visual Screen Guidance: Point to UI element / button on screen
+        # ---------------------------------------------------------------------
+        _ui_keywords = (
+            r"(?:button|icon|bar|menu|tab|window|screen|close|exit|shut|"
+            r"minimi[sz]e|maximi[sz]e|restore|save|notepad|kwrite|kate|gedit|"
+            r"chrome|firefox|browser|terminal|kitty|konsole|dolphin|vscode|spotify)"
+        )
+        if (
+            re.match(r"^(?:show\s+me\s+|tell\s+me\s+)?where\s+(?:do\s+i\s+|should\s+i\s+|can\s+i\s+|to\s+)?(?:click|press|tap|hit)\b", normalized)
+            or re.match(r"^(?:point(?:\s+(?:to|at|out))?|highlight|locate)\s+.+$", normalized)
+            or re.match(r"^how\s+(?:do\s+i\s+|can\s+i\s+|should\s+i\s+|to\s+)(?:close|minimi[sz]e|maximi[sz]e|save|open\s+(?:a\s+)?new\s+tab|close\s+(?:a\s+|the\s+)?tab)\b", normalized)
+            or re.match(rf"^(?:show\s+me\s+)?where\s+(?:is|are)\s+.*{_ui_keywords}", normalized)
+            or re.match(rf"^find\s+.*{_ui_keywords}", normalized)
+            or re.search(r"(?:कहाँ\s*क्लिक|क्लोज़?\s*बटन\s*कहाँ|बंद\s+करने\s+के\s+लिए\s+कहाँ|कहाँ\s+दबाएं)", normalized)
+            or re.search(r"\b(?:kahan\s+click|button\s+kahan|band\s+karne\s+ke\s+liye)\b", normalized)
+        ):
+            if not re.search(r"\b(?:song|track|music|playlist|artist|album)\b", normalized):
+                return ParsedIntent(intent=IntentType.FIND_ON_SCREEN, raw_text=raw_transcript, query=normalized)
 
         # ---------------------------------------------------------------------
         # Volume: Mute / Unmute / Toggle

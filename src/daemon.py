@@ -27,6 +27,8 @@ from src.circle_widget import AlexaLockscreenWidget, CircleState
 from src.desktop_controller import DesktopController
 from src.intent_parser import IntentParser, IntentType, ParsedIntent, get_sassy_how_are_you_response
 from src.ipc_server import AlexaIPCServer
+from src.screen_locator import ScreenLocator
+from src.screen_pointer_overlay import ScreenPointerOverlay
 from src.song_recognizer import SongRecognizer
 from src.spotify_controller import SpotifyController
 from src.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
@@ -48,11 +50,15 @@ class MiniAlexaDaemon:
         lockscreen_monitor: Optional[LockscreenMonitor] = None,
         song_recognizer: Optional[SongRecognizer] = None,
         desktop_controller: Optional[DesktopController] = None,
+        screen_locator: Optional[ScreenLocator] = None,
+        pointer_overlay: Optional[ScreenPointerOverlay] = None,
         model_path: Optional[str] = None,
         enable_tts: bool = True,
     ) -> None:
         self.spotify = spotify_controller or SpotifyController()
         self.desktop = desktop_controller or DesktopController()
+        self.screen_locator = screen_locator or ScreenLocator()
+        self.pointer_overlay = pointer_overlay
         self.parser = intent_parser or IntentParser()
         self.tts = tts or TTSFeedback()
         self.widget = widget
@@ -448,6 +454,10 @@ class MiniAlexaDaemon:
             self.is_dictating = False
             self._notify("Dictation stopped.", CircleState.RESPONDING)
 
+        # 12h. Visual Screen Guidance: Point to target UI element on screen
+        elif parsed.intent == IntentType.FIND_ON_SCREEN:
+            self._handle_find_on_screen(parsed.query or raw_transcript, speak=True)
+
         # 13. Unrecognized command
         else:
             self._notify("Sorry, I didn't catch that", CircleState.IDLE)
@@ -582,6 +592,9 @@ class MiniAlexaDaemon:
             status_msg = "Dictation stopped"
             self._notify(status_msg, CircleState.RESPONDING, speak=False)
 
+        elif parsed.intent == IntentType.FIND_ON_SCREEN:
+            _, status_msg = self._handle_find_on_screen(parsed.query or raw_command, speak=True)
+
         else:
             status_msg = f"Command not recognized: {raw_command}"
             return {"status": "error", "message": status_msg, "intent": parsed.intent.name}
@@ -597,6 +610,54 @@ class MiniAlexaDaemon:
             "intent": parsed.intent.name,
             "track": track_info,
         }
+
+    def _get_alexa_emblem_origin(self) -> tuple[int, int]:
+        """Compute screen (x, y) center of the Alexa emblem for pointer ray origin."""
+        app = QApplication.instance()
+        screen = app.primaryScreen() if app else None
+        screen_w = screen.geometry().width() if screen else 1920
+
+        # Default top-center MiniAlexaOverlay position: x=(screen_w-260)//2, y=40; circle center at (+130, +37)
+        default_x = screen_w // 2
+        default_y = 77
+
+        if self.widget is not None:
+            try:
+                wx = int(self.widget.x())
+                wy = int(self.widget.y())
+                # On Wayland, KWin rule positions MiniAlexaOverlay while Qt may still report (0, 0)
+                if wx != 0 or wy != 0:
+                    circle = getattr(self.widget, "circle", None)
+                    if circle is not None:
+                        cx = wx + int(circle.x()) + int(circle.width()) // 2
+                        cy = wy + int(circle.y()) + int(circle.height()) // 2
+                        if cx > 0 and cy > 0:
+                            return (cx, cy)
+                    return (wx + 130, wy + 37)
+            except Exception:
+                pass
+
+        return (default_x, default_y)
+
+    def _handle_find_on_screen(self, query: str, speak: bool = True) -> tuple[bool, str]:
+        """Locate UI element requested by `query` and trigger animated shaky pointer."""
+        location = self.screen_locator.locate(query, bring_to_front=True)
+        if not location.found:
+            msg = location.speech or f"I couldn't find that on your screen."
+            self._notify(msg, CircleState.IDLE, speak=speak)
+            return False, msg
+
+        origin = self._get_alexa_emblem_origin()
+        if self.pointer_overlay is not None:
+            self.pointer_overlay.point_to(
+                origin,
+                (location.x, location.y),
+                label=location.description,
+            )
+
+        msg = location.speech or location.description
+        self._notify(msg, CircleState.RESPONDING, speak=speak)
+        return True, msg
 
     def _notify(self, message: str, state: CircleState, speak: bool = True) -> None:
         """Display visual badge on the lockscreen widget and speak aloud via TTS."""
@@ -658,15 +719,36 @@ def main() -> None:
     widget = None
     tray = None
     monitor = None
+    pointer_overlay = None
     if not args.headless:
         widget = AlexaLockscreenWidget()
         monitor = LockscreenMonitor()
+        pointer_overlay = ScreenPointerOverlay()
 
         # Hide floating widget on desktop by default; only show on lockscreen
         if not monitor.is_locked:
             widget.hide()
         else:
             widget.show()
+
+        # Temporarily reveal the Alexa emblem on desktop while pointer animation plays
+        _temp_widget_shown = {"active": False}
+
+        def _on_pointer_started(*_args) -> None:
+            if widget.isHidden():
+                _temp_widget_shown["active"] = True
+                widget.update_state(CircleState.RESPONDING)
+                widget.show()
+
+        def _on_pointer_finished() -> None:
+            if _temp_widget_shown["active"]:
+                _temp_widget_shown["active"] = False
+                widget.update_state(CircleState.IDLE)
+                if monitor is None or not monitor.is_locked:
+                    widget.hide()
+
+        pointer_overlay.point_requested.connect(_on_pointer_started)
+        pointer_overlay.animation_finished.connect(_on_pointer_finished)
 
         icon_path = os.path.join(_PROJECT_ROOT, "assets", "alexa.png")
         tray = MiniAlexaTrayIcon(
@@ -680,6 +762,7 @@ def main() -> None:
         widget=widget,
         tray_icon=tray,
         lockscreen_monitor=monitor,
+        pointer_overlay=pointer_overlay,
         enable_tts=not args.no_tts,
     )
     if tray:

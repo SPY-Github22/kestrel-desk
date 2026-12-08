@@ -1,0 +1,277 @@
+"""Unit tests for ScreenLocator query interpretation and window target calculation."""
+
+import pytest
+
+from src.screen_locator import ScreenLocator, ScreenQuery, WindowInfo, parse_screen_query
+
+
+def _make_kwrite_window(
+    x: float = 100,
+    y: float = 100,
+    width: float = 800,
+    height: float = 600,
+    titlebar_h: float = 28,
+    active: bool = True,
+    minimized: bool = False,
+    stacking_order: int = 3,
+) -> WindowInfo:
+    return WindowInfo(
+        caption="Untitled — KWrite",
+        resource_class="org.kde.kwrite",
+        resource_name="kwrite",
+        x=x,
+        y=y,
+        width=width,
+        height=height,
+        client_x=x,
+        client_y=y + titlebar_h,
+        client_width=width,
+        client_height=height - titlebar_h,
+        minimized=minimized,
+        active=active,
+        dock=False,
+        desktop_window=False,
+        no_border=False,
+        stacking_order=stacking_order,
+        pid=1234,
+        internal_id="{kwrite-uuid}",
+    )
+
+
+def _make_chrome_window(active: bool = False, stacking_order: int = 2) -> WindowInfo:
+    return WindowInfo(
+        caption="Google Chrome",
+        resource_class="google-chrome",
+        resource_name="google-chrome",
+        x=0,
+        y=36,
+        width=1920,
+        height=1044,
+        client_x=0,
+        client_y=36,
+        client_width=1920,
+        client_height=1044,
+        minimized=False,
+        active=active,
+        dock=False,
+        desktop_window=False,
+        no_border=False,
+        stacking_order=stacking_order,
+        pid=5678,
+        internal_id="{chrome-uuid}",
+    )
+
+
+def test_parse_screen_query_actions_and_apps():
+    cases = [
+        ("where to click to close notepad", "close", "notepad"),
+        ("how do i close the notepad", "close", "notepad"),
+        ("find the close button on kwrite", "close", "notepad"),
+        ("नोटपैड बंद करने के लिए कहाँ क्लिक करें", "close", "notepad"),
+        ("minimize google chrome", "minimize", "chrome"),
+        ("maximize firefox", "maximize", "firefox"),
+        ("close this window", "close", None),
+        ("where is the address bar in chrome", "address_bar", "chrome"),
+        ("open new tab in browser", "new_tab", "browser"),
+    ]
+    for phrase, expected_action, expected_app in cases:
+        parsed = parse_screen_query(phrase)
+        assert parsed.action == expected_action, f"Action mismatch for '{phrase}': got {parsed.action}"
+        assert parsed.app == expected_app, f"App mismatch for '{phrase}': got {parsed.app}"
+
+
+def test_locate_kwrite_close_button_exact_breeze_coords():
+    kwrite = _make_kwrite_window(x=200, y=80, width=900, height=700, titlebar_h=28)
+    dock = WindowInfo(
+        caption="",
+        resource_class="plasmashell",
+        resource_name="plasmashell",
+        x=0,
+        y=0,
+        width=1920,
+        height=52,
+        client_x=0,
+        client_y=0,
+        client_width=1920,
+        client_height=52,
+        dock=True,
+    )
+    locator = ScreenLocator(
+        window_lister=lambda: [dock, kwrite],
+        window_raiser=lambda w: True,
+        buttons_on_right="IAX",
+    )
+
+    loc = locator.locate("where to click to close notepad")
+    assert loc.found is True
+    assert loc.target_app == "Notepad"
+    assert loc.action == "close"
+    # Breeze close X center for 28px titlebar: fw - 15, fy + 14
+    assert loc.x == 200 + 900 - 15
+    assert loc.y == 80 + 14
+    assert "close Notepad" in loc.speech
+
+
+def test_locate_kwrite_maximize_and_minimize_buttons():
+    kwrite = _make_kwrite_window(x=100, y=100, width=800, height=600, titlebar_h=28)
+    locator = ScreenLocator(
+        window_lister=lambda: [kwrite],
+        window_raiser=lambda w: True,
+        buttons_on_right="IAX",
+    )
+
+    loc_max = locator.locate("where to click to maximize notepad")
+    assert loc_max.found is True
+    assert loc_max.x == 100 + 800 - 39
+    assert loc_max.y == 100 + 14
+
+    loc_min = locator.locate("minimize notepad")
+    assert loc_min.found is True
+    assert loc_min.x == 100 + 800 - 63
+    assert loc_min.y == 100 + 14
+
+
+def test_locate_chrome_csd_close_and_address_bar():
+    chrome = _make_chrome_window(active=True)
+    locator = ScreenLocator(
+        window_lister=lambda: [chrome],
+        window_raiser=lambda w: True,
+        buttons_on_right="IAX",
+    )
+
+    loc_close = locator.locate("close chrome")
+    assert loc_close.found is True
+    assert loc_close.x == 1920 - 18
+    assert loc_close.y == 36 + 18
+
+    loc_addr = locator.locate("where is the search bar in chrome")
+    assert loc_addr.found is True
+    assert loc_addr.y == 36 + 56
+
+
+def test_locate_missing_app_returns_not_found():
+    chrome = _make_chrome_window(active=True)
+    locator = ScreenLocator(
+        window_lister=lambda: [chrome],
+        window_raiser=lambda w: True,
+    )
+
+    loc = locator.locate("where to click to close notepad")
+    assert loc.found is False
+    assert loc.reason == "not_found"
+    assert "couldn't find an open notepad" in loc.speech.lower()
+
+
+def test_locate_this_window_selects_active_non_overlay_window():
+    overlay = WindowInfo(
+        caption="MiniAlexaOverlay",
+        resource_class="python",
+        resource_name="python",
+        x=830,
+        y=40,
+        width=260,
+        height=95,
+        client_x=830,
+        client_y=40,
+        client_width=260,
+        client_height=95,
+        active=False,
+        stacking_order=9,
+    )
+    kwrite = _make_kwrite_window(x=50, y=60, width=700, height=500, active=True, stacking_order=4)
+    chrome = _make_chrome_window(active=False, stacking_order=2)
+    locator = ScreenLocator(
+        window_lister=lambda: [overlay, chrome, kwrite],
+        window_raiser=lambda w: True,
+        buttons_on_right="IAX",
+    )
+
+    loc = locator.locate("where to click to close this window")
+    assert loc.found is True
+    assert loc.x == 50 + 700 - 15
+    assert loc.y == 60 + 14
+
+
+def test_locate_raises_background_window_when_obscured():
+    chrome = _make_chrome_window(active=True, stacking_order=5)
+    kwrite = _make_kwrite_window(x=300, y=200, width=800, height=500, active=False, stacking_order=2)
+    raised = []
+
+    def fake_raise(win: WindowInfo) -> bool:
+        raised.append(win.internal_id)
+        return True
+
+    locator = ScreenLocator(
+        window_lister=lambda: [chrome, kwrite],
+        window_raiser=fake_raise,
+        buttons_on_right="IAX",
+    )
+
+    loc = locator.locate("close notepad", bring_to_front=True)
+    assert loc.found is True
+    assert raised == ["{kwrite-uuid}"]
+    assert loc.x == 300 + 800 - 15
+    assert loc.y == 200 + 14
+
+
+def test_locate_generic_app_by_caption_or_class():
+    vlc = WindowInfo(
+        caption="VLC media player",
+        resource_class="vlc",
+        resource_name="vlc",
+        x=120,
+        y=90,
+        width=1000,
+        height=650,
+        client_x=120,
+        client_y=118,
+        client_width=1000,
+        client_height=622,
+        active=True,
+        stacking_order=3,
+    )
+    locator = ScreenLocator(
+        window_lister=lambda: [vlc],
+        window_raiser=lambda w: True,
+        buttons_on_right="IAX",
+    )
+    loc = locator.locate("where to click to close vlc")
+    assert loc.found is True
+    assert loc.x == 120 + 1000 - 15
+    assert loc.y == 90 + 14
+
+
+def test_locate_left_side_close_button_and_narrow_window_clamp():
+    tiny_kwrite = _make_kwrite_window(x=50, y=50, width=70, height=50, titlebar_h=28)
+
+    # Close button placed on left side
+    locator_left = ScreenLocator(
+        window_lister=lambda: [tiny_kwrite],
+        window_raiser=lambda w: True,
+        buttons_on_left="XIA",
+        buttons_on_right="",
+    )
+    loc_left = locator_left.locate("close notepad")
+    assert loc_left.found is True
+    assert loc_left.x == 50 + 15
+    assert loc_left.y == 50 + 14
+
+    # Narrow window clamps minimize button safely within left boundary
+    locator_right = ScreenLocator(
+        window_lister=lambda: [tiny_kwrite],
+        window_raiser=lambda w: True,
+        buttons_on_left="M",
+        buttons_on_right="IAX",
+    )
+    loc_min = locator_right.locate("minimize notepad")
+    assert loc_min.found is True
+    assert loc_min.x >= 50 + 6
+    assert loc_min.x <= 50 + 70 - 6
+
+
+def test_locate_empty_query_or_empty_desktop_handles_gracefully():
+    locator_empty = ScreenLocator(window_lister=lambda: [], window_raiser=lambda w: True)
+    res = locator_empty.locate("")
+    assert res.found is False
+    assert res.reason == "no_windows"
+

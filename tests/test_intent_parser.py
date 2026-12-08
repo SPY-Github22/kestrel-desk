@@ -723,4 +723,28 @@ def test_desktop_and_typing_intents(parser):
         assert res.query == expected_text, f"Failed text for '{phrase}': expected '{expected_text}', got '{res.query}'"
 
 
+def test_find_on_screen_intents(parser):
+    visual_phrases = [
+        "where to click to close notepad",
+        "alexa, where do i click to close the notepad?",
+        "show me where to click to close chrome",
+        "how to close notepad",
+        "how do i minimize firefox",
+        "where is the close button for notepad",
+        "find the close button",
+        "find close notepad",
+        "point to the close button on kwrite",
+        "highlight address bar in chrome",
+        "नोटपैड बंद करने के लिए कहाँ क्लिक करें",
+        "क्लोज बटन कहाँ है",
+        "notepad band karne ke liye kahan click kare",
+    ]
+    for phrase in visual_phrases:
+        res = parser.parse(phrase)
+        assert res.intent == IntentType.FIND_ON_SCREEN, f"Failed for '{phrase}': got {res.intent}"
+        assert res.query
+
+    # Verify music searches mentioning "find" are NOT swallowed by FIND_ON_SCREEN
+    assert parser.parse("find song starboy").intent == IntentType.SEARCH_AND_PLAY
+    assert parser.parse("find this song").intent == IntentType.RECOGNIZE_SONG
 

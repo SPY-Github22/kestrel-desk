@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QApplication
 from src.circle_widget import CircleState
 from src.daemon import MiniAlexaDaemon
 from src.intent_parser import IntentParser, SASSY_HOW_ARE_YOU_EN, SASSY_HOW_ARE_YOU_HI
+from src.screen_locator import TargetLocation
 from src.song_recognizer import RecognizedSong
 from src.spotify_controller import TrackInfo
 
@@ -35,11 +36,21 @@ def mock_components(qapp):
 
     mock_tts = MagicMock()
     mock_widget = MagicMock()
+    mock_widget.x.return_value = 830
+    mock_widget.y.return_value = 40
+    mock_widget.circle.x.return_value = 97
+    mock_widget.circle.y.return_value = 4
+    mock_widget.circle.width.return_value = 66
+    mock_widget.circle.height.return_value = 66
     mock_desktop = MagicMock()
+    mock_locator = MagicMock()
+    mock_overlay = MagicMock()
 
     daemon = MiniAlexaDaemon(
         spotify_controller=mock_spotify,
         desktop_controller=mock_desktop,
+        screen_locator=mock_locator,
+        pointer_overlay=mock_overlay,
         intent_parser=IntentParser(),
         tts=mock_tts,
         widget=mock_widget,
@@ -509,7 +520,48 @@ def test_daemon_continuous_dictation(mock_components):
     )
 
 
+def test_daemon_find_on_screen_found_and_not_found(mock_components):
+    daemon, _, mock_tts, mock_widget = mock_components
 
+    # 1. Target found -> launches pointer overlay and speaks confirmation
+    daemon.screen_locator.locate.return_value = TargetLocation(
+        x=1885,
+        y=54,
+        description="Notepad: Close button",
+        target_app="Notepad",
+        action="close",
+        found=True,
+        speech="Here is where you click to close Notepad.",
+    )
+    daemon.process_command("alexa where to click to close notepad")
+    daemon.screen_locator.locate.assert_called_once()
+    daemon.pointer_overlay.point_to.assert_called_once_with(
+        (960, 77),
+        (1885, 54),
+        label="Notepad: Close button",
+    )
+    mock_tts.speak.assert_called_with("Here is where you click to close Notepad.", non_blocking=True)
+    mock_widget.show_status.assert_called_with(
+        "Here is where you click to close Notepad.",
+        state=CircleState.RESPONDING,
+        duration_sec=4.0,
+    )
 
-
+    # 2. Target not found -> does not trigger overlay, speaks helpful message
+    daemon.pointer_overlay.point_to.reset_mock()
+    daemon.screen_locator.locate.return_value = TargetLocation(
+        x=0,
+        y=0,
+        description="Notepad is not open",
+        target_app="Notepad",
+        action="close",
+        found=False,
+        reason="not_found",
+        speech="I couldn't find an open notepad on your screen.",
+    )
+    res = daemon.execute_terminal_command("where to click to close notepad")
+    assert res["status"] == "ok"
+    assert res["intent"] == "FIND_ON_SCREEN"
+    assert "couldn't find an open notepad" in res["message"].lower()
+    daemon.pointer_overlay.point_to.assert_not_called()
 
