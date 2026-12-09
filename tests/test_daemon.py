@@ -765,4 +765,10 @@ def test_daemon_persistent_routines_save_run_list_and_delete(mock_components):
     res_list_empty = daemon.execute_terminal_command("list my routines")
     assert "no saved routines" in res_list_empty["message"].lower()
 
+    res_sys = daemon.execute_terminal_command("system status")
+    assert res_sys["ok"] is True
+    assert res_sys["intent"] == "SYSTEM_STATUS"
+    assert "cpu load" in res_sys["message"].lower()
+    assert "disk usage" in res_sys["message"].lower()
+
 

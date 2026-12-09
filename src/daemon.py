@@ -41,6 +41,7 @@ from src.screen_pointer_overlay import ScreenPointerOverlay
 from src.song_recognizer import SongRecognizer
 from src.spotify_controller import SpotifyController
 from src.system_controller import SystemController
+from src.system_telemetry import SystemTelemetryMonitor, format_system_status_summary
 from src.timer_manager import TimerEntry, TimerManager, format_duration_speech
 from src.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
 from src.voice_engine import TTSFeedback, VoiceEngine
@@ -76,6 +77,7 @@ class MiniAlexaDaemon:
         timer_manager: Optional[TimerManager] = None,
         conversation_context: Optional[ConversationContext] = None,
         memory_store: Optional[MemoryStore] = None,
+        telemetry_monitor: Optional[SystemTelemetryMonitor] = None,
         model_path: Optional[str] = None,
         enable_tts: bool = True,
     ) -> None:
@@ -87,6 +89,9 @@ class MiniAlexaDaemon:
         self.timers = timer_manager or TimerManager(on_timer_expired=self._on_timer_expired)
         self.context = conversation_context or ConversationContext()
         self.memory = memory_store or MemoryStore()
+        self.telemetry = telemetry_monitor or SystemTelemetryMonitor(
+            on_alert=lambda msg: self._notify(msg, CircleState.RESPONDING, speak=True)
+        )
         self.parser = intent_parser or IntentParser(extra_app_names=self.system.list_known_app_names())
         self.tts = tts or TTSFeedback()
         self.widget = widget
@@ -1067,6 +1072,11 @@ class MiniAlexaDaemon:
             self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
             return ok, msg
 
+        if parsed.intent == IntentType.SYSTEM_STATUS:
+            msg = format_system_status_summary()
+            self._notify(msg, CircleState.RESPONDING, speak=speak_default)
+            return True, msg
+
         if parsed.intent == IntentType.SYSTEM_TIME:
             msg = self.system.get_time_summary()
             self._notify(msg, CircleState.RESPONDING, speak=speak_default)
@@ -1156,12 +1166,14 @@ class MiniAlexaDaemon:
         logger.info("Starting Mini Alexa background listening...")
         self.ipc.start()
         self.spotify.start_playback_watcher()
+        self.telemetry.start()
         self.voice_engine.start_listening()
 
     def stop(self) -> None:
         """Stop voice engine listening cleanly."""
         logger.info("Stopping Mini Alexa daemon...")
         self.timers.stop()
+        self.telemetry.stop()
         self.memory.close()
         self.ipc.stop()
         self.spotify.stop_playback_watcher()
