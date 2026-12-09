@@ -51,6 +51,7 @@ def mock_components(qapp):
     mock_system.adjust_brightness.return_value = (True, "Brightness set to 35 percent.")
     mock_system.get_battery_status.return_value = (True, "Battery is at 80 percent.")
     mock_system.get_time_summary.return_value = "It's 9:00 PM on Tuesday, December 8."
+    mock_system.wait_for_window.return_value = (True, MagicMock())
 
     daemon = MiniAlexaDaemon(
         spotify_controller=mock_spotify,
@@ -729,5 +730,14 @@ def test_daemon_chain_aborts_on_failure_and_pauses_on_confirmation(mock_componen
     assert res_stale["ok"] is False
     assert "active screen target" in res_stale["message"].lower()
     daemon.screen_locator.locate.assert_not_called()
+
+    # 4. Post-action window verification aborts typing if window fails to focus
+    daemon.desktop.type_text.reset_mock()
+    daemon.desktop.launch_notepad.return_value = True
+    daemon.system.wait_for_window.return_value = (False, None)
+    res_unfocused = daemon.execute_terminal_command("open notepad and type secret text")
+    assert res_unfocused["ok"] is False
+    assert "did not come into focus" in res_unfocused["message"].lower()
+    daemon.desktop.type_text.assert_not_called()
 
 

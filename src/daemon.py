@@ -558,8 +558,12 @@ class MiniAlexaDaemon:
                     return {"status": "ok", "ok": True, "message": last_msg, "intent": last_intent, "track": None}
                 if res.get("status") != "ok" or res.get("ok") is False:
                     return res
-                if idx + 1 < len(clauses) and res.get("intent") in ("OPEN_NOTEPAD", "OPEN_APP"):
-                    time.sleep(0.45)
+                if idx + 1 < len(clauses):
+                    p_clause = self.parser.parse(clause_resolved)
+                    win_ok, win_err = self._verify_chain_window_ready(res.get("intent", ""), p_clause.query)
+                    if not win_ok and win_err:
+                        self._notify(win_err, CircleState.IDLE, speak=True)
+                        return {"status": "ok", "ok": False, "message": win_err, "intent": last_intent, "track": None}
             return {"status": "ok", "ok": True, "message": last_msg, "intent": last_intent, "track": None}
 
         parsed: ParsedIntent = self.parser.parse(resolved_full)
@@ -809,6 +813,25 @@ class MiniAlexaDaemon:
             pass
         self._notify(msg, CircleState.RESPONDING, speak=True)
 
+    def _verify_chain_window_ready(self, intent_name: str, app_hint: Optional[str]) -> Tuple[bool, Optional[str]]:
+        """Wait for launched or focused window before running dependent chained steps."""
+        if intent_name not in ("OPEN_NOTEPAD", "OPEN_APP", "WINDOW_ACTION"):
+            return True, None
+        if intent_name == "WINDOW_ACTION":
+            if not app_hint or not any(app_hint.startswith(p) for p in ("focus:", "restore:", "maximize:", "snap_")):
+                return True, None
+            target = app_hint.split(":", 1)[1] or self.context.get_snapshot().get("active_app")
+        elif intent_name == "OPEN_NOTEPAD":
+            target = "notepad"
+        else:
+            target = app_hint or self.context.get_snapshot().get("active_app")
+
+        ok_win, _ = self.system.wait_for_window(target, timeout_sec=2.0, require_active=True)
+        if not ok_win:
+            label = target or "target window"
+            return False, f"Opened {label}, but its window did not come into focus."
+        return True, None
+
     def _run_chained_voice_commands(self, clauses: list[str]) -> None:
         """Execute multi-clause spoken instructions sequentially, pausing on confirmation or failure."""
         for idx, clause in enumerate(clauses):
@@ -818,8 +841,11 @@ class MiniAlexaDaemon:
                 break
             if idx + 1 < len(clauses):
                 p = self.parser.parse(clause_resolved)
-                if p.intent in (IntentType.OPEN_NOTEPAD, IntentType.OPEN_APP):
-                    time.sleep(0.45)
+                win_ok, win_err = self._verify_chain_window_ready(p.intent.name, p.query)
+                if not win_ok:
+                    if win_err:
+                        self._notify(win_err, CircleState.IDLE, speak=True)
+                    break
 
     def _try_consume_confirmation(self, raw_text: str, speak: bool = True) -> Optional[str]:
         """Handle reply to an active destructive-action confirmation prompt."""
