@@ -336,8 +336,6 @@ def test_search_and_play_intents(parser):
         ("can you play shape of you spotify", "shape of you"),
         ("play song carrier", "Khairiyat"),
         ("play khariyat", "Khairiyat"),
-        ("carrier", "Khairiyat"),
-        ("khariyat", "Khairiyat"),
     ]
     for text, expected_query in test_cases:
         res = parser.parse(text)
@@ -394,16 +392,21 @@ def test_recognize_song_intents(parser):
 
 
 def test_fallback_song_search_intents(parser):
-    # Direct song names without "play" (including Hindi/regional songs)
-    res1 = parser.parse("channa mere ya")
+    # Spotify song search requires explicit 'play' / 'song' / 'gaana' phrasing
+    assert parser.parse("channa mere ya").intent == IntentType.UNKNOWN
+    assert parser.parse("kesariya").intent == IntentType.UNKNOWN
+    assert parser.parse("tum hi ho").intent == IntentType.UNKNOWN
+    assert parser.parse("increase fan speed").intent == IntentType.UNSUPPORTED_HARDWARE
+
+    res1 = parser.parse("play channa mere ya")
     assert res1.intent == IntentType.SEARCH_AND_PLAY
     assert res1.query == "Channa Mereya"
 
-    res2 = parser.parse("kesariya")
+    res2 = parser.parse("play kesariya")
     assert res2.intent == IntentType.SEARCH_AND_PLAY
     assert res2.query == "kesariya"
 
-    res3 = parser.parse("tum hi ho")
+    res3 = parser.parse("play tum hi ho")
     assert res3.intent == IntentType.SEARCH_AND_PLAY
     assert res3.query == "tum hi ho"
 
@@ -423,8 +426,7 @@ def test_hindi_devanagari_commands(parser):
     assert res3.query == "मुस्काने झूठी हैं"
 
     res4 = parser.parse("आलेक्सा अपने मुस्काने जोटी हैं")
-    assert res4.intent == IntentType.SEARCH_AND_PLAY
-    assert res4.query == "मुस्काने जोटी हैं"
+    assert res4.intent == IntentType.UNKNOWN
 
     res5 = parser.parse("रोको")
     assert res5.intent == IntentType.PAUSE
@@ -574,21 +576,18 @@ def test_explicit_search_and_song_commands(parser):
     assert res4.intent == IntentType.SEARCH_AND_PLAY
     assert res4.query == "believer"
 
-    # Direct short title
+    # Bare unprefixed title no longer hijacks Spotify
     res5 = parser.parse("believer")
-    assert res5.intent == IntentType.SEARCH_AND_PLAY
-    assert res5.query == "believer"
+    assert res5.intent == IntentType.UNKNOWN
 
     # Phonetic Whisper & Devanagari variations for Believer
     for variant in [
         "Play deliver",
         "play deliver",
         "deliver song",
-        "बिलीवर",
         "ले बिलीवर",
         "प्ले बिलीवर",
         "प्ले करो बिलीवर",
-        "बिल्ली वर",
     ]:
         parsed = parser.parse(variant)
         assert parsed.intent == IntentType.SEARCH_AND_PLAY, f"Failed intent for {variant}: {parsed.intent}"
@@ -880,5 +879,23 @@ def test_web_search_intents_and_local_priority(parser):
     assert parser.parse("search for believer").intent == IntentType.SEARCH_AND_PLAY
     assert parser.parse("what time is it").intent == IntentType.SYSTEM_TIME
     assert parser.parse("how much battery is left").intent == IntentType.BATTERY_STATUS
+
+
+def test_power_profile_and_unsupported_hardware_guards(parser):
+    p1 = parser.parse("set power profile to performance")
+    assert p1.intent == IntentType.POWER_PROFILE
+    assert p1.query == "performance"
+
+    p2 = parser.parse("battery saver mode")
+    assert p2.intent == IntentType.POWER_PROFILE
+    assert p2.query == "battery saver"
+
+    hw1 = parser.parse("increase fan speed")
+    assert hw1.intent == IntentType.UNSUPPORTED_HARDWARE
+    assert hw1.query == "fan"
+
+    hw2 = parser.parse("turn off wifi")
+    assert hw2.intent == IntentType.UNSUPPORTED_HARDWARE
+    assert hw2.query == "wifi"
 
 

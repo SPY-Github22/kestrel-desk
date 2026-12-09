@@ -68,6 +68,8 @@ class IntentType(Enum):
     DELETE_ROUTINE = auto()
     LIST_ROUTINES = auto()
     WEB_SEARCH = auto()
+    POWER_PROFILE = auto()
+    UNSUPPORTED_HARDWARE = auto()
     UNKNOWN = auto()
 
 
@@ -527,6 +529,22 @@ class IntentParser:
             normalized,
         ):
             return ParsedIntent(intent=IntentType.SYSTEM_STATUS, raw_text=raw_transcript)
+
+        prof_m = re.match(
+            r"^(?:(?:set|switch|change|put|turn\s+on|enable)\s+(?:the\s+|my\s+)?)?"
+            r"(?:(?:power\s+profile|power\s+mode|thermal\s+mode)\s+(?:to\s+)?)?"
+            r"(performance|balanced|power[\s-]?saver|battery\s+saver)(?:\s+mode|\s+profile)?$",
+            normalized,
+        )
+        if prof_m:
+            return ParsedIntent(intent=IntentType.POWER_PROFILE, raw_text=raw_transcript, query=prof_m.group(1).strip())
+
+        if re.search(r"\b(?:fan\s+speed|fans|rpm|wi[\s-]?fi|bluetooth)\b", normalized) and re.search(
+            r"\b(?:increase|decrease|raise|lower|turn\s+on|turn\s+off|enable|disable|toggle|set|adjust|boost|slow|speed\s+up)\b",
+            normalized,
+        ):
+            hw_kind = "fan" if re.search(r"\bfan", normalized) else ("wifi" if "wi" in normalized else "bluetooth")
+            return ParsedIntent(intent=IntentType.UNSUPPORTED_HARDWARE, raw_text=raw_transcript, query=hw_kind)
 
         if re.match(r"^(?:what\s+(?:time|day|date)\s+is\s+it|current\s+time|tell\s+me\s+the\s+time)$", normalized):
             return ParsedIntent(intent=IntentType.SYSTEM_TIME, raw_text=raw_transcript)
@@ -1137,29 +1155,6 @@ class IntentParser:
         ) and len(normalized.split()) >= 3:
             return ParsedIntent(intent=IntentType.WEB_SEARCH, raw_text=raw_transcript, query=normalized)
 
-        # ---------------------------------------------------------------------
-        # Fallback 2: Direct Song Names (e.g. "kesariya", "tum hi ho", "believer")
-        # Explicitly excludes conversational speech, sentences, or phrases with stop words!
-        # ---------------------------------------------------------------------
-        if normalized.lower() in PHONETIC_SONG_CORRECTIONS:
-            return ParsedIntent(
-                intent=IntentType.SEARCH_AND_PLAY,
-                raw_text=raw_transcript,
-                query=PHONETIC_SONG_CORRECTIONS[normalized.lower()],
-            )
-
-        tokens = normalized.lower().split()
-        is_greeting = tokens == ["hi"] or (len(tokens) >= 1 and tokens[0] == "hi" and len(tokens) <= 2)
-        has_conversational = any(w in CONVERSATIONAL_WORDS for w in tokens) or is_greeting
-
-        # For direct un-prefixed song titles: must be 1 to 3 words and contain NO conversational words
-        if 1 <= len(tokens) <= 3 and not has_conversational:
-            if len(normalized) > 1:
-                return ParsedIntent(
-                    intent=IntentType.SEARCH_AND_PLAY,
-                    raw_text=raw_transcript,
-                    query=normalized,
-                )
-
-        # If it doesn't match any command or concise song name, it's UNKNOWN (do not start Spotify!)
+        # Explicit song commands ('play ...', 'song ...', 'search for ...') are handled above.
+        # Do NOT fall back to Spotify for random unprefixed 1-3 word phrases.
         return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
