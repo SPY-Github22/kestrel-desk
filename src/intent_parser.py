@@ -614,7 +614,14 @@ class IntentParser:
             normalized,
         )
         if term_run_m:
-            cmd_part = re.sub(r"\s+cli$", "", term_run_m.group(1).strip()).strip()
+            raw_term_m = re.search(
+                r"\b(?:open|launch|start|run|execute)\s+(.+?)\s+(?:on|in|inside)\s+(?:the\s+|my\s+)?"
+                r"(?:(?:one\s+of\s+(?:the\s+)?|first\s+|1st\s+|second\s+|2nd\s+|third\s+|3rd\s+|other\s+)?(?:terminals?|kitty|konsole)(?:\s+(?:1|2|3|one|two|three))?)\s*[?!.]*$",
+                raw_transcript.strip(),
+                re.IGNORECASE,
+            )
+            cmd_raw = raw_term_m.group(1).strip() if raw_term_m else term_run_m.group(1).strip()
+            cmd_part = re.sub(r"\s+cli$", "", cmd_raw, flags=re.IGNORECASE).strip()
             ord_raw = (term_run_m.group(2) or "").strip()
             num_raw = (term_run_m.group(4) or "").strip()
             inst_idx = 0
@@ -676,10 +683,17 @@ class IntentParser:
                 and not re.search(r"\b(?:songs?|tracks?|music|playlists?|timers?|alarms?)\b", target_app)
             ):
                 count_val: Optional[int] = None
-                cnt_m = re.match(r"^(2|3|4|two|three|four)\s+(.+?)(?:\s+windows?)?$", target_app)
+                cnt_m = re.match(r"^(\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(.+?)(?:\s+windows?)?$", target_app)
                 if cnt_m:
                     cnt_tok = cnt_m.group(1).lower()
-                    count_val = {"two": 2, "three": 3, "four": 4}.get(cnt_tok) or int(cnt_tok)
+                    word_cnt = {
+                        "two": 2, "three": 3, "four": 4, "five": 5,
+                        "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+                    }
+                    raw_cnt = word_cnt.get(cnt_tok) if cnt_tok in word_cnt else int(cnt_tok)
+                    if raw_cnt <= 0:
+                        return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
+                    count_val = min(4, raw_cnt)
                     app_part = cnt_m.group(2).strip()
                     if app_part.endswith("s") and app_part not in {"files", "settings"}:
                         app_part = app_part[:-1]

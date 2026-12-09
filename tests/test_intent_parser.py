@@ -948,4 +948,15 @@ def test_full_complex_joined_workspace_sentence(parser):
     p4 = parser.parse(clauses[4])
     assert p4.intent == IntentType.RUN_IN_TERMINAL and p4.query == "antigravity" and p4.value == 0
 
+    # Numeric extremes on instance counts clamp safely to 4 or reject 0
+    p_999 = parser.parse("open 999 terminals")
+    assert p_999.intent == IntentType.OPEN_APP and p_999.query == "terminal" and p_999.value == 4
+    assert parser.parse("open 0 terminals").intent == IntentType.UNKNOWN
+
+    # Punctuation/flags preserved for terminal CLI execution
+    p_flags = parser.parse("run ls -la in terminal 2")
+    assert p_flags.intent == IntentType.RUN_IN_TERMINAL
+    assert p_flags.query == "ls -la"
+    assert p_flags.value == 1
+
 
