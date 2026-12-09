@@ -9,6 +9,8 @@ def test_parse_duration_seconds():
     assert parse_duration_seconds("set a 5 minute timer") == 300
     assert parse_duration_seconds("remind me in 90 seconds") == 90
     assert parse_duration_seconds("1 hour 30 minutes") == 5400
+    assert parse_duration_seconds("twenty five minutes") == 1500
+    assert parse_duration_seconds("forty-five seconds") == 45
     assert parse_duration_seconds("half an hour") == 1800
     assert parse_duration_seconds("no time mentioned") is None
 
@@ -61,11 +63,14 @@ def test_paraphrased_system_window_timer_and_typos():
 def test_conversational_chatter_rejected_cleanly():
     matcher = PhraseMatcher()
 
-    # Non-command chatter must NOT false-trigger any system action
+    # Non-command chatter & false-positive idiom traps must NOT trigger any system action
     assert matcher.match("you might want to phrase it differently") is None
     assert matcher.match("i think dinner sounds good tonight") is None
     assert matcher.match("can you hear me okay") is None
     assert matcher.match("hi") is None
+    assert matcher.match("lock me up") is None
+    assert matcher.match("close to you") is None
+    assert matcher.match("close enough") is None
 
 
 def test_phrase_matcher_speed_under_15ms():

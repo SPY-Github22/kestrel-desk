@@ -159,16 +159,16 @@ _RIGHT_CUES = re.compile(r"\bright\b", re.I)
 _TIMER_UNIT_RE = re.compile(r"\b(\d+|a|one|two|three|four|five|ten|fifteen|twenty|thirty|half)\s*(?:sec(?:ond)?s?|min(?:ute)?s?|hr|hours?)\b", re.I)
 
 _WORD_NUMS: Dict[str, int] = {
-    "a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
     "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
-    "fifteen": 15, "twenty": 20, "twenty five": 25, "thirty": 30, "forty": 40,
-    "forty five": 45, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80,
-    "ninety": 90, "hundred": 100,
+    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17,
+    "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40,
+    "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100,
 }
 
 
 def parse_duration_seconds(text: str) -> Optional[int]:
-    """Parse natural timer durations such as '5 minutes', 'half an hour', '90 seconds'."""
+    """Parse natural timer durations such as '5 minutes', 'twenty five minutes', 'half an hour'."""
     lower = (text or "").lower()
     if re.search(r"\bhalf\s+(?:an\s+)?hour\b", lower):
         return 1800
@@ -178,12 +178,18 @@ def parse_duration_seconds(text: str) -> Optional[int]:
     total = 0
     matched = False
     for m in re.finditer(
-        r"\b(\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|fifty|sixty)\s*"
+        r"\b(\d+|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-]+(?:one|two|three|four|five|six|seven|eight|nine))?"
+        r"|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\s*"
         r"(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b",
         lower,
     ):
         num_raw, unit = m.group(1), m.group(2).lower()
-        val = int(num_raw) if num_raw.isdigit() else _WORD_NUMS.get(num_raw, 1)
+        if num_raw.isdigit():
+            val = int(num_raw)
+        else:
+            val = sum(_WORD_NUMS.get(tok, 0) for tok in num_raw.replace("-", " ").split())
+            if val <= 0:
+                val = 1
         if unit.startswith("h"):
             total += val * 3600
         elif unit.startswith("m"):
@@ -279,7 +285,7 @@ class PhraseMatcher:
                 return False
             if route == "BRIGHTNESS_UP" and has_down and not has_up:
                 return False
-            if route == "BRIGHTNESS_SET" and not re.search(r"\b\d{1,3}\b", text):
+            if route == "BRIGHTNESS_SET" and not re.search(r"\b\d+\b", text):
                 return False
 
         if route == "NIGHT_LIGHT_TOGGLE" and not re.search(r"\b(?:night|blue|warm|filter|eyes?|comfort)\b", text):
@@ -291,8 +297,12 @@ class PhraseMatcher:
         if route == "SYSTEM_TIME" and not re.search(r"\b(?:time|date|day)\b", text):
             return False
 
-        if route == "LOCK_SCREEN" and not re.search(r"\block\b", text):
-            return False
+        if route == "LOCK_SCREEN":
+            if not (
+                re.search(r"\block\b", text)
+                and re.search(r"\b(?:screen|computer|laptop|pc|desktop|session|display|system|device|workstation)\b", text)
+            ):
+                return False
 
         if route == "SCREENSHOT" and not re.search(r"\b(?:screenshot|capture|snap\s+screen)\b", text):
             return False
@@ -312,6 +322,13 @@ class PhraseMatcher:
         if route == "SCROLL_DOWN" and (not re.search(r"\b(?:scroll|page|down)\b", text) or (has_up and not has_down)):
             return False
 
+        if route == "FIND_ON_SCREEN":
+            if not (
+                re.search(r"\b(?:where|show|point|find|locate|highlight)\b", text)
+                or re.search(r"\b(?:button|tab|icon|menu|toolbar|bookmark)\b", text)
+            ):
+                return False
+
         if route == "CLICK_ON_SCREEN" and not re.search(r"\b(?:click|press|tap|hit|select)\b", text):
             return False
 
@@ -329,6 +346,8 @@ class PhraseMatcher:
                 text,
             ):
                 return False
+            if route == "WINDOW_CLOSE" and re.search(r"\b(?:close\s+(?:enough|to|by))\b", text):
+                return False
 
         return True
 
@@ -342,7 +361,7 @@ class PhraseMatcher:
         app = extract_app_slot(cleaned, extra_apps=extra_apps)
 
         if route == "BRIGHTNESS_SET":
-            m = re.search(r"\b(\d{1,3})\b", cleaned)
+            m = re.search(r"\b(\d+)\b", cleaned)
             val = max(5, min(100, int(m.group(1)))) if m else 50
             return None, val
 
