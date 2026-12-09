@@ -19,6 +19,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -305,14 +306,10 @@ class SystemController:
         return False, f"I couldn't find an installed app called {app_query}."
 
     # ------------------------------------------------------------------
-    # Window Management (KWin D-Bus Scripting)
+    # Window Management & Post-Action Verification (KWin D-Bus Scripting)
     # ------------------------------------------------------------------
-    def window_action(self, action: str, app_query: Optional[str] = None) -> Tuple[bool, str]:
-        """Execute window actions (minimize, maximize, restore, focus, snap_left, snap_right, close)."""
-        windows = [w for w in self._locator._window_lister() if w.is_normal_window]
-        if not windows:
-            return False, "No open windows found on screen."
-
+    @staticmethod
+    def _build_window_query(action: str, app_query: Optional[str]) -> ScreenQuery:
         target_app_key: Optional[str] = None
         target_hint: Optional[str] = None
         if app_query:
@@ -323,8 +320,47 @@ class SystemController:
                     break
             if target_app_key is None:
                 target_hint = clean_q
+        return ScreenQuery(action=action, app=target_app_key, target_hint=target_hint, raw_text=app_query or "")
 
-        parsed = ScreenQuery(action=action, app=target_app_key, target_hint=target_hint, raw_text=app_query or "")
+    def wait_for_window(
+        self,
+        app_query: Optional[str],
+        timeout_sec: float = 2.0,
+        poll_interval: float = 0.08,
+        require_active: bool = True,
+    ) -> Tuple[bool, Optional[WindowInfo]]:
+        """Poll KWin until a matching window appears (and optionally is focused)."""
+        parsed = self._build_window_query("focus", app_query)
+        deadline = time.monotonic() + max(0.0, float(timeout_sec))
+        raised_once = False
+        last_seen: Optional[WindowInfo] = None
+
+        while True:
+            windows = [w for w in self._locator._window_lister() if w.is_normal_window]
+            win = self._locator._select_window(parsed, windows) if windows else None
+            if win is not None:
+                last_seen = win
+                if not require_active or (win.active and not win.minimized):
+                    return True, win
+                if not raised_once:
+                    raised_once = True
+                    try:
+                        self._locator._window_raiser(win)
+                    except Exception:
+                        pass
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False, last_seen
+            time.sleep(min(max(0.01, poll_interval), remaining))
+
+    def window_action(self, action: str, app_query: Optional[str] = None) -> Tuple[bool, str]:
+        """Execute window actions (minimize, maximize, restore, focus, snap_left, snap_right, close)."""
+        windows = [w for w in self._locator._window_lister() if w.is_normal_window]
+        if not windows:
+            return False, "No open windows found on screen."
+
+        parsed = self._build_window_query(action, app_query)
         win = self._locator._select_window(parsed, windows)
         if win is None:
             label = app_query or "that window"

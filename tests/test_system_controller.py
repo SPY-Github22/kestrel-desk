@@ -155,3 +155,57 @@ def test_window_action_snap_and_minimize():
     assert ok_min is True
     assert "Minimized Firefox" in msg_min
     assert "w.minimized = true" in executed_js[-1]
+
+
+def test_wait_for_window_succeeds_on_focus_and_fails_on_missing():
+    # Sequence: no window -> unfocused window -> raised active window
+    unfocused = WindowInfo(
+        caption="Untitled — KWrite",
+        resource_class="org.kde.kwrite",
+        resource_name="kwrite",
+        x=0,
+        y=36,
+        width=900,
+        height=700,
+        client_x=0,
+        client_y=64,
+        client_width=900,
+        client_height=672,
+        active=False,
+        internal_id="{kw-1}",
+    )
+    focused = WindowInfo(
+        caption="Untitled — KWrite",
+        resource_class="org.kde.kwrite",
+        resource_name="kwrite",
+        x=0,
+        y=36,
+        width=900,
+        height=700,
+        client_x=0,
+        client_y=64,
+        client_width=900,
+        client_height=672,
+        active=True,
+        internal_id="{kw-1}",
+    )
+    snapshots = iter([[], [unfocused], [focused]])
+    raiser_calls = []
+
+    locator = ScreenLocator(
+        window_lister=lambda: next(snapshots, [focused]),
+        window_raiser=lambda w: raiser_calls.append(w.internal_id) or True,
+    )
+    ctrl = SystemController(app_dirs=[], screen_locator=locator)
+
+    ok, win = ctrl.wait_for_window("notepad", timeout_sec=0.5, poll_interval=0.01)
+    assert ok is True
+    assert win is not None and win.active is True
+    assert raiser_calls == ["{kw-1}"]
+
+    # Missing app times out cleanly
+    locator_empty = ScreenLocator(window_lister=lambda: [], window_raiser=lambda _w: False)
+    ctrl_empty = SystemController(app_dirs=[], screen_locator=locator_empty)
+    ok_miss, win_miss = ctrl_empty.wait_for_window("firefox", timeout_sec=0.03, poll_interval=0.01)
+    assert ok_miss is False
+    assert win_miss is None
