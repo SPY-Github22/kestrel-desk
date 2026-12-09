@@ -482,5 +482,56 @@ def test_is_risky_target_classification():
     assert is_risky_target("open", "Application Launcher") is False
 
 
+def test_ocr_offscreen_window_bounds_fall_back_safely():
+    from PIL import Image
+    from src.screen_locator import OcrTargetFinder
+
+    seen_sizes = []
+
+    def fake_capture(out_path: str) -> bool:
+        Image.new("RGB", (1920, 1080), (24, 24, 28)).save(out_path)
+        return True
+
+    def fake_ocr(proc_path: str) -> str:
+        with Image.open(proc_path) as im:
+            seen_sizes.append(im.size)
+        return "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n5\t1\t1\t1\t1\t1\t100\t100\t80\t24\t95\tSave\n"
+
+    finder = OcrTargetFinder(screen_capturer=fake_capture, ocr_runner=fake_ocr)
+    off_left = WindowInfo(
+        caption="Firefox",
+        resource_class="firefox",
+        resource_name="firefox",
+        x=-900,
+        y=100,
+        width=800,
+        height=600,
+        client_x=-900,
+        client_y=100,
+        client_width=800,
+        client_height=600,
+        internal_id="{off-left}",
+    )
+    off_right = WindowInfo(
+        caption="Firefox",
+        resource_class="firefox",
+        resource_name="firefox",
+        x=2000,
+        y=100,
+        width=800,
+        height=600,
+        client_x=2000,
+        client_y=100,
+        client_width=800,
+        client_height=600,
+        internal_id="{off-right}",
+    )
+
+    hit_l = finder.find_text("Save", window=off_left)
+    hit_r = finder.find_text("Save", window=off_right)
+    assert hit_l is not None and hit_r is not None
+    assert seen_sizes == [(3840, 2160), (3840, 2160)]
+
+
 
 

@@ -596,14 +596,23 @@ class OcrTargetFinder:
             img = Image.open(shot_path).convert("L")
             img_w, img_h = img.size
 
+            use_crop = False
             if window is not None and window.width > 40 and window.height > 40:
-                crop_x = max(0, min(img_w - 2, int(window.x)))
-                crop_y = max(0, min(img_h - 2, int(window.y)))
-                crop_x2 = min(img_w, int(window.x + window.width))
+                raw_x1 = int(window.x)
+                raw_y1 = int(window.y)
+                raw_x2 = int(window.x + window.width)
                 max_h = 220 if re.search(r"\b(?:tab|toolbar|bookmark|address|menu|header)\b", query_hint.lower()) else int(window.height)
-                crop_y2 = min(img_h, crop_y + max(60, max_h))
-                crop = img.crop((crop_x, crop_y, crop_x2, crop_y2))
-            else:
+                raw_y2 = raw_y1 + max(60, max_h)
+
+                crop_x = max(0, raw_x1)
+                crop_y = max(0, raw_y1)
+                crop_x2 = min(img_w, raw_x2)
+                crop_y2 = min(img_h, raw_y2)
+                if crop_x2 - crop_x >= 40 and crop_y2 - crop_y >= 40:
+                    crop = img.crop((crop_x, crop_y, crop_x2, crop_y2))
+                    use_crop = True
+
+            if not use_crop:
                 crop_x, crop_y = 0, 0
                 crop = img
 
