@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import QApplication
 from src.circle_widget import CircleState
 from src.daemon import MiniAlexaDaemon
 from src.intent_parser import IntentParser, SASSY_HOW_ARE_YOU_EN, SASSY_HOW_ARE_YOU_HI
+from src.memory_store import MemoryStore
 from src.screen_locator import TargetLocation, WindowInfo
 from src.song_recognizer import RecognizedSong
 from src.spotify_controller import TrackInfo
@@ -59,6 +60,7 @@ def mock_components(qapp):
         screen_locator=mock_locator,
         pointer_overlay=mock_overlay,
         system_controller=mock_system,
+        memory_store=MemoryStore(db_path=":memory:"),
         intent_parser=IntentParser(),
         tts=mock_tts,
         widget=mock_widget,
@@ -739,5 +741,28 @@ def test_daemon_chain_aborts_on_failure_and_pauses_on_confirmation(mock_componen
     assert res_unfocused["ok"] is False
     assert "did not come into focus" in res_unfocused["message"].lower()
     daemon.desktop.type_text.assert_not_called()
+
+
+def test_daemon_persistent_routines_save_run_list_and_delete(mock_components):
+    daemon, _, _, _ = mock_components
+
+    res_save = daemon.execute_terminal_command("remember work mode means open firefox and snap firefox right")
+    assert res_save["ok"] is True
+    assert "work mode" in res_save["message"]
+
+    res_list = daemon.execute_terminal_command("list my routines")
+    assert "work mode" in res_list["message"]
+
+    daemon.system.open_app.reset_mock()
+    daemon.system.window_action.reset_mock()
+    res_run = daemon.execute_terminal_command("work mode")
+    assert res_run["ok"] is True
+    daemon.system.open_app.assert_called_once_with("firefox")
+    daemon.system.window_action.assert_called_once_with("snap_right", "firefox")
+
+    res_del = daemon.execute_terminal_command("forget routine work mode")
+    assert res_del["ok"] is True
+    res_list_empty = daemon.execute_terminal_command("list my routines")
+    assert "no saved routines" in res_list_empty["message"].lower()
 
 

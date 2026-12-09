@@ -35,6 +35,7 @@ from src.intent_parser import (
     parse_confirmation_reply,
 )
 from src.ipc_server import AlexaIPCServer
+from src.memory_store import MemoryStore
 from src.screen_locator import ScreenLocator, is_risky_target
 from src.screen_pointer_overlay import ScreenPointerOverlay
 from src.song_recognizer import SongRecognizer
@@ -74,6 +75,7 @@ class MiniAlexaDaemon:
         system_controller: Optional[SystemController] = None,
         timer_manager: Optional[TimerManager] = None,
         conversation_context: Optional[ConversationContext] = None,
+        memory_store: Optional[MemoryStore] = None,
         model_path: Optional[str] = None,
         enable_tts: bool = True,
     ) -> None:
@@ -84,6 +86,7 @@ class MiniAlexaDaemon:
         self.system = system_controller or SystemController(screen_locator=self.screen_locator)
         self.timers = timer_manager or TimerManager(on_timer_expired=self._on_timer_expired)
         self.context = conversation_context or ConversationContext()
+        self.memory = memory_store or MemoryStore()
         self.parser = intent_parser or IntentParser(extra_app_names=self.system.list_known_app_names())
         self.tts = tts or TTSFeedback()
         self.widget = widget
@@ -268,7 +271,7 @@ class MiniAlexaDaemon:
             daemon=True,
         ).start()
 
-    def process_command(self, raw_transcript: str) -> bool:
+    def process_command(self, raw_transcript: str, _routine_depth: int = 0) -> bool:
         """Parse spoken command and dispatch actions; returns False if step failed."""
         # Dictation mode: continuously stream recognized speech to active window
         if self.is_dictating:
@@ -303,6 +306,12 @@ class MiniAlexaDaemon:
             msg = "I don't have an active screen target highlighted right now. Ask me to find it first."
             self._notify(msg, CircleState.IDLE, speak=True)
             return False
+
+        if _routine_depth < 2:
+            routine = self.memory.get_routine(raw_transcript)
+            if routine is not None:
+                logger.info("Expanding saved routine '%s' -> '%s'", routine.trigger, routine.command_chain)
+                return self.process_command(routine.command_chain, _routine_depth=_routine_depth + 1)
 
         resolved_full = self.context.resolve_text(raw_transcript)
         clauses = self.parser.split_chained_commands(resolved_full)
@@ -527,7 +536,7 @@ class MiniAlexaDaemon:
                 self.spotify.play()
         return True
 
-    def execute_terminal_command(self, raw_command: str) -> Dict[str, Any]:
+    def execute_terminal_command(self, raw_command: str, _routine_depth: int = 0) -> Dict[str, Any]:
         """Execute a text command received over IPC (CLI) and return status payload."""
         logger.info("Executing terminal command: '%s'", raw_command)
 
@@ -543,6 +552,12 @@ class MiniAlexaDaemon:
             msg = "I don't have an active screen target highlighted right now. Ask me to find it first."
             self._notify(msg, CircleState.IDLE, speak=True)
             return {"status": "ok", "ok": False, "message": msg, "intent": "CLICK_ON_SCREEN", "track": None}
+
+        if _routine_depth < 2:
+            routine = self.memory.get_routine(raw_command)
+            if routine is not None:
+                logger.info("Expanding saved routine '%s' -> '%s'", routine.trigger, routine.command_chain)
+                return self.execute_terminal_command(routine.command_chain, _routine_depth=_routine_depth + 1)
 
         resolved_full = self.context.resolve_text(raw_command)
         clauses = self.parser.split_chained_commands(resolved_full)
@@ -1089,6 +1104,27 @@ class MiniAlexaDaemon:
             self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=False)
             return ok, msg
 
+        if parsed.intent == IntentType.SAVE_ROUTINE and parsed.query:
+            trigger, _, chain = parsed.query.partition("||")
+            ok, msg = self.memory.save_routine(trigger, chain)
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.DELETE_ROUTINE:
+            ok, msg = self.memory.delete_routine(parsed.query or "")
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.LIST_ROUTINES:
+            routines = self.memory.list_routines()
+            if not routines:
+                msg = "You have no saved routines yet."
+            else:
+                names = ", ".join(r.trigger for r in routines)
+                msg = f"Saved routines: {names}."
+            self._notify(msg, CircleState.RESPONDING, speak=speak_default)
+            return True, msg
+
         return None
 
     def _notify(self, message: str, state: CircleState, speak: bool = True) -> None:
@@ -1126,6 +1162,7 @@ class MiniAlexaDaemon:
         """Stop voice engine listening cleanly."""
         logger.info("Stopping Mini Alexa daemon...")
         self.timers.stop()
+        self.memory.close()
         self.ipc.stop()
         self.spotify.stop_playback_watcher()
         self.voice_engine.stop_listening()
