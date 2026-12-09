@@ -869,4 +869,15 @@ def test_daemon_non_consecutive_plural_context_and_clarification_questions(mock_
     assert daemon.voice_engine.is_wake_word_enabled is True
     assert daemon.ipc.enabled is True
 
+    # Spoken history recall: "what did i say previously" -> "no like before that one"
+    daemon.context.clear()
+    daemon.execute_terminal_command("what time is it")
+    daemon.execute_terminal_command("system status")
+    res_h1 = daemon.execute_terminal_command("repeat what i said previously")
+    assert res_h1["ok"] is True and "system status" in res_h1["message"].lower()
+    res_h2 = daemon.execute_terminal_command("no like before that one")
+    assert res_h2["ok"] is True and "what time is it" in res_h2["message"].lower()
+    res_h3 = daemon.execute_terminal_command("the one before that")
+    assert res_h3["ok"] is False and "far back" in res_h3["message"].lower()
+
 

@@ -559,6 +559,17 @@ class MiniAlexaDaemon:
             if not handled[0]:
                 return False
 
+        if parsed.intent not in (
+            IntentType.RECALL_HISTORY,
+            IntentType.UNKNOWN,
+            IntentType.OPEN_NOTEPAD,
+            IntentType.OPEN_APP,
+            IntentType.WINDOW_ACTION,
+            IntentType.FIND_ON_SCREEN,
+            IntentType.CLICK_ON_SCREEN,
+        ):
+            self.context.record_turn(raw_transcript, parsed.intent.name)
+
         # Resume playback if music was active before wake word ducking
         if self._was_playing_before_wake:
             self._was_playing_before_wake = False
@@ -758,6 +769,16 @@ class MiniAlexaDaemon:
             step_ok, status_msg = handled
 
         time.sleep(0.2)
+        if step_ok and parsed.intent not in (
+            IntentType.RECALL_HISTORY,
+            IntentType.UNKNOWN,
+            IntentType.OPEN_NOTEPAD,
+            IntentType.OPEN_APP,
+            IntentType.WINDOW_ACTION,
+            IntentType.FIND_ON_SCREEN,
+            IntentType.CLICK_ON_SCREEN,
+        ):
+            self.context.record_turn(raw_command, parsed.intent.name)
         curr = self.spotify.get_current_track()
         if curr and curr.title:
             track_info = {"title": curr.title, "artist": curr.artist, "album": curr.album, "uri": curr.uri}
@@ -1333,6 +1354,20 @@ class MiniAlexaDaemon:
             msg = "Wake word listening enabled."
             self._notify(msg, CircleState.RESPONDING, speak=speak_default)
             return True, msg
+
+        if parsed.intent == IntentType.RECALL_HISTORY:
+            step_back = parsed.query == "prev"
+            rec, hist_status = self.context.recall_turn(step_back=step_back)
+            if rec is not None:
+                msg = f"You said: {rec.raw_text}"
+                self._notify(msg, CircleState.RESPONDING, speak=speak_default)
+                return True, msg
+            if hist_status == "oldest":
+                msg = "That's as far back as I have in recent memory."
+            else:
+                msg = "I don't have any recent commands in memory yet."
+            self._notify(msg, CircleState.IDLE, speak=speak_default)
+            return False, msg
 
         return None
 
