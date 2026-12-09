@@ -63,6 +63,9 @@ class IntentType(Enum):
     TIMER_SET = auto()
     TIMER_STATUS = auto()
     TIMER_CANCEL = auto()
+    SAVE_ROUTINE = auto()
+    DELETE_ROUTINE = auto()
+    LIST_ROUTINES = auto()
     UNKNOWN = auto()
 
 
@@ -335,6 +338,10 @@ class IntentParser:
         if not text:
             return []
 
+        norm_full = self.normalize(text)
+        if re.match(r"^(?:remember(?:\s+that)?|save\s+routine|define\s+routine)\s+.+?\s+(?:means|to\s+run|as)\s+.+$", norm_full):
+            return [text]
+
         parts = re.split(r"\s+(?:and\s+then|then|and)\s+", text, flags=re.IGNORECASE)
         if len(parts) <= 1:
             return [text]
@@ -447,6 +454,26 @@ class IntentParser:
         ):
             is_hindi = bool(re.search(r"[\u0900-\u097F]|kaise|kaisi|kya\s+haal|chal\s+raha|theek", normalized))
             return ParsedIntent(intent=IntentType.HOW_ARE_YOU, raw_text=raw_transcript, query="hindi" if is_hindi else "english")
+
+        # ---------------------------------------------------------------------
+        # Persistent Custom Routines ("remember <name> means <steps>")
+        # ---------------------------------------------------------------------
+        save_rt = re.match(
+            r"^(?:remember(?:\s+that)?|save\s+routine|define\s+routine)\s+(.+?)\s+(?:means|to\s+run|as)\s+(.+)$",
+            normalized,
+        )
+        if save_rt:
+            trig = save_rt.group(1).replace("||", " ").strip()
+            chain = save_rt.group(2).strip()
+            if trig and chain:
+                return ParsedIntent(intent=IntentType.SAVE_ROUTINE, raw_text=raw_transcript, query=f"{trig}||{chain}")
+
+        del_rt = re.match(r"^(?:forget|delete|remove|clear)\s+(?:my\s+|the\s+)?routine\s+(.+)$", normalized)
+        if del_rt:
+            return ParsedIntent(intent=IntentType.DELETE_ROUTINE, raw_text=raw_transcript, query=del_rt.group(1).strip())
+
+        if re.match(r"^(?:list|show|what\s+are)\s+(?:my\s+|the\s+|all\s+)?(?:saved\s+)?routines$", normalized):
+            return ParsedIntent(intent=IntentType.LIST_ROUTINES, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
         # System Hardware, Power, Timers & Scroll (evaluated BEFORE generic `start/open <app>`)

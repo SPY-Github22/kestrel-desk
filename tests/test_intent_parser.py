@@ -845,3 +845,19 @@ def test_adversarial_safety_and_routing_collisions(parser):
     assert b_high.value == 100
 
 
+def test_persistent_routine_intents_and_chain_protection(parser):
+    utterance = "remember work mode means open kitty and snap firefox right"
+    assert parser.split_chained_commands(utterance) == [utterance]
+
+    saved = parser.parse(utterance)
+    assert saved.intent == IntentType.SAVE_ROUTINE
+    assert saved.query == "work mode||open kitty and snap firefox right"
+
+    deleted = parser.parse("forget my routine work mode")
+    assert deleted.intent == IntentType.DELETE_ROUTINE
+    assert deleted.query == "work mode"
+
+    listed = parser.parse("list my saved routines")
+    assert listed.intent == IntentType.LIST_ROUTINES
+
+
