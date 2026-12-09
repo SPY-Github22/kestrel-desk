@@ -57,6 +57,7 @@ class IntentType(Enum):
     BRIGHTNESS_SET = auto()
     NIGHT_LIGHT_TOGGLE = auto()
     BATTERY_STATUS = auto()
+    SYSTEM_STATUS = auto()
     SYSTEM_TIME = auto()
     LOCK_SCREEN = auto()
     SCREENSHOT = auto()
@@ -519,6 +520,12 @@ class IntentParser:
 
         if re.match(r"^(?:check\s+)?(?:my\s+)?(?:battery(?:\s+(?:level|percentage|status))?|how\s+much\s+battery(?:\s+is\s+left)?|is\s+(?:my\s+)?(?:laptop|battery)\s+charging)$", normalized):
             return ParsedIntent(intent=IntentType.BATTERY_STATUS, raw_text=raw_transcript)
+
+        if re.match(
+            r"^(?:(?:check|what\s+is)\s+(?:my\s+|the\s+)?)?(?:system\s+(?:status|stats|health|resources?)|(?:check\s+)?(?:disk\s+space|storage|ram|memory\s+usage|cpu\s+(?:usage|load)|cpu\s+and\s+memory))$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.SYSTEM_STATUS, raw_text=raw_transcript)
 
         if re.match(r"^(?:what\s+(?:time|day|date)\s+is\s+it|current\s+time|tell\s+me\s+the\s+time)$", normalized):
             return ParsedIntent(intent=IntentType.SYSTEM_TIME, raw_text=raw_transcript)

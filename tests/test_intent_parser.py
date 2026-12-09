@@ -860,4 +860,8 @@ def test_persistent_routine_intents_and_chain_protection(parser):
     listed = parser.parse("list my saved routines")
     assert listed.intent == IntentType.LIST_ROUTINES
 
+    assert parser.parse("system status").intent == IntentType.SYSTEM_STATUS
+    assert parser.parse("check disk space").intent == IntentType.SYSTEM_STATUS
+    assert parser.parse("cpu and memory").intent == IntentType.SYSTEM_STATUS
+
 
