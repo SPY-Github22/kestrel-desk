@@ -560,6 +560,31 @@ callDBus("{self._provider.dbus_service}", "{self._provider.DBUS_PATH}", "", "rep
             return True, "Locking your screen."
         return False, "Could not lock the screen."
 
+    def set_power_profile(self, profile: str) -> Tuple[bool, str]:
+        """Switch system power/thermal profile via `powerprofilesctl`."""
+        norm = (profile or "").strip().lower()
+        mapping = {
+            "power-saver": "power-saver",
+            "powersaver": "power-saver",
+            "power saver": "power-saver",
+            "battery saver": "power-saver",
+            "quiet": "power-saver",
+            "balanced": "balanced",
+            "normal": "balanced",
+            "performance": "performance",
+            "turbo": "performance",
+            "max": "performance",
+        }
+        canonical = mapping.get(norm)
+        if canonical is None:
+            return False, f"Unknown power profile '{profile}'. Choose performance, balanced, or power-saver."
+        if not shutil.which("powerprofilesctl"):
+            return False, "Power profile control utility is not installed."
+        rc, _ = self._qdbus(["powerprofilesctl", "set", canonical])
+        if rc == 0:
+            return True, f"Power profile set to {canonical}."
+        return False, f"Could not switch power profile to {canonical}."
+
     def take_screenshot(self, save_dir: Optional[str] = None) -> Tuple[bool, str]:
         """Capture a full-screen PNG via Spectacle into ~/Pictures/Screenshots."""
         if not shutil.which("spectacle"):

@@ -209,3 +209,28 @@ def test_wait_for_window_succeeds_on_focus_and_fails_on_missing():
     ok_miss, win_miss = ctrl_empty.wait_for_window("firefox", timeout_sec=0.03, poll_interval=0.01)
     assert ok_miss is False
     assert win_miss is None
+
+
+def test_set_power_profile_validation_and_command():
+    calls = []
+
+    def fake_qdbus(args):
+        calls.append(args)
+        return 0, ""
+
+    ctrl = SystemController(app_dirs=[], qdbus_runner=fake_qdbus)
+    ok_bad, _ = ctrl.set_power_profile("overclock_9000")
+    assert ok_bad is False
+    assert calls == []
+
+    from unittest.mock import patch
+    with patch("shutil.which", return_value="/usr/bin/powerprofilesctl"):
+        ok_p, msg_p = ctrl.set_power_profile("performance")
+        assert ok_p is True
+        assert "performance" in msg_p
+        assert calls[-1] == ["powerprofilesctl", "set", "performance"]
+
+        ok_s, msg_s = ctrl.set_power_profile("battery saver")
+        assert ok_s is True
+        assert "power-saver" in msg_s
+        assert calls[-1] == ["powerprofilesctl", "set", "power-saver"]
