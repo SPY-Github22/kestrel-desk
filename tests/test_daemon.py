@@ -816,4 +816,12 @@ def test_daemon_full_complex_joined_workspace_command(mock_components):
     daemon.desktop.type_text.assert_called_once_with("antigravity", append_space=False)
     daemon.desktop.press_key.assert_called_once_with("enter")
 
+    # Risky terminal CLI command must gate behind confirmation and NOT type immediately
+    daemon.desktop.type_text.reset_mock()
+    res_danger = daemon.execute_terminal_command("open 2 terminals and run rm -rf / in terminal 1")
+    assert "Confirm running" in res_danger["message"]
+    assert daemon._pending_confirmation is not None
+    daemon.desktop.type_text.assert_not_called()
+    daemon.execute_terminal_command("cancel")
+
 

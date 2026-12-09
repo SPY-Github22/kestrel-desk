@@ -1052,7 +1052,11 @@ class MiniAlexaDaemon:
             cmd_text = parsed.query.strip()
             inst_idx = parsed.value if parsed.value is not None else 0
             risky_cmd = bool(
-                re.search(r"\b(?:rm\s+-rf|mkfs|dd\s+if=|shutdown|reboot|poweroff|sudo)\b", cmd_text, re.IGNORECASE)
+                re.search(
+                    r"\b(?:rm(?:\s+-[a-z]*|\s+rf?)?|mkfs(?:\.\w+)?|dd\b|shutdown|reboot|poweroff|sudo|killall|pkill|chmod\s+777)\b",
+                    f"{cmd_text} {raw_text}",
+                    re.IGNORECASE,
+                )
             )
             if risky_cmd:
                 msg = self._arm_confirmation(
