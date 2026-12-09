@@ -53,6 +53,7 @@ def mock_components(qapp):
     mock_system.get_battery_status.return_value = (True, "Battery is at 80 percent.")
     mock_system.get_time_summary.return_value = "It's 9:00 PM on Tuesday, December 8."
     mock_system.wait_for_window.return_value = (True, MagicMock())
+    mock_system.set_power_profile.return_value = (True, "Power profile set to performance.")
     mock_web = MagicMock()
     mock_web.answer_query.return_value = (True, "Gallium melts at 29.76 degrees Celsius.")
 
@@ -778,5 +779,14 @@ def test_daemon_persistent_routines_save_run_list_and_delete(mock_components):
     assert res_web["ok"] is True
     assert res_web["intent"] == "WEB_SEARCH"
     assert "29.76" in res_web["message"]
+
+    res_prof = daemon.execute_terminal_command("set power profile to performance")
+    assert res_prof["ok"] is True
+    assert res_prof["intent"] == "POWER_PROFILE"
+
+    res_fan = daemon.execute_terminal_command("increase fan speed")
+    assert res_fan["ok"] is False
+    assert res_fan["intent"] == "UNSUPPORTED_HARDWARE"
+    assert "power profiles" in res_fan["message"].lower()
 
 

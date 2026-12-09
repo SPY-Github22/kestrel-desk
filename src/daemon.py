@@ -1143,6 +1143,25 @@ class MiniAlexaDaemon:
             self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
             return ok, msg
 
+        if parsed.intent == IntentType.POWER_PROFILE and parsed.query:
+            ok, msg = self.system.set_power_profile(parsed.query)
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.UNSUPPORTED_HARDWARE:
+            kind = parsed.query or "hardware"
+            if kind == "fan":
+                msg = (
+                    "Direct fan speed control isn't supported on this hardware, "
+                    "though I can switch power profiles to performance, balanced, or power saver."
+                )
+            elif kind == "wifi":
+                msg = "Wi-Fi toggle isn't wired up yet."
+            else:
+                msg = "Bluetooth control isn't wired up yet."
+            self._notify(msg, CircleState.IDLE, speak=speak_default)
+            return False, msg
+
         return None
 
     def _notify(self, message: str, state: CircleState, speak: bool = True) -> None:
