@@ -54,6 +54,8 @@ def mock_components(qapp):
     mock_system.get_time_summary.return_value = "It's 9:00 PM on Tuesday, December 8."
     mock_system.wait_for_window.return_value = (True, MagicMock())
     mock_system.set_power_profile.return_value = (True, "Power profile set to performance.")
+    mock_system.open_app_instances.return_value = (True, "Opening 2 terminal windows.", [])
+    mock_system.split_windows_half.return_value = (True, "Tiled 2 Terminal windows 50/50 on the left side.")
     mock_web = MagicMock()
     mock_web.answer_query.return_value = (True, "Gallium melts at 29.76 degrees Celsius.")
 
@@ -788,5 +790,30 @@ def test_daemon_persistent_routines_save_run_list_and_delete(mock_components):
     assert res_fan["ok"] is False
     assert res_fan["intent"] == "UNSUPPORTED_HARDWARE"
     assert "power profiles" in res_fan["message"].lower()
+
+
+def test_daemon_full_complex_joined_workspace_command(mock_components):
+    daemon, _, _, _ = mock_components
+    w1 = WindowInfo("kitty 1", "kitty", "kitty", 0, 36, 900, 700, 0, 64, 900, 672, internal_id="{k1}")
+    w2 = WindowInfo("kitty 2", "kitty", "kitty", 100, 36, 900, 700, 100, 64, 900, 672, internal_id="{k2}")
+    daemon.system.open_app_instances.return_value = (True, "Opening 2 terminal windows.", [w1, w2])
+    daemon.desktop.type_text.return_value = True
+
+    full_cmd = (
+        "Alexa, open 2 terminals and open chrome, put chrome on the right side "
+        "and the two terminals on the left 50/50 then open antigravity cli on one of the terminals"
+    )
+    res = daemon.execute_terminal_command(full_cmd)
+    assert res["ok"] is True
+    assert res["intent"] == "RUN_IN_TERMINAL"
+    assert "antigravity" in res["message"].lower()
+
+    daemon.system.open_app_instances.assert_called_once_with("terminal", count=2)
+    daemon.system.open_app.assert_called_once_with("chrome")
+    daemon.system.window_action.assert_any_call("snap_right", "chrome")
+    daemon.system.split_windows_half.assert_called_once_with("left", "terminal", window_ids=["{k1}", "{k2}"])
+    daemon.system.window_action.assert_any_call("focus", "terminal", instance_index=0, window_id="{k1}")
+    daemon.desktop.type_text.assert_called_once_with("antigravity", append_space=False)
+    daemon.desktop.press_key.assert_called_once_with("enter")
 
 

@@ -9,13 +9,14 @@ from __future__ import annotations
 import argparse
 import logging
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
 from dataclasses import dataclass
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # Ensure project root is in sys.path
 _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -105,6 +106,7 @@ class MiniAlexaDaemon:
         self.is_dictating: bool = False
         self._last_dictation_time: float = 0.0
         self._pending_confirmation: Optional[PendingConfirmation] = None
+        self._recent_window_ids: Dict[str, List[str]] = {}
 
         # Initialize real-time IPC server for Quickshell lockscreen widget
         self.ipc = AlexaIPCServer(
@@ -836,6 +838,23 @@ class MiniAlexaDaemon:
             pass
         self._notify(msg, CircleState.RESPONDING, speak=True)
 
+    def _execute_terminal_cli(self, cmd_text: str, instance_index: int = 0) -> Tuple[bool, str]:
+        """Focus the requested terminal window, verify focus, type CLI command, and press Enter."""
+        tracked = self._recent_window_ids.get("terminal", [])
+        win_id = tracked[instance_index] if 0 <= instance_index < len(tracked) else None
+        ok_focus, focus_msg = self.system.window_action(
+            "focus", "terminal", instance_index=instance_index, window_id=win_id
+        )
+        if not ok_focus:
+            return False, focus_msg
+        ok_ready, _ = self.system.wait_for_window("terminal", timeout_sec=1.5, require_active=True)
+        if not ok_ready:
+            return False, "Terminal window did not come into focus."
+        if not self.desktop.type_text(cmd_text, append_space=False):
+            return False, f"Could not type '{cmd_text}' into terminal."
+        self.desktop.press_key("enter")
+        return True, f"Running {cmd_text} in terminal."
+
     def _verify_chain_window_ready(self, intent_name: str, app_hint: Optional[str]) -> Tuple[bool, Optional[str]]:
         """Wait for launched or focused window before running dependent chained steps."""
         if intent_name not in ("OPEN_NOTEPAD", "OPEN_APP", "WINDOW_ACTION"):
@@ -1009,9 +1028,41 @@ class MiniAlexaDaemon:
             )
 
         if parsed.intent == IntentType.OPEN_APP and parsed.query:
-            ok, msg = self.system.open_app(parsed.query)
+            count = parsed.value or 1
+            if count > 1:
+                ok, msg, wins = self.system.open_app_instances(parsed.query, count=count)
+                if ok and wins:
+                    self._recent_window_ids[parsed.query.lower()] = [w.internal_id for w in wins if w.internal_id]
+            else:
+                ok, msg = self.system.open_app(parsed.query)
             if ok:
                 self.context.record_turn(raw_text, parsed.intent.name, app=parsed.query, target_action="open")
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.SPLIT_WINDOWS and parsed.query:
+            side, _, app_part = parsed.query.partition(":")
+            target_app = app_part or self.context.get_snapshot().get("active_app") or ""
+            tracked = self._recent_window_ids.get(target_app.lower(), ())
+            ok, msg = self.system.split_windows_half(side, target_app, window_ids=tracked)
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
+
+        if parsed.intent == IntentType.RUN_IN_TERMINAL and parsed.query:
+            cmd_text = parsed.query.strip()
+            inst_idx = parsed.value if parsed.value is not None else 0
+            risky_cmd = bool(
+                re.search(r"\b(?:rm\s+-rf|mkfs|dd\s+if=|shutdown|reboot|poweroff|sudo)\b", cmd_text, re.IGNORECASE)
+            )
+            if risky_cmd:
+                msg = self._arm_confirmation(
+                    f"Confirm running '{cmd_text}' in terminal?",
+                    lambda: self._execute_terminal_cli(cmd_text, inst_idx)[1],
+                    speak=speak_default,
+                    arm_voice=arm_voice_confirm,
+                )
+                return True, msg
+            ok, msg = self._execute_terminal_cli(cmd_text, inst_idx)
             self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
             return ok, msg
 
