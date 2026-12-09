@@ -49,6 +49,30 @@ def test_open_app_invokes_non_blocking_popen(tmp_path):
     mock_popen.assert_called_once()
 
 
+def test_open_app_rejects_arbitrary_cli_binaries(tmp_path):
+    app_dir = tmp_path / "apps"
+    app_dir.mkdir()
+    # Even if a DE has shutdown/reboot/sharing desktop files, never fuzzy/substring-launch them unsafely
+    (app_dir / "lxqt-shutdown.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Shutdown\nExec=lxqt-leave --shutdown\n",
+        encoding="utf-8",
+    )
+    (app_dir / "rquickshare.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=RQuickShare\nGenericName=File Sharing\nExec=rquickshare\n",
+        encoding="utf-8",
+    )
+
+    mock_popen = MagicMock()
+    for d in ([], [str(app_dir)]):
+        ctrl = SystemController(app_dirs=d, popen_runner=mock_popen)
+        for dangerous in ("rm", "bash", "sh", "python", "poweroff", "reboot", "sudo", "shutdown"):
+            ok, msg = ctrl.open_app(dangerous)
+            assert ok is False, f"open_app({dangerous!r}) unexpectedly succeeded: {msg}"
+            assert "couldn't find an installed app" in msg.lower()
+
+    mock_popen.assert_not_called()
+
+
 def test_brightness_and_battery_and_time():
     calls = []
 

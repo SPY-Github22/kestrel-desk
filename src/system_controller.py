@@ -60,14 +60,51 @@ CURATED_DESKTOP_ALIASES: Dict[str, Tuple[str, ...]] = {
     "spotify": ("spotify", "spotify-launcher"),
 }
 
+# Explicit safe GUI binary allowlist when no `.desktop` entry is found.
+# Prevents arbitrary non-GUI CLI tools (`rm`, `bash`, `reboot`, `poweroff`) from executing.
+_SAFE_GUI_FALLBACK_BINS = frozenset({
+    "firefox",
+    "google-chrome",
+    "chromium",
+    "kwrite",
+    "kate",
+    "gedit",
+    "mousepad",
+    "kitty",
+    "konsole",
+    "alacritty",
+    "dolphin",
+    "kcalc",
+    "systemsettings",
+    "code",
+    "vscodium",
+    "spotify",
+    "vlc",
+    "obsidian",
+    "discord",
+    "thunderbird",
+    "gimp",
+    "pavucontrol",
+})
+
+# Never allow fuzzy/substring resolution or unconfirmed `open_app` to trigger system power entries.
+_POWER_DESTRUCTIVE_DESKTOP_RE = re.compile(
+    r"\b(?:shut\s*down|power\s*off|reboot|restart|hibernate|suspend|log\s*out|logout)\b",
+    re.IGNORECASE,
+)
+
 
 def index_desktop_applications(search_dirs: Optional[List[str]] = None) -> Dict[str, DesktopAppEntry]:
     """Scan standard `.desktop` application directories into a lowercase lookup index."""
-    dirs = search_dirs or [
-        os.path.expanduser("~/.local/share/applications"),
-        "/usr/share/applications",
-        "/usr/local/share/applications",
-    ]
+    dirs = (
+        search_dirs
+        if search_dirs is not None
+        else [
+            os.path.expanduser("~/.local/share/applications"),
+            "/usr/share/applications",
+            "/usr/local/share/applications",
+        ]
+    )
     index: Dict[str, DesktopAppEntry] = {}
 
     for d in dirs:
@@ -194,18 +231,28 @@ class SystemController:
                 if entry is not None:
                     return entry
 
-        # 2. Exact desktop_id or display name match
-        if q in self._apps:
+        # 2. Exact desktop_id or display name match (excluding power/session actions)
+        def _is_power_entry(ent: DesktopAppEntry) -> bool:
+            return bool(
+                _POWER_DESTRUCTIVE_DESKTOP_RE.search(f"{ent.desktop_id} {ent.name} {ent.generic_name}")
+            )
+
+        if q in self._apps and not _is_power_entry(self._apps[q]):
             return self._apps[q]
 
-        # 3. Substring / prefix match against indexed apps
-        for key, entry in self._apps.items():
-            if q == entry.desktop_id.lower() or key.startswith(f"{q} ") or f" {q}" in key:
-                return entry
+        # 3. Word-boundary substring match against indexed apps (`len >= 3` avoids 2-char prefixes like 'sh')
+        if len(q) >= 3:
+            pat = re.compile(rf"\b{re.escape(q)}\b")
+            for key, entry in self._apps.items():
+                if _is_power_entry(entry):
+                    continue
+                if q == entry.desktop_id.lower() or pat.search(key):
+                    return entry
 
-        # 4. Fuzzy close match for speech-to-text spelling drift
+        # 4. Fuzzy close match for speech-to-text spelling drift (safe non-power apps only)
         if len(q) >= 4:
-            matches = difflib.get_close_matches(q, list(self._apps.keys()), n=1, cutoff=0.62)
+            safe_keys = [k for k, v in self._apps.items() if not _is_power_entry(v)]
+            matches = difflib.get_close_matches(q, safe_keys, n=1, cutoff=0.65)
             if matches:
                 return self._apps[matches[0]]
 
@@ -240,9 +287,9 @@ class SystemController:
                 except Exception as exc:
                     logger.debug("Direct exec failed for %s: %s", argv, exc)
 
-        # Fallback: direct binary name on PATH (e.g. 'htop', 'kitty')
+        # Fallback: restricted ONLY to explicit allowlisted GUI binaries on PATH
         clean_bin = (app_query or "").strip().lower().replace(" ", "")
-        resolved_bin = shutil.which(clean_bin)
+        resolved_bin = shutil.which(clean_bin) if clean_bin in _SAFE_GUI_FALLBACK_BINS else None
         if resolved_bin:
             try:
                 self._popen(
