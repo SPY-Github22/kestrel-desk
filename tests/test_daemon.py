@@ -856,4 +856,17 @@ def test_daemon_non_consecutive_plural_context_and_clarification_questions(mock_
     daemon.system.window_action.assert_any_call("minimize", "firefox")
     assert res_win_a["ok"] is True
 
+    # "alexa turn off" / "turn on" toggles wake word listening just like the tray icon
+    res_off = daemon.execute_terminal_command("alexa turn off")
+    assert res_off["ok"] is True
+    assert res_off["intent"] == "STOP_LISTENING"
+    assert daemon.voice_engine.is_wake_word_enabled is False
+    assert daemon.ipc.enabled is False
+
+    res_on = daemon.execute_terminal_command("turn on")
+    assert res_on["ok"] is True
+    assert res_on["intent"] == "START_LISTENING"
+    assert daemon.voice_engine.is_wake_word_enabled is True
+    assert daemon.ipc.enabled is True
+
 

@@ -1322,6 +1322,18 @@ class MiniAlexaDaemon:
             self._notify(msg, CircleState.IDLE, speak=speak_default)
             return False, msg
 
+        if parsed.intent == IntentType.STOP_LISTENING:
+            self.set_wake_word_enabled(False)
+            msg = "Wake word paused. Click the tray icon when you want me back."
+            self._notify(msg, CircleState.IDLE, speak=speak_default)
+            return True, msg
+
+        if parsed.intent == IntentType.START_LISTENING:
+            self.set_wake_word_enabled(True)
+            msg = "Wake word listening enabled."
+            self._notify(msg, CircleState.RESPONDING, speak=speak_default)
+            return True, msg
+
         return None
 
     def _notify(self, message: str, state: CircleState, speak: bool = True) -> None:
