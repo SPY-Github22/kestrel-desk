@@ -53,6 +53,8 @@ def mock_components(qapp):
     mock_system.get_battery_status.return_value = (True, "Battery is at 80 percent.")
     mock_system.get_time_summary.return_value = "It's 9:00 PM on Tuesday, December 8."
     mock_system.wait_for_window.return_value = (True, MagicMock())
+    mock_web = MagicMock()
+    mock_web.answer_query.return_value = (True, "Gallium melts at 29.76 degrees Celsius.")
 
     daemon = MiniAlexaDaemon(
         spotify_controller=mock_spotify,
@@ -61,6 +63,7 @@ def mock_components(qapp):
         pointer_overlay=mock_overlay,
         system_controller=mock_system,
         memory_store=MemoryStore(db_path=":memory:"),
+        web_search=mock_web,
         intent_parser=IntentParser(),
         tts=mock_tts,
         widget=mock_widget,
@@ -770,5 +773,10 @@ def test_daemon_persistent_routines_save_run_list_and_delete(mock_components):
     assert res_sys["intent"] == "SYSTEM_STATUS"
     assert "cpu load" in res_sys["message"].lower()
     assert "disk usage" in res_sys["message"].lower()
+
+    res_web = daemon.execute_terminal_command("what is the melting point of gallium")
+    assert res_web["ok"] is True
+    assert res_web["intent"] == "WEB_SEARCH"
+    assert "29.76" in res_web["message"]
 
 

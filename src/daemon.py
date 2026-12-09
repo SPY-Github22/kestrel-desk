@@ -45,6 +45,7 @@ from src.system_telemetry import SystemTelemetryMonitor, format_system_status_su
 from src.timer_manager import TimerEntry, TimerManager, format_duration_speech
 from src.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
 from src.voice_engine import TTSFeedback, VoiceEngine
+from src.web_search import WebSearchClient
 
 logger = logging.getLogger("mini_alexa")
 
@@ -78,6 +79,7 @@ class MiniAlexaDaemon:
         conversation_context: Optional[ConversationContext] = None,
         memory_store: Optional[MemoryStore] = None,
         telemetry_monitor: Optional[SystemTelemetryMonitor] = None,
+        web_search: Optional[WebSearchClient] = None,
         model_path: Optional[str] = None,
         enable_tts: bool = True,
     ) -> None:
@@ -92,6 +94,7 @@ class MiniAlexaDaemon:
         self.telemetry = telemetry_monitor or SystemTelemetryMonitor(
             on_alert=lambda msg: self._notify(msg, CircleState.RESPONDING, speak=True)
         )
+        self.web_search = web_search or WebSearchClient()
         self.parser = intent_parser or IntentParser(extra_app_names=self.system.list_known_app_names())
         self.tts = tts or TTSFeedback()
         self.widget = widget
@@ -1134,6 +1137,11 @@ class MiniAlexaDaemon:
                 msg = f"Saved routines: {names}."
             self._notify(msg, CircleState.RESPONDING, speak=speak_default)
             return True, msg
+
+        if parsed.intent == IntentType.WEB_SEARCH and parsed.query:
+            ok, msg = self.web_search.answer_query(parsed.query)
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
+            return ok, msg
 
         return None
 
