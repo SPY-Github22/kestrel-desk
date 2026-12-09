@@ -179,8 +179,8 @@ def get_sassy_how_are_you_response(lang: Optional[str] = None) -> str:
 
 def parse_spoken_number(text: str) -> Optional[int]:
     """Extract a percentage or numeric value (0-100) from digits or words."""
-    # Check for direct digits first (e.g., "50", "50%", "75")
-    digit_match = re.search(r"\b(\d{1,3})\b", text)
+    # Check for direct digits first (e.g., "50", "50%", "9999" clamped to 100)
+    digit_match = re.search(r"\b(\d+)\b", text)
     if digit_match:
         val = int(digit_match.group(1))
         return max(0, min(100, val))
@@ -250,6 +250,14 @@ _CONFIRM_NO_RE = re.compile(
     r"^(?:(?:hey|ok|okay)\s+alexa\s+)?(?:no|nope|nah|cancel|abort|never\s+mind|stop|don\s*t|do\s+not|reject|नहीं|रद्द)\b",
     re.IGNORECASE,
 )
+_CONFIRM_HARD_NO_RE = re.compile(
+    r"\b(?:cancel|abort|never\s+mind|reject|don\s*t|do\s+not|stop|nope|nah|नहीं|रद्द)\b",
+    re.IGNORECASE,
+)
+_CONFIRM_SELF_CORRECT_YES_RE = re.compile(
+    r"^(?:no|nah|nope)\s+(?:wait|actually)\s+(?:go\s+ahead|do\s+it|proceed|confirm)\b",
+    re.IGNORECASE,
+)
 
 
 def parse_confirmation_reply(raw_transcript: str) -> Optional[bool]:
@@ -258,6 +266,10 @@ def parse_confirmation_reply(raw_transcript: str) -> Optional[bool]:
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned:
         return None
+    if _CONFIRM_HARD_NO_RE.search(cleaned):
+        return False
+    if _CONFIRM_SELF_CORRECT_YES_RE.match(cleaned):
+        return True
     if _CONFIRM_NO_RE.match(cleaned):
         return False
     if _CONFIRM_YES_RE.match(cleaned):
@@ -437,36 +449,11 @@ class IntentParser:
             return ParsedIntent(intent=IntentType.HOW_ARE_YOU, raw_text=raw_transcript, query="hindi" if is_hindi else "english")
 
         # ---------------------------------------------------------------------
-        # Desktop & Text Automation: Open Notepad / Launch Any App
-        # ---------------------------------------------------------------------
-        if re.match(
-            r"^(?:(?:open|launch|start)\s+(?:notepad|text\s+editor|kwrite|editor)"
-            r"|notepad\s+(?:open\s+karo|kholo)"
-            r"|(?:नोटपैड|टेक्स्ट\s+एडिटर)\s*(?:खोलो|ओपन\s*करो))$",
-            normalized,
-        ):
-            return ParsedIntent(intent=IntentType.OPEN_NOTEPAD, raw_text=raw_transcript)
-
-        open_app_match = re.match(
-            r"^(?:open|launch|start|run)\s+(?!music\b|songs?\b|tracks?\b|playlists?\b|tunes?\b|audio\b|something\b|anything\b|typing\b|dictation\b|random\b|some\b|the\s+(?:music|song|next|prev|previous)\b|a\s+new\b|previous\b|next\b|artist\b)(?:the\s+|my\s+)?(.+)$",
-            normalized,
-        )
-        if open_app_match:
-            target_app = open_app_match.group(1).strip()
-            # Do not intercept "start eminem songs" / "start workout playlist" / "start something else"
-            if (
-                target_app
-                and target_app not in {"it", "this", "that"}
-                and not re.search(r"\b(?:songs?|tracks?|music|playlist|playlists)\b$", target_app)
-            ):
-                return ParsedIntent(intent=IntentType.OPEN_APP, raw_text=raw_transcript, query=target_app)
-
-        # ---------------------------------------------------------------------
-        # System Hardware, Power, Timers & Window Actions
+        # System Hardware, Power, Timers & Scroll (evaluated BEFORE generic `start/open <app>`)
         # ---------------------------------------------------------------------
         b_set = re.match(
             r"^(?:set|change|put|turn|adjust)\s+(?:the\s+)?(?:screen\s+|display\s+)?brightness\s+(?:to\s+)?(.+)$"
-            r"|^brightness\s+(?:to\s+)?(\d{1,3}|half|max|maximum)(?:\s*percent)?$",
+            r"|^brightness\s+(?:to\s+)?(\d+|half|max|maximum)(?:\s*percent)?$",
             normalized,
         )
         if b_set:
@@ -480,7 +467,8 @@ class IntentParser:
             normalized,
         )
         if b_up:
-            step = parse_spoken_number(b_up.group(1) or b_up.group(2) or "") or 10
+            parsed_step = parse_spoken_number(b_up.group(1) or b_up.group(2) or "")
+            step = parsed_step if parsed_step is not None else 10
             return ParsedIntent(intent=IntentType.BRIGHTNESS_UP, raw_text=raw_transcript, value=step)
 
         b_down = re.match(
@@ -489,7 +477,8 @@ class IntentParser:
             normalized,
         )
         if b_down:
-            step = parse_spoken_number(b_down.group(1) or b_down.group(2) or "") or 10
+            parsed_step = parse_spoken_number(b_down.group(1) or b_down.group(2) or "")
+            step = parsed_step if parsed_step is not None else 10
             return ParsedIntent(intent=IntentType.BRIGHTNESS_DOWN, raw_text=raw_transcript, value=step)
 
         nl_match = re.match(
@@ -542,6 +531,30 @@ class IntentParser:
         if scroll_m:
             return ParsedIntent(intent=IntentType.SCROLL, raw_text=raw_transcript, query=scroll_m.group(1), value=5)
 
+        # ---------------------------------------------------------------------
+        # Desktop & Text Automation: Open Notepad / Launch Any App
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:(?:open|launch|start)\s+(?:notepad|text\s+editor|kwrite|editor)"
+            r"|notepad\s+(?:open\s+karo|kholo)"
+            r"|(?:नोटपैड|टेक्स्ट\s+एडिटर)\s*(?:खोलो|ओपन\s*करो))$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.OPEN_NOTEPAD, raw_text=raw_transcript)
+
+        open_app_match = re.match(
+            r"^(?:open|launch|start|run)\s+(?!music\b|songs?\b|tracks?\b|playlists?\b|tunes?\b|audio\b|something\b|anything\b|typing\b|dictation\b|random\b|some\b|the\s+(?:music|song|next|prev|previous)\b|a\s+new\b|your\b|previous\b|next\b|artist\b)(?:the\s+|my\s+)?(.+)$",
+            normalized,
+        )
+        if open_app_match:
+            target_app = open_app_match.group(1).strip()
+            if (
+                target_app
+                and target_app not in {"it", "this", "that", "up", "in", "out"}
+                and not re.search(r"\b(?:songs?|tracks?|music|playlists?|timers?|alarms?)\b", target_app)
+            ):
+                return ParsedIntent(intent=IntentType.OPEN_APP, raw_text=raw_transcript, query=target_app)
+
         snap_m = re.match(
             r"^(?:snap|tile|move|put)\s+(.+?)\s+(?:to\s+(?:the\s+)?)?(left|right)(?:\s+(?:side|half))?$",
             normalized,
@@ -563,7 +576,11 @@ class IntentParser:
         if win_act_m:
             verb_raw = win_act_m.group(1).strip()
             target_raw = win_act_m.group(2).strip()
-            if not re.search(r"\b(?:song|track|playlist|music|video|button|tab)\b", target_raw):
+            is_non_window_idiom = (
+                target_raw in {"enough", "by", "in", "out", "on", "off", "up", "down", "all", "one", "some", "me", "you"}
+                or bool(re.match(r"^(?:to|on|at|in|by|for|with|from|me|us|you|him|her)\b", target_raw))
+            )
+            if not is_non_window_idiom and not re.search(r"\b(?:song|track|playlist|music|video|button|tab)\b", target_raw):
                 action_norm = {
                     "minimize": "minimize",
                     "minimise": "minimize",
@@ -585,9 +602,15 @@ class IntentParser:
                     query=f"{action_norm}:{app_name}",
                 )
 
-        click_m = re.match(r"^(?:click(?:\s+on)?|press|tap|hit)\s+(.+)$", normalized)
+        click_m = re.match(r"^(click(?:\s+on)?|press|tap|hit)\s+(.+)$", normalized)
         if click_m:
-            return ParsedIntent(intent=IntentType.CLICK_ON_SCREEN, raw_text=raw_transcript, query=normalized)
+            verb_click = click_m.group(1).strip()
+            click_target = click_m.group(2).strip()
+            has_ui_cue = bool(re.search(r"\b(?:button|tab|icon|menu|link|box|field|switch|toggle|checkbox)\b", click_target))
+            is_media_verb = click_target in {"play", "pause", "stop", "resume", "next", "previous", "prev", "skip", "mute", "unmute"}
+            is_idiom_lyric = bool(re.match(r"^(?:me|you|us|the\s+road|home\s+run|rock\s+bottom)\b", click_target))
+            if verb_click.startswith("click") or has_ui_cue or (not is_media_verb and not is_idiom_lyric):
+                return ParsedIntent(intent=IntentType.CLICK_ON_SCREEN, raw_text=raw_transcript, query=normalized)
 
         # ---------------------------------------------------------------------
         # Desktop & Text Automation: Start / Stop Continuous Dictation Mode
@@ -708,10 +731,10 @@ class IntentParser:
         # Playback: Pause / Stop
         # ---------------------------------------------------------------------
         if re.match(
-            r"^(?:pause(?:\s+(?:the|this)?\s*(?:music|song|track|playback|audio|it|playing))?"
-            r"|stop(?:\s+(?:the|this)?\s*(?:music|song|track|playback|audio|it|playing))?"
-            r"|halt|freeze|hold\s+on|shut\s+up|be\s+quiet|cut\s+(?:the\s+)?music|turn\s+off\s+(?:the\s+)?music"
-            r"|रोको|रुक\s+जाओ|बंद\s+करो|पॉज\s+करो|पॉज|चुप|शांत)$",
+            r"^(?:(?:press|hit|tap)\s+)?(?:pause(?:\s+(?:the|this)?\s*(?:music|song|track|playback|audio|it|playing))?"
+            r"|stop(?:\s+(?:the|this)?\s*(?:music|song|track|playback|audio|it|playing))?)"
+            r"|^halt$|^freeze$|^hold\s+on$|^shut\s+up$|^be\s+quiet$|^cut\s+(?:the\s+)?music$|^turn\s+off\s+(?:the\s+)?music$"
+            r"|^(?:रोको|रुक\s+जाओ|बंद\s+करो|पॉज\s+करो|पॉज|चुप|शांत)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.PAUSE, raw_text=raw_transcript)
@@ -755,7 +778,7 @@ class IntentParser:
         # ---------------------------------------------------------------------
         if re.match(
             r"^(?:resume|unpause|continue|keep\s+playing)(?:\s+(?:the|this|some|a)?\s*(?:music|song|track|playback|audio|it|playing))?$"
-            r"|^play(?:\s+(?:the|this|a)?\s*(?:music|song|track|playback|audio|it))?$",
+            r"|^(?:(?:press|hit|tap)\s+)?play(?:\s+(?:the|this|a)?\s*(?:music|song|track|playback|audio|it))?$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.PLAY, raw_text=raw_transcript)

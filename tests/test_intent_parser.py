@@ -1,7 +1,7 @@
 """Unit tests for IntentParser."""
 
 import pytest
-from src.intent_parser import IntentParser, IntentType, parse_spoken_number
+from src.intent_parser import IntentParser, IntentType, parse_confirmation_reply, parse_spoken_number
 
 
 @pytest.fixture
@@ -808,5 +808,40 @@ def test_split_chained_commands(parser):
     ]
     # Must NEVER break song names containing "and"
     assert parser.split_chained_commands("play rock and roll") == ["play rock and roll"]
+
+
+def test_adversarial_safety_and_routing_collisions(parser):
+    # Confirmation gate must NEVER confirm when negation/cancel words appear anywhere
+    assert parse_confirmation_reply("yeah never mind") is False
+    assert parse_confirmation_reply("ok cancel") is False
+    assert parse_confirmation_reply("sure, don't do it") is False
+    assert parse_confirmation_reply("yes cancel that") is False
+    assert parse_confirmation_reply("ok don't go ahead") is False
+    assert parse_confirmation_reply("no, wait, go ahead") is True
+    assert parse_confirmation_reply("yes") is True
+
+    # 'start ...' timers & night light must beat OPEN_APP
+    res_start_t = parser.parse("start a 5 minute timer")
+    assert res_start_t.intent == IntentType.TIMER_SET
+    assert res_start_t.value == 300
+    assert parser.parse("start night light").intent == IntentType.NIGHT_LIGHT_TOGGLE
+
+    # Song/idiom phrases must NOT trigger destructive/click/app commands
+    assert parser.parse("hit me baby one more time").intent == IntentType.UNKNOWN
+    assert parser.parse("play hit me baby one more time").intent == IntentType.SEARCH_AND_PLAY
+    assert parser.parse("press play").intent == IntentType.PLAY
+    assert parser.parse("open your eyes").intent == IntentType.UNKNOWN
+    assert parser.parse("play open your eyes").intent == IntentType.SEARCH_AND_PLAY
+    assert parser.parse("close to you").intent != IntentType.WINDOW_ACTION
+    assert parser.parse("play close to you").intent == IntentType.SEARCH_AND_PLAY
+    assert parser.parse("close enough").intent != IntentType.WINDOW_ACTION
+
+    # Multi-digit clamping and falsy zero preservation
+    b_zero = parser.parse("increase brightness by 0")
+    assert b_zero.intent == IntentType.BRIGHTNESS_UP
+    assert b_zero.value == 0
+    b_high = parser.parse("set brightness to 9999")
+    assert b_high.intent == IntentType.BRIGHTNESS_SET
+    assert b_high.value == 100
 
 
