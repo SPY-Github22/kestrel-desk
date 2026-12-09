@@ -112,6 +112,7 @@ class ConversationContext:
         self._last_target_point: Optional[Tuple[int, int]] = None
         self._last_target_label: Optional[str] = None
         self._last_updated: float = 0.0
+        self._history_cursor: Optional[int] = None
 
     def _is_expired_unlocked(self, now: float) -> bool:
         return bool(self._last_updated and (now - self._last_updated) > self.ttl_sec)
@@ -127,6 +128,7 @@ class ConversationContext:
             self._last_target_point = None
             self._last_target_label = None
             self._last_updated = 0.0
+            self._history_cursor = None
 
     def record_turn(
         self,
@@ -165,6 +167,7 @@ class ConversationContext:
             )
             self._turns.append(rec)
             self._last_updated = now
+            self._history_cursor = None
 
             if app:
                 # If topic switched to a different app without specifying a new point, clear old coordinates
@@ -187,6 +190,36 @@ class ConversationContext:
                 self._last_target_label = None
             if target_label:
                 self._last_target_label = target_label
+
+    def recall_turn(self, step_back: bool = False) -> Tuple[Optional[TurnRecord], str]:
+        """Recall the latest or earlier spoken command using a stateful backward cursor.
+
+        Returns `(record, status)` where `status` is `'ok'`, `'empty'`, or `'oldest'`.
+        """
+        now = self._clock()
+        with self._lock:
+            if self._is_expired_unlocked(now) or not self._turns:
+                self._history_cursor = None
+                return None, "empty"
+
+            n = len(self._turns)
+            if not step_back:
+                self._history_cursor = n - 1
+                return self._turns[self._history_cursor], "ok"
+
+            if self._history_cursor is None:
+                # Stepping back without a prior 'repeat' starts one before the latest turn
+                if n < 2:
+                    self._history_cursor = 0
+                    return None, "oldest"
+                self._history_cursor = n - 2
+                return self._turns[self._history_cursor], "ok"
+
+            if self._history_cursor <= 0:
+                return None, "oldest"
+
+            self._history_cursor -= 1
+            return self._turns[self._history_cursor], "ok"
 
     def get_snapshot(self) -> Dict[str, Any]:
         """Return active context state if within TTL, else empty defaults."""

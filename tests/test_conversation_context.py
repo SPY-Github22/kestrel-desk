@@ -154,3 +154,25 @@ def test_plural_pronouns_resolve_smartly_without_corrupting_non_desktop_phrases(
     assert ctx.resolve_text("play them") == "play them"
     assert ctx.resolve_text("tell them hello") == "tell them hello"
     assert ctx.resolve_text("I like one of them") == "I like one of them"
+
+
+def test_recall_turn_steps_backward_and_reports_oldest():
+    clock = _FakeClock()
+    ctx = ConversationContext(ttl_sec=90.0, clock=clock)
+    assert ctx.recall_turn(step_back=False) == (None, "empty")
+
+    ctx.record_turn("what time is it", "SYSTEM_TIME")
+    ctx.record_turn("open firefox", "OPEN_APP", app="firefox")
+    ctx.record_turn("system status", "SYSTEM_STATUS")
+
+    rec1, st1 = ctx.recall_turn(step_back=False)
+    assert st1 == "ok" and rec1 is not None and rec1.raw_text == "system status"
+
+    rec2, st2 = ctx.recall_turn(step_back=True)
+    assert st2 == "ok" and rec2 is not None and rec2.raw_text == "open firefox"
+
+    rec3, st3 = ctx.recall_turn(step_back=True)
+    assert st3 == "ok" and rec3 is not None and rec3.raw_text == "what time is it"
+
+    rec4, st4 = ctx.recall_turn(step_back=True)
+    assert st4 == "oldest" and rec4 is None
