@@ -32,7 +32,21 @@ class TurnRecord:
 
 _DESKTOP_ACTION_VERBS = re.compile(
     r"\b(?:close|minimi[sz]e|maximi[sz]e|unmaximi[sz]e|restore|focus|switch|"
-    r"bring|snap|tile|move|open|launch|find|save|hide|kill|show|pin)\b",
+    r"bring|snap|tile|split|arrange|put|move|open|launch|run|execute|start|find|save|hide|kill|show|pin)\b",
+    re.IGNORECASE,
+)
+
+# Plural/instance anaphoric references ("one of them", "both of them", "them", "the second one")
+_PLURAL_THEM_RE = re.compile(
+    r"\b(?:both\s+of\s+them|the\s+two\s+of\s+them|them|those\s+(?:windows|apps)?)\b",
+    re.IGNORECASE,
+)
+_ONE_OF_THEM_RE = re.compile(
+    r"\b(?:one|either|any)\s+of\s+(?:them|those)\b",
+    re.IGNORECASE,
+)
+_ORDINAL_ONE_RE = re.compile(
+    r"\b(?:the\s+)?(first|1st|second|2nd|third|3rd)\s+one\b",
     re.IGNORECASE,
 )
 
@@ -92,6 +106,7 @@ class ConversationContext:
         self._turns: Deque[TurnRecord] = deque(maxlen=max_turns)
 
         self._active_app: Optional[str] = None
+        self._active_count: int = 1
         self._active_window_id: Optional[str] = None
         self._last_action: Optional[str] = None
         self._last_target_point: Optional[Tuple[int, int]] = None
@@ -106,6 +121,7 @@ class ConversationContext:
         with self._lock:
             self._turns.clear()
             self._active_app = None
+            self._active_count = 1
             self._active_window_id = None
             self._last_action = None
             self._last_target_point = None
@@ -117,6 +133,7 @@ class ConversationContext:
         raw_text: str,
         intent_name: str,
         app: Optional[str] = None,
+        app_count: Optional[int] = None,
         window_id: Optional[str] = None,
         target_action: Optional[str] = None,
         target_point: Optional[Tuple[int, int]] = None,
@@ -129,6 +146,7 @@ class ConversationContext:
             if self._is_expired_unlocked(now):
                 self._turns.clear()
                 self._active_app = None
+                self._active_count = 1
                 self._active_window_id = None
                 self._last_action = None
                 self._last_target_point = None
@@ -153,7 +171,10 @@ class ConversationContext:
                 if self._active_app and self._active_app.lower() != app.lower() and target_point is None:
                     self._last_target_point = None
                     self._last_target_label = None
+                    self._active_count = 1
                 self._active_app = app
+                if app_count is not None:
+                    self._active_count = max(1, int(app_count))
             if window_id:
                 self._active_window_id = window_id
             if target_action:
@@ -182,6 +203,7 @@ class ConversationContext:
                 }
             return {
                 "active_app": self._active_app,
+                "active_count": self._active_count,
                 "active_window_id": self._active_window_id,
                 "last_action": self._last_action,
                 "last_target_point": self._last_target_point,
@@ -249,6 +271,20 @@ class ConversationContext:
         # Normalize "show/bring that back up" or "minimize it instead"
         has_desktop_verb = bool(_DESKTOP_ACTION_VERBS.search(raw))
         has_question_ref = bool(re.search(r"\b(?:where|how)\b.*\b(?:it|that|that\s+window|that\s+app)\b", raw, re.IGNORECASE))
+        active_count = snap.get("active_count", 1)
+
+        if has_desktop_verb and active_count >= 2:
+            plural_app = active_app if active_app.endswith("s") else f"{active_app}s"
+            if _ONE_OF_THEM_RE.search(raw):
+                rewritten = _ONE_OF_THEM_RE.sub(f"one of the {plural_app}", raw)
+                return self._clean_filler_adverbs(rewritten)
+            if _ORDINAL_ONE_RE.search(raw):
+                rewritten = _ORDINAL_ONE_RE.sub(lambda m: f"{m.group(1)} {active_app}", raw)
+                return self._clean_filler_adverbs(rewritten)
+            if _PLURAL_THEM_RE.search(raw):
+                rewritten = _PLURAL_THEM_RE.sub(f"the {active_count} {plural_app}", raw)
+                return self._clean_filler_adverbs(rewritten)
+
         if (has_desktop_verb or has_question_ref) and _APP_PRONOUN_RE.search(raw):
             rewritten = _APP_PRONOUN_RE.sub(active_app, raw)
             return self._clean_filler_adverbs(rewritten)

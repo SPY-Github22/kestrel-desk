@@ -138,3 +138,19 @@ def test_topic_shift_does_not_corrupt_system_commands():
     assert ctx.resolve_text("what about my timer") == "what about my timer"
     assert ctx.is_anaphoric_click("click there") is True
     assert ctx.is_anaphoric_click("click Save button") is False
+
+
+def test_plural_pronouns_resolve_smartly_without_corrupting_non_desktop_phrases():
+    clock = _FakeClock()
+    ctx = ConversationContext(ttl_sec=90.0, clock=clock)
+    ctx.record_turn("open two terminals", "OPEN_APP", app="terminal", app_count=2, target_action="open")
+
+    clock.advance(10.0)
+    assert ctx.resolve_text("open antigravity cli in one of them") == "open antigravity cli in one of the terminals"
+    assert ctx.resolve_text("put them on the left 50/50") == "put the 2 terminals on the left 50/50"
+    assert ctx.resolve_text("run htop in the second one") == "run htop in second terminal"
+
+    # Non-desktop verbs must NEVER be rewritten!
+    assert ctx.resolve_text("play them") == "play them"
+    assert ctx.resolve_text("tell them hello") == "tell them hello"
+    assert ctx.resolve_text("I like one of them") == "I like one of them"
