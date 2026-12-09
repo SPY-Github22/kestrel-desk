@@ -52,9 +52,18 @@ _POINT_CLICK_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Follow-up topic shifts carrying prior action ("what about notepad", "same for chrome", "and terminal")
+# Follow-up topic shifts carrying prior action ("what about notepad", "same for chrome")
 _TOPIC_SHIFT_RE = re.compile(
     r"^(?:(?:now\s+|and\s+)?(?:what\s+about|how\s+about|(?:do\s+the\s+)?same\s+(?:for|on|with|to)|for)\s+|now\s+)(.+)$",
+    re.IGNORECASE,
+)
+
+# Non-app status/media/system words that must never be rewritten into window actions
+_NON_APP_TOPIC_RE = re.compile(
+    r"\b(?:battery|time|date|timer|timers|alarm|brightness|volume|sound|audio|"
+    r"music|song|songs|track|tracks|playlist|screen|display|night\s*light|"
+    r"lock|screenshot|scroll|up|down|play|pause|stop|next|previous|check|cancel|set|turn|"
+    r"it|this|that|there|here)\b",
     re.IGNORECASE,
 )
 
@@ -180,9 +189,14 @@ class ConversationContext:
                 "turn_count": len(self._turns),
             }
 
+    @staticmethod
+    def is_anaphoric_click(text: str) -> bool:
+        """Return True when `text` is a pronoun/deictic click ('click it', 'click there')."""
+        return bool(_POINT_CLICK_RE.match((text or "").strip()))
+
     def resolve_click_target(self, text: str) -> Optional[Dict[str, Any]]:
         """Return prior pointer coordinates when user says 'click it' / 'click there'."""
-        if not _POINT_CLICK_RE.match((text or "").strip()):
+        if not self.is_anaphoric_click(text):
             return None
         snap = self.get_snapshot()
         if snap["last_target_point"] is None:
@@ -212,7 +226,13 @@ class ConversationContext:
             candidate = shift_m.group(1).strip(" ?!.,")
             # Strip trailing polite words before checking concise app/topic name
             candidate_clean = re.sub(r"\s+(?:please|now|instead)$", "", candidate, flags=re.IGNORECASE).strip()
-            if candidate_clean and len(candidate_clean.split()) <= 3:
+            is_valid_app_target = (
+                candidate_clean
+                and len(candidate_clean.split()) <= 3
+                and not _DESKTOP_ACTION_VERBS.search(candidate_clean)
+                and not _NON_APP_TOPIC_RE.search(candidate_clean)
+            )
+            if is_valid_app_target:
                 if last_intent == "FIND_ON_SCREEN" and last_action:
                     return f"where to {last_action} {candidate_clean}"
                 if last_action:

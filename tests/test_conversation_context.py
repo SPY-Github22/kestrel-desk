@@ -125,3 +125,16 @@ def test_playback_and_conversational_pronouns_not_corrupted():
     assert ctx.resolve_text("turn it up") == "turn it up"
     assert ctx.resolve_text("what time is it") == "what time is it"
     assert ctx.resolve_text("pause it") == "pause it"
+
+
+def test_topic_shift_does_not_corrupt_system_commands():
+    clock = _FakeClock()
+    ctx = ConversationContext(ttl_sec=90.0, clock=clock)
+    ctx.record_turn("minimize firefox", "WINDOW_ACTION", app="firefox", target_action="minimize")
+
+    assert ctx.resolve_text("now scroll down") == "now scroll down"
+    assert ctx.resolve_text("now lock screen") == "now lock screen"
+    assert ctx.resolve_text("what about battery") == "what about battery"
+    assert ctx.resolve_text("what about my timer") == "what about my timer"
+    assert ctx.is_anaphoric_click("click there") is True
+    assert ctx.is_anaphoric_click("click Save button") is False
