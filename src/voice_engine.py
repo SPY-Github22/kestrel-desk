@@ -146,8 +146,15 @@ class TTSFeedback:
             )
 
         try:
-            self._current_process.wait()
+            self._current_process.wait(timeout=15.0)
             return True
+        except subprocess.TimeoutExpired:
+            logger.warning("Neural TTS playback timed out; terminating hung player.")
+            try:
+                self._current_process.terminate()
+            except Exception:
+                pass
+            return False
         except Exception as exc:
             logger.debug("Audio playback error: %s", exc)
             return False
@@ -181,8 +188,15 @@ class TTSFeedback:
             )
 
         try:
-            self._current_process.wait()
+            self._current_process.wait(timeout=15.0)
             return True
+        except subprocess.TimeoutExpired:
+            logger.warning("espeak playback timed out; terminating.")
+            try:
+                self._current_process.terminate()
+            except Exception:
+                pass
+            return False
         except Exception as exc:
             logger.debug("espeak execution error: %s", exc)
             return False
@@ -294,6 +308,8 @@ class VoiceEngine:
         self._mute_until: float = 0.0
         self._ambient_energy: float = 0.0
         self._partial_wake_streak: int = 0
+        self._silent_zero_chunks: int = 0
+        self._last_rebind_time: float = 0.0
 
         self._is_running = False
         self._audio_stream = None
@@ -439,6 +455,11 @@ class VoiceEngine:
             samples = np.frombuffer(chunk, dtype=np.int16)
             if len(samples) == 0:
                 return None
+
+            if int(np.max(np.abs(samples))) == 0:
+                self._silent_zero_chunks += 1
+            else:
+                self._silent_zero_chunks = 0
 
             energy = float(np.mean(np.abs(samples)))
             # Dynamically track background noise floor with adaptive EMA
@@ -613,21 +634,14 @@ class VoiceEngine:
             if self.on_listening_timeout:
                 self.on_listening_timeout()
 
-    def start_listening(self) -> None:
-        """Start background microphone capture thread using sounddevice."""
-        if self._is_running:
-            return
-
-        import sounddevice as sd
-
-        self._is_running = True
-
+    def _open_audio_stream(self, sd_mod: Any) -> None:
+        """Open (or reopen) the default 16 kHz mono input stream."""
         def _audio_callback(indata, frames, time_info, status):
             if status:
                 logger.debug("Audio callback status: %s", status)
             self._audio_queue.put(bytes(indata))
 
-        self._audio_stream = sd.RawInputStream(
+        self._audio_stream = sd_mod.RawInputStream(
             samplerate=self.sample_rate,
             blocksize=4000,  # 0.25 second chunks at 16kHz
             dtype="int16",
@@ -636,12 +650,56 @@ class VoiceEngine:
         )
         self._audio_stream.start()
 
+    def _reopen_audio_stream(self) -> bool:
+        """Recover from Bluetooth disconnect / stale PipeWire source by rebinding stream."""
+        now = time.monotonic()
+        if (now - self._last_rebind_time) < 5.0:
+            return False
+        self._last_rebind_time = now
+        self._silent_zero_chunks = 0
+
+        try:
+            import sounddevice as sd
+            if self._audio_stream is not None:
+                try:
+                    self._audio_stream.stop()
+                    self._audio_stream.close()
+                except Exception:
+                    pass
+                self._audio_stream = None
+            logger.info("Audio input stream stalled/disconnected; rebinding default microphone...")
+            self._open_audio_stream(sd)
+            self._ambient_energy = 0.0
+            return True
+        except Exception as exc:
+            logger.debug("Failed to rebind microphone stream: %s", exc)
+            return False
+
+    def start_listening(self) -> None:
+        """Start background microphone capture thread using sounddevice."""
+        if self._is_running:
+            return
+
+        import sounddevice as sd
+
+        self._is_running = True
+        self._silent_zero_chunks = 0
+        self._open_audio_stream(sd)
+
         def _worker():
+            last_chunk_at = time.monotonic()
             while self._is_running:
                 try:
                     chunk = self._audio_queue.get(timeout=0.2)
+                    last_chunk_at = time.monotonic()
                     self.process_audio_chunk(chunk)
+                    if self._silent_zero_chunks >= 16:
+                        self._reopen_audio_stream()
+                        last_chunk_at = time.monotonic()
                 except queue.Empty:
+                    if (time.monotonic() - last_chunk_at) >= 4.0:
+                        self._reopen_audio_stream()
+                        last_chunk_at = time.monotonic()
                     continue
                 except Exception as exc:
                     logger.error("Error in audio worker thread: %s", exc)

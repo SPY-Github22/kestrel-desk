@@ -314,3 +314,19 @@ def test_voice_engine_language_redecode_on_low_confidence():
     _, kwargs = mock_whisper.transcribe.call_args_list[1]
     assert kwargs.get("language") == "en"
 
+
+def test_voice_engine_counts_zero_pcm_chunks_and_rebinds_stream():
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    engine._wake_recognizer = MagicMock()
+
+    zero_chunk = b"\x00\x00" * 1600
+    for _ in range(16):
+        engine.process_audio_chunk(zero_chunk)
+    assert engine._silent_zero_chunks == 16
+
+    with patch("sounddevice.RawInputStream") as mock_raw:
+        rebound = engine._reopen_audio_stream()
+        assert rebound is True
+        assert engine._silent_zero_chunks == 0
+        mock_raw.assert_called_once()
+
