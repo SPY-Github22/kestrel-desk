@@ -20,8 +20,11 @@ from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple
 logger = logging.getLogger(__name__)
 
 _INTERACTIVE_ROLES = frozenset({
+    "button",
     "push button",
+    "push button menu",
     "toggle button",
+    "menu button",
     "menu item",
     "check menu item",
     "radio menu item",
@@ -40,7 +43,7 @@ _INTERACTIVE_ROLES = frozenset({
 })
 
 _ROLE_HINT_PATTERNS: Tuple[Tuple[re.Pattern[str], frozenset[str]], ...] = (
-    (re.compile(r"\b(?:button|btn|icon)\b", re.I), frozenset({"push button", "toggle button"})),
+    (re.compile(r"\b(?:button|btn|icon)\b", re.I), frozenset({"button", "push button", "push button menu", "toggle button", "menu button"})),
     (re.compile(r"\btab\b", re.I), frozenset({"page tab"})),
     (re.compile(r"\bmenu\b", re.I), frozenset({"menu item", "menu", "check menu item", "radio menu item"})),
     (re.compile(r"\b(?:input|box|field|search|address|bar)\b", re.I), frozenset({"text", "entry", "combo box", "search"})),
@@ -216,28 +219,34 @@ class AtspiTargetFinder:
         if self._bus_checked:
             return True
         self._bus_checked = True
-        if not self.auto_enable_bus or not shutil.which("qdbus"):
+        if not self.auto_enable_bus:
             return False
-        try:
-            proc = subprocess.run(
-                [
-                    "qdbus",
-                    "org.a11y.Bus",
-                    "/org/a11y/bus",
-                    "org.freedesktop.DBus.Properties.Set",
-                    "org.a11y.Status",
-                    "IsEnabled",
-                    "true",
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=0.5,
-                check=False,
-            )
-            return proc.returncode == 0
-        except Exception as exc:
-            logger.debug("Could not enable AT-SPI2 bus flag: %s", exc)
-            return False
+        if shutil.which("gdbus"):
+            try:
+                proc = subprocess.run(
+                    [
+                        "gdbus",
+                        "call",
+                        "--session",
+                        "--dest",
+                        "org.a11y.Bus",
+                        "--object-path",
+                        "/org/a11y/bus",
+                        "--method",
+                        "org.freedesktop.DBus.Properties.Set",
+                        "org.a11y.Status",
+                        "IsEnabled",
+                        "<true>",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=0.5,
+                    check=False,
+                )
+                return proc.returncode == 0
+            except Exception as exc:
+                logger.debug("Could not enable AT-SPI2 bus flag via gdbus: %s", exc)
+        return False
 
     def find_target(
         self,

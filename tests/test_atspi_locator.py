@@ -10,7 +10,9 @@ from src.atspi_locator import (
 
 
 def test_role_hint_and_unlabeled_icon_description_match():
-    assert extract_role_hint("click settings icon") == frozenset({"push button", "toggle button"})
+    btn_roles = extract_role_hint("click settings icon")
+    assert btn_roles is not None
+    assert {"button", "push button", "toggle button"}.issubset(btn_roles)
     assert extract_role_hint("where is search bar") == frozenset({"text", "entry", "combo box", "search"})
 
     nodes = [

@@ -533,5 +533,34 @@ def test_ocr_offscreen_window_bounds_fall_back_safely():
     assert seen_sizes == [(3840, 2160), (3840, 2160)]
 
 
+def test_screen_locator_prefers_atspi_before_ocr_fallback():
+    from unittest.mock import MagicMock
+    from src.atspi_locator import AtspiNodeBox, AtspiTargetFinder
+
+    firefox = _make_chrome_window()
+    firefox.resource_class = "firefox"
+    firefox.resource_name = "firefox"
+
+    mock_ocr = MagicMock()
+    a11y = AtspiTargetFinder(
+        auto_enable_bus=False,
+        node_collector=lambda _apps: [
+            AtspiNodeBox("", "Extensions", "push button", 1720, 52, 28, 28, app_name="firefox"),
+        ],
+    )
+    locator = ScreenLocator(
+        window_lister=lambda: [firefox],
+        window_raiser=lambda _w: True,
+        ocr_finder=mock_ocr,
+        atspi_finder=a11y,
+    )
+
+    loc = locator.locate("where is extensions icon in firefox")
+    assert loc.found is True
+    assert loc.action == "a11y_widget"
+    assert (loc.x, loc.y) == (1734, 66)
+    mock_ocr.find_text.assert_not_called()
+
+
 
 

@@ -22,6 +22,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from src.atspi_locator import AtspiTargetFinder
+
 logger = logging.getLogger(__name__)
 
 OVERLAY_CAPTION_PREFIXES = ("MiniAlexa",)
@@ -888,6 +890,7 @@ class ScreenLocator:
         buttons_on_right: Optional[str] = None,
         buttons_on_left: Optional[str] = None,
         ocr_finder: Optional[OcrTargetFinder] = None,
+        atspi_finder: Optional[AtspiTargetFinder] = None,
     ) -> None:
         self._provider = kwin_provider or KWinWindowProvider()
         self._window_lister = window_lister or self._provider.list_windows
@@ -895,6 +898,13 @@ class ScreenLocator:
         self._buttons_on_right = buttons_on_right
         self._buttons_on_left = buttons_on_left
         self._ocr_finder = ocr_finder or OcrTargetFinder()
+        if atspi_finder is not None:
+            self._atspi_finder = atspi_finder
+        elif ocr_finder is not None:
+            # Isolated OCR test mode: keep AT-SPI inert unless explicitly injected
+            self._atspi_finder = AtspiTargetFinder(auto_enable_bus=False, node_collector=lambda _a: [])
+        else:
+            self._atspi_finder = AtspiTargetFinder()
 
     def locate(self, query: str, bring_to_front: bool = True) -> TargetLocation:
         """Locate the target UI element for `query` and return exact coordinates."""
@@ -936,8 +946,21 @@ class ScreenLocator:
 
         matched = self._select_window(parsed, windows)
         if matched is None:
-            # Explicit in-app text label lookup across entire screen if no specific app window matched
+            # Tier 2 AT-SPI2 -> Tier 3 OCR lookup across screen if no specific app window matched
             if parsed.ocr_label:
+                a11y_hit = self._atspi_finder.find_target(parsed.ocr_label, app_names=(), window_bounds=None, query_hint=query)
+                if a11y_hit is not None:
+                    return TargetLocation(
+                        x=a11y_hit.cx,
+                        y=a11y_hit.cy,
+                        description=f"Screen: '{a11y_hit.label}'",
+                        target_app="Screen",
+                        action="a11y_widget",
+                        found=True,
+                        window=None,
+                        reason="ok",
+                        speech=f"Here is {a11y_hit.label} on your screen.",
+                    )
                 ocr_hit = self._ocr_finder.find_text(parsed.ocr_label, window=None, query_hint=query)
                 if ocr_hit is not None:
                     return TargetLocation(
@@ -976,8 +999,28 @@ class ScreenLocator:
 
         display_app = self._display_name_for_window(parsed, matched)
 
-        # Tier 2 OCR fallback: when user named an arbitrary visible label/tab/button inside window
+        # Tier 2 AT-SPI2 semantic widget lookup -> Tier 3 Tesseract OCR fallback
         if parsed.ocr_label:
+            win_box = (round(matched.x), round(matched.y), round(matched.width), round(matched.height))
+            a11y_hit = self._atspi_finder.find_target(
+                parsed.ocr_label,
+                app_names=(matched.resource_class, matched.resource_name, display_app),
+                window_bounds=win_box,
+                query_hint=query,
+            )
+            if a11y_hit is not None:
+                return TargetLocation(
+                    x=a11y_hit.cx,
+                    y=a11y_hit.cy,
+                    description=f"{display_app}: '{a11y_hit.label}'",
+                    target_app=display_app,
+                    action="a11y_widget",
+                    found=True,
+                    window=matched,
+                    reason="ok",
+                    speech=f"Here is {a11y_hit.label} in {display_app}.",
+                )
+
             ocr_hit = self._ocr_finder.find_text(parsed.ocr_label, window=matched, query_hint=query)
             if ocr_hit is not None:
                 return TargetLocation(
