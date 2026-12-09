@@ -234,3 +234,37 @@ def test_set_power_profile_validation_and_command():
         assert ok_s is True
         assert "power-saver" in msg_s
         assert calls[-1] == ["powerprofilesctl", "set", "power-saver"]
+
+
+def test_open_app_instances_and_split_windows_half():
+    t1 = WindowInfo("kitty 1", "kitty", "kitty", 0, 36, 900, 700, 0, 64, 900, 672, internal_id="{t1}")
+    t2 = WindowInfo("kitty 2", "kitty", "kitty", 100, 36, 900, 700, 100, 64, 900, 672, internal_id="{t2}")
+
+    executed_js = []
+    mock_provider = MagicMock()
+    mock_provider.dbus_service = "org.minialexa.Test"
+    mock_provider.DBUS_PATH = "/ScreenLocator"
+    mock_provider._run_kwin_query.side_effect = lambda js: (executed_js.append(js) or '{"ok":true}')
+
+    mock_popen = MagicMock()
+    snapshots = iter([[], [t1, t2]])
+    locator = ScreenLocator(window_lister=lambda: next(snapshots, [t1, t2]), window_raiser=lambda _w: True)
+    ctrl = SystemController(
+        kwin_provider=mock_provider,
+        screen_locator=locator,
+        app_dirs=[],
+        popen_runner=mock_popen,
+    )
+
+    ok_open, msg_open, wins = ctrl.open_app_instances("kitty", count=2, stagger_sec=0.0, wait_timeout_sec=0.05)
+    assert ok_open is True
+    assert "2 kitty" in msg_open.lower()
+    assert mock_popen.call_count == 2
+    assert len(wins) == 2
+
+    ok_split, msg_split = ctrl.split_windows_half("left", "terminal", window_ids=["{t1}", "{t2}"])
+    assert ok_split is True
+    assert "50/50" in msg_split
+    assert len(executed_js) == 2
+    assert "y: area.y" in executed_js[0]
+    assert "y: area.y + Math.floor(area.height / 2)" in executed_js[1]

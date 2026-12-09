@@ -21,7 +21,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from src.screen_locator import APP_SIGNATURES, KWinWindowProvider, ScreenLocator, ScreenQuery, WindowInfo
 
@@ -305,6 +305,52 @@ class SystemController:
 
         return False, f"I couldn't find an installed app called {app_query}."
 
+    def open_app_instances(
+        self,
+        app_query: str,
+        count: int = 1,
+        stagger_sec: float = 0.15,
+        wait_timeout_sec: float = 2.5,
+    ) -> Tuple[bool, str, List[WindowInfo]]:
+        """Launch `count` instances (clamped 1..4) and return newly spawned windows."""
+        n = max(1, min(4, int(count)))
+        if n == 1:
+            ok, msg = self.open_app(app_query)
+            return ok, msg, []
+
+        before_ids = {
+            w.internal_id
+            for w in self._locator._window_lister()
+            if w.is_normal_window and w.internal_id
+        }
+
+        last_msg = ""
+        launched = 0
+        for idx in range(n):
+            ok, msg = self.open_app(app_query)
+            last_msg = msg
+            if not ok:
+                if launched == 0:
+                    return False, msg, []
+                break
+            launched += 1
+            if idx + 1 < n and stagger_sec > 0:
+                time.sleep(stagger_sec)
+
+        parsed = self._build_window_query("focus", app_query)
+        deadline = time.monotonic() + max(0.2, wait_timeout_sec)
+        spawned: List[WindowInfo] = []
+        while True:
+            all_wins = [w for w in self._locator._window_lister() if w.is_normal_window]
+            matching = [w for w in all_wins if self._locator._match_score(w, parsed.app, parsed.target_hint) > 0]
+            spawned = [w for w in matching if w.internal_id not in before_ids] if before_ids else matching
+            if len(spawned) >= launched or time.monotonic() >= deadline:
+                break
+            time.sleep(0.08)
+
+        label = app_query.strip()
+        return True, f"Opening {launched} {label} windows.", spawned[:launched]
+
     # ------------------------------------------------------------------
     # Window Management & Post-Action Verification (KWin D-Bus Scripting)
     # ------------------------------------------------------------------
@@ -354,14 +400,38 @@ class SystemController:
                 return False, last_seen
             time.sleep(min(max(0.01, poll_interval), remaining))
 
-    def window_action(self, action: str, app_query: Optional[str] = None) -> Tuple[bool, str]:
-        """Execute window actions (minimize, maximize, restore, focus, snap_left, snap_right, close)."""
+    def window_action(
+        self,
+        action: str,
+        app_query: Optional[str] = None,
+        instance_index: Optional[int] = None,
+        window_id: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """Execute window actions (focus, minimize, maximize, snap halves/quarters, close)."""
         windows = [w for w in self._locator._window_lister() if w.is_normal_window]
         if not windows:
             return False, "No open windows found on screen."
 
         parsed = self._build_window_query(action, app_query)
-        win = self._locator._select_window(parsed, windows)
+        win: Optional[WindowInfo] = None
+        if window_id:
+            for w in windows:
+                if w.internal_id == window_id:
+                    win = w
+                    break
+
+        if win is None and instance_index is not None:
+            scored = [
+                (self._locator._match_score(w, parsed.app, parsed.target_hint), w)
+                for w in windows
+            ]
+            matches = [w for s, w in scored if s > 0]
+            if matches:
+                idx = max(0, min(len(matches) - 1, int(instance_index)))
+                win = matches[idx]
+
+        if win is None:
+            win = self._locator._select_window(parsed, windows)
         if win is None:
             label = app_query or "that window"
             return False, f"I couldn't find an open {label}."
@@ -378,9 +448,61 @@ class SystemController:
             "focus": f"Switched to {display_name}.",
             "snap_left": f"Snapped {display_name} to the left half.",
             "snap_right": f"Snapped {display_name} to the right half.",
+            "snap_top_left": f"Placed {display_name} in the top-left quarter.",
+            "snap_bottom_left": f"Placed {display_name} in the bottom-left quarter.",
+            "snap_top_right": f"Placed {display_name} in the top-right quarter.",
+            "snap_bottom_right": f"Placed {display_name} in the bottom-right quarter.",
             "close": f"Closed {display_name}.",
         }
         return True, verb_msgs.get(action, f"Updated {display_name}.")
+
+    def split_windows_half(
+        self,
+        side: str,
+        app_query: Optional[str] = None,
+        window_ids: Sequence[str] = (),
+    ) -> Tuple[bool, str]:
+        """Place 2 windows of `app_query` 50/50 vertically on `left` or `right` half."""
+        side_norm = "right" if str(side).lower().strip() == "right" else "left"
+        windows = [w for w in self._locator._window_lister() if w.is_normal_window]
+        if not windows:
+            return False, "No open windows found on screen."
+
+        parsed = self._build_window_query("focus", app_query)
+        selected: List[WindowInfo] = []
+        if window_ids:
+            by_id = {w.internal_id: w for w in windows if w.internal_id}
+            for wid in window_ids:
+                if wid in by_id:
+                    selected.append(by_id[wid])
+
+        if len(selected) < 2:
+            scored = [
+                (self._locator._match_score(w, parsed.app, parsed.target_hint), w)
+                for w in windows
+            ]
+            scored = [(s, w) for s, w in scored if s > 0]
+            scored.sort(key=lambda item: (item[0], not item[1].minimized, item[1].stacking_order), reverse=True)
+            for _, w in scored:
+                if w not in selected:
+                    selected.append(w)
+
+        if not selected:
+            label = app_query or "that app"
+            return False, f"I couldn't find open {label} windows."
+
+        display_name = self._locator._display_name_for_window(parsed, selected[0])
+        if len(selected) == 1:
+            ok = self._execute_kwin_window_op(selected[0], f"snap_{side_norm}")
+            return (True, f"Snapped {display_name} to the {side_norm} half.") if ok else (False, f"Could not tile {display_name}.")
+
+        ok1 = self._execute_kwin_window_op(selected[0], f"snap_top_{side_norm}")
+        ok2 = self._execute_kwin_window_op(selected[1], f"snap_bottom_{side_norm}")
+        if ok1 and ok2:
+            return True, f"Tiled 2 {display_name} windows 50/50 on the {side_norm} side."
+        if ok1 or ok2:
+            return True, f"Tiled {display_name} on the {side_norm} side."
+        return False, f"Could not tile {display_name} windows."
 
     def _execute_kwin_window_op(self, window: WindowInfo, action: str) -> bool:
         """Apply a KWin compositor script operation on a resolved WindowInfo."""
@@ -428,6 +550,20 @@ callDBus("{self._provider.dbus_service}", "{self._provider.DBUS_PATH}", "", "rep
                 "var area = workspace.clientArea(0, w);"
                 "var halfW = Math.floor(area.width / 2);"
                 f"w.frameGeometry = {{x: {side_x}, y: area.y, width: halfW, height: area.height}};"
+                "workspace.activeWindow = w;"
+            )
+        if action in ("snap_top_left", "snap_bottom_left", "snap_top_right", "snap_bottom_right"):
+            is_right = action.endswith("_right")
+            is_bottom = "_bottom_" in action
+            side_x = "area.x + Math.floor(area.width / 2)" if is_right else "area.x"
+            side_y = "area.y + Math.floor(area.height / 2)" if is_bottom else "area.y"
+            h_expr = "(area.height - Math.floor(area.height / 2))" if is_bottom else "Math.floor(area.height / 2)"
+            return (
+                "if (w.minimized) w.minimized = false;"
+                "w.setMaximize(false, false);"
+                "var area = workspace.clientArea(0, w);"
+                "var halfW = Math.floor(area.width / 2);"
+                f"w.frameGeometry = {{x: {side_x}, y: {side_y}, width: halfW, height: {h_expr}}};"
                 "workspace.activeWindow = w;"
             )
         return ""
