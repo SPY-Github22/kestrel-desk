@@ -959,4 +959,12 @@ def test_full_complex_joined_workspace_sentence(parser):
     assert p_flags.query == "ls -la"
     assert p_flags.value == 1
 
+    # Bare 'turn off' / 'alexa turn off' pauses wake word without colliding with music/night light
+    assert parser.parse("alexa turn off").intent == IntentType.STOP_LISTENING
+    assert parser.parse("turn off").intent == IntentType.STOP_LISTENING
+    assert parser.parse("stop listening").intent == IntentType.STOP_LISTENING
+    assert parser.parse("turn on").intent == IntentType.START_LISTENING
+    assert parser.parse("turn off the music").intent == IntentType.PAUSE
+    assert parser.parse("turn off night light").intent == IntentType.NIGHT_LIGHT_TOGGLE
+
 

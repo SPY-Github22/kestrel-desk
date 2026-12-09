@@ -72,6 +72,8 @@ class IntentType(Enum):
     UNSUPPORTED_HARDWARE = auto()
     SPLIT_WINDOWS = auto()
     RUN_IN_TERMINAL = auto()
+    STOP_LISTENING = auto()
+    START_LISTENING = auto()
     UNKNOWN = auto()
 
 
@@ -578,6 +580,18 @@ class IntentParser:
 
         if re.match(r"^(?:how\s+much\s+time(?:\s+is)?\s+left(?:\s+on\s+(?:the\s+)?timer)?|timer\s+status|check\s+(?:my\s+)?timers?)$", normalized):
             return ParsedIntent(intent=IntentType.TIMER_STATUS, raw_text=raw_transcript)
+
+        if re.match(
+            r"^(?:turn\s+off|stop\s+listening|pause\s+listening|disable\s+wake\s+word|go\s+to\s+sleep|sleep\s+alexa)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.STOP_LISTENING, raw_text=raw_transcript)
+
+        if re.match(
+            r"^(?:turn\s+on|start\s+listening|resume\s+listening|enable\s+wake\s+word)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.START_LISTENING, raw_text=raw_transcript)
 
         if re.match(r"^(?:cancel|stop|clear|delete)\s+(?:all\s+|the\s+|my\s+)?timers?$", normalized):
             return ParsedIntent(intent=IntentType.TIMER_CANCEL, raw_text=raw_transcript)
