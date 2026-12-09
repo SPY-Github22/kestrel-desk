@@ -70,6 +70,8 @@ class IntentType(Enum):
     WEB_SEARCH = auto()
     POWER_PROFILE = auto()
     UNSUPPORTED_HARDWARE = auto()
+    SPLIT_WINDOWS = auto()
+    RUN_IN_TERMINAL = auto()
     UNKNOWN = auto()
 
 
@@ -604,7 +606,55 @@ class IntentParser:
             return ParsedIntent(intent=IntentType.SCROLL, raw_text=raw_transcript, query=scroll_m.group(1), value=5)
 
         # ---------------------------------------------------------------------
-        # Desktop & Text Automation: Open Notepad / Launch Any App
+        # Run CLI Command in a Specific Terminal Instance
+        # ---------------------------------------------------------------------
+        term_run_m = re.match(
+            r"^(?:open|launch|start|run|execute)\s+(.+?)\s+(?:on|in|inside)\s+(?:the\s+|my\s+)?"
+            r"(?:(one\s+of\s+(?:the\s+)?|first\s+|1st\s+|second\s+|2nd\s+|third\s+|3rd\s+|other\s+)?(terminals?|kitty|konsole)(?:\s+(1|2|3|one|two|three))?)$",
+            normalized,
+        )
+        if term_run_m:
+            cmd_part = re.sub(r"\s+cli$", "", term_run_m.group(1).strip()).strip()
+            ord_raw = (term_run_m.group(2) or "").strip()
+            num_raw = (term_run_m.group(4) or "").strip()
+            inst_idx = 0
+            if ord_raw.startswith(("second", "2nd", "other")) or num_raw in ("2", "two"):
+                inst_idx = 1
+            elif ord_raw.startswith(("third", "3rd")) or num_raw in ("3", "three"):
+                inst_idx = 2
+            if cmd_part:
+                return ParsedIntent(
+                    intent=IntentType.RUN_IN_TERMINAL,
+                    raw_text=raw_transcript,
+                    query=cmd_part,
+                    value=inst_idx,
+                )
+
+        # ---------------------------------------------------------------------
+        # Split / Tile Multiple Windows 50/50 ("two terminals on the left 50/50")
+        # ---------------------------------------------------------------------
+        split_m = re.match(
+            r"^(?:(?:snap|tile|split|put|move|arrange)\s+)?(?:(?:the|my)\s+)?"
+            r"(2|3|4|two|three|four|both)\s+(.+?)(?:\s+windows?)?\s+"
+            r"(?:(?:to|on|onto|at)\s+(?:the\s+)?)?(left|right)(?:\s+(?:side|half))?"
+            r"(?:\s+(?:50\s*50|fifty\s+fifty|evenly|half\s+and\s+half))?$",
+            normalized,
+        )
+        if split_m:
+            count_tok = split_m.group(1).lower()
+            app_raw = split_m.group(2).strip()
+            side = split_m.group(3).lower()
+            count_val = {"two": 2, "both": 2, "three": 3, "four": 4}.get(count_tok) or int(count_tok)
+            app_norm = app_raw[:-1] if app_raw.endswith("s") and app_raw not in {"files", "settings"} else app_raw
+            return ParsedIntent(
+                intent=IntentType.SPLIT_WINDOWS,
+                raw_text=raw_transcript,
+                query=f"{side}:{app_norm}",
+                value=count_val,
+            )
+
+        # ---------------------------------------------------------------------
+        # Desktop & Text Automation: Open Notepad / Launch Any App (with optional count)
         # ---------------------------------------------------------------------
         if re.match(
             r"^(?:(?:open|launch|start)\s+(?:notepad|text\s+editor|kwrite|editor)"
@@ -625,7 +675,16 @@ class IntentParser:
                 and target_app not in {"it", "this", "that", "up", "in", "out"}
                 and not re.search(r"\b(?:songs?|tracks?|music|playlists?|timers?|alarms?)\b", target_app)
             ):
-                return ParsedIntent(intent=IntentType.OPEN_APP, raw_text=raw_transcript, query=target_app)
+                count_val: Optional[int] = None
+                cnt_m = re.match(r"^(2|3|4|two|three|four)\s+(.+?)(?:\s+windows?)?$", target_app)
+                if cnt_m:
+                    cnt_tok = cnt_m.group(1).lower()
+                    count_val = {"two": 2, "three": 3, "four": 4}.get(cnt_tok) or int(cnt_tok)
+                    app_part = cnt_m.group(2).strip()
+                    if app_part.endswith("s") and app_part not in {"files", "settings"}:
+                        app_part = app_part[:-1]
+                    target_app = app_part
+                return ParsedIntent(intent=IntentType.OPEN_APP, raw_text=raw_transcript, query=target_app, value=count_val)
 
         snap_m = re.match(
             r"^(?:snap|tile|move|put)\s+(.+?)\s+(?:(?:to|on|onto|at)\s+(?:the\s+)?)?(left|right)(?:\s+(?:side|half))?$",

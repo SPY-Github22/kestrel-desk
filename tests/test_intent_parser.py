@@ -919,3 +919,33 @@ def test_comma_and_wake_prefixed_joined_commands(parser):
     assert parser.split_chained_commands("no, wait, go ahead") == ["no, wait, go ahead"]
 
 
+def test_full_complex_joined_workspace_sentence(parser):
+    utterance = (
+        "Alexa, open 2 terminals and open chrome, put chrome on the right side "
+        "and the two terminals on the left 50/50 then open antigravity cli on one of the terminals"
+    )
+    clauses = parser.split_chained_commands(utterance)
+    assert clauses == [
+        "open 2 terminals",
+        "open chrome",
+        "put chrome on the right side",
+        "the two terminals on the left 50/50",
+        "open antigravity cli on one of the terminals",
+    ]
+
+    p0 = parser.parse(clauses[0])
+    assert p0.intent == IntentType.OPEN_APP and p0.query == "terminal" and p0.value == 2
+
+    p1 = parser.parse(clauses[1])
+    assert p1.intent == IntentType.OPEN_APP and p1.query == "chrome" and p1.value is None
+
+    p2 = parser.parse(clauses[2])
+    assert p2.intent == IntentType.WINDOW_ACTION and p2.query == "snap_right:chrome"
+
+    p3 = parser.parse(clauses[3])
+    assert p3.intent == IntentType.SPLIT_WINDOWS and p3.query == "left:terminal" and p3.value == 2
+
+    p4 = parser.parse(clauses[4])
+    assert p4.intent == IntentType.RUN_IN_TERMINAL and p4.query == "antigravity" and p4.value == 0
+
+
