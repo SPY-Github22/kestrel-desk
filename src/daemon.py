@@ -268,8 +268,8 @@ class MiniAlexaDaemon:
             daemon=True,
         ).start()
 
-    def process_command(self, raw_transcript: str) -> None:
-        """Parse spoken command and dispatch actions to Spotify, Desktop and Audio controls."""
+    def process_command(self, raw_transcript: str) -> bool:
+        """Parse spoken command and dispatch actions; returns False if step failed."""
         # Dictation mode: continuously stream recognized speech to active window
         if self.is_dictating:
             parsed: ParsedIntent = self.parser.parse(raw_transcript)
@@ -297,14 +297,18 @@ class MiniAlexaDaemon:
         # Support "click there" / "click it" directly using last pointed coordinate
         ctx_click = self.context.resolve_click_target(raw_transcript)
         if ctx_click is not None:
-            self._execute_context_click(ctx_click, speak=True, arm_voice_confirm=True)
-            return
+            ok_click, _ = self._execute_context_click(ctx_click, speak=True, arm_voice_confirm=True)
+            return ok_click
+        if self.context.is_anaphoric_click(raw_transcript):
+            msg = "I don't have an active screen target highlighted right now. Ask me to find it first."
+            self._notify(msg, CircleState.IDLE, speak=True)
+            return False
 
         resolved_full = self.context.resolve_text(raw_transcript)
         clauses = self.parser.split_chained_commands(resolved_full)
         if len(clauses) > 1:
             self._run_chained_voice_commands(clauses)
-            return
+            return True
 
         parsed: ParsedIntent = self.parser.parse(resolved_full)
         logger.info("Parsed intent: %s (query=%s, value=%s)", parsed.intent.name, parsed.query, parsed.value)
@@ -474,7 +478,9 @@ class MiniAlexaDaemon:
             msg = "Opening Notepad" if success else "Failed to open notepad"
             if success:
                 self.context.record_turn(raw_transcript, parsed.intent.name, app="notepad", target_action="open")
-            self._notify(msg, CircleState.RESPONDING)
+            self._notify(msg, CircleState.RESPONDING if success else CircleState.IDLE)
+            if not success:
+                return False
 
         # 12f. Desktop Automation: Type Text (Single-shot)
         elif parsed.intent == IntentType.TYPE_TEXT:
@@ -509,6 +515,9 @@ class MiniAlexaDaemon:
             )
             if handled is None:
                 self._notify("Sorry, I didn't catch that", CircleState.IDLE)
+                return False
+            if not handled[0]:
+                return False
 
         # Resume playback if music was active before wake word ducking
         if self._was_playing_before_wake:
@@ -516,6 +525,7 @@ class MiniAlexaDaemon:
             if parsed.intent != IntentType.PAUSE:
                 time.sleep(0.3)
                 self.spotify.play()
+        return True
 
     def execute_terminal_command(self, raw_command: str) -> Dict[str, Any]:
         """Execute a text command received over IPC (CLI) and return status payload."""
@@ -527,8 +537,12 @@ class MiniAlexaDaemon:
 
         ctx_click = self.context.resolve_click_target(raw_command)
         if ctx_click is not None:
-            _, status_msg = self._execute_context_click(ctx_click, speak=True, arm_voice_confirm=False)
-            return {"status": "ok", "message": status_msg, "intent": "CLICK_ON_SCREEN", "track": None}
+            ok_click, status_msg = self._execute_context_click(ctx_click, speak=True, arm_voice_confirm=False)
+            return {"status": "ok", "ok": ok_click, "message": status_msg, "intent": "CLICK_ON_SCREEN", "track": None}
+        if self.context.is_anaphoric_click(raw_command):
+            msg = "I don't have an active screen target highlighted right now. Ask me to find it first."
+            self._notify(msg, CircleState.IDLE, speak=True)
+            return {"status": "ok", "ok": False, "message": msg, "intent": "CLICK_ON_SCREEN", "track": None}
 
         resolved_full = self.context.resolve_text(raw_command)
         clauses = self.parser.split_chained_commands(resolved_full)
@@ -540,14 +554,19 @@ class MiniAlexaDaemon:
                 res = self.execute_terminal_command(clause_resolved)
                 last_msg = res.get("message", last_msg)
                 last_intent = res.get("intent", last_intent)
+                if self._pending_confirmation is not None:
+                    return {"status": "ok", "ok": True, "message": last_msg, "intent": last_intent, "track": None}
+                if res.get("status") != "ok" or res.get("ok") is False:
+                    return res
                 if idx + 1 < len(clauses) and res.get("intent") in ("OPEN_NOTEPAD", "OPEN_APP"):
                     time.sleep(0.45)
-            return {"status": "ok", "message": last_msg, "intent": last_intent, "track": None}
+            return {"status": "ok", "ok": True, "message": last_msg, "intent": last_intent, "track": None}
 
         parsed: ParsedIntent = self.parser.parse(resolved_full)
         logger.info("Terminal parsed intent: %s (query=%s, value=%s)", parsed.intent.name, parsed.query, parsed.value)
 
         status_msg = ""
+        step_ok = True
         track_info = None
 
         if parsed.intent == IntentType.SEARCH_AND_PLAY and parsed.query:
@@ -640,10 +659,11 @@ class MiniAlexaDaemon:
 
         elif parsed.intent == IntentType.OPEN_NOTEPAD:
             success = self.desktop.launch_notepad()
+            step_ok = bool(success)
             status_msg = "Opening Notepad" if success else "Failed to open notepad"
             if success:
                 self.context.record_turn(raw_command, parsed.intent.name, app="notepad", target_action="open")
-            self._notify(status_msg, CircleState.RESPONDING, speak=False)
+            self._notify(status_msg, CircleState.RESPONDING if success else CircleState.IDLE, speak=False)
 
         elif parsed.intent == IntentType.TYPE_TEXT:
             text = parsed.query or ""
@@ -675,8 +695,8 @@ class MiniAlexaDaemon:
             )
             if handled is None:
                 status_msg = f"Command not recognized: {raw_command}"
-                return {"status": "error", "message": status_msg, "intent": parsed.intent.name}
-            _, status_msg = handled
+                return {"status": "error", "ok": False, "message": status_msg, "intent": parsed.intent.name}
+            step_ok, status_msg = handled
 
         time.sleep(0.2)
         curr = self.spotify.get_current_track()
@@ -685,6 +705,7 @@ class MiniAlexaDaemon:
 
         return {
             "status": "ok",
+            "ok": step_ok,
             "message": status_msg,
             "intent": parsed.intent.name,
             "track": track_info,
@@ -789,10 +810,12 @@ class MiniAlexaDaemon:
         self._notify(msg, CircleState.RESPONDING, speak=True)
 
     def _run_chained_voice_commands(self, clauses: list[str]) -> None:
-        """Execute multi-clause spoken instructions sequentially with short launch settle delay."""
+        """Execute multi-clause spoken instructions sequentially, pausing on confirmation or failure."""
         for idx, clause in enumerate(clauses):
             clause_resolved = self.context.resolve_text(clause) if idx > 0 else clause
-            self.process_command(clause_resolved)
+            ok = self.process_command(clause_resolved)
+            if not ok or self._pending_confirmation is not None:
+                break
             if idx + 1 < len(clauses):
                 p = self.parser.parse(clause_resolved)
                 if p.intent in (IntentType.OPEN_NOTEPAD, IntentType.OPEN_APP):

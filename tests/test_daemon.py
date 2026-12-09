@@ -693,3 +693,41 @@ def test_daemon_approximate_nlu_and_timers(mock_components):
     assert "cancelled" in res_tc["message"].lower()
 
 
+def test_daemon_chain_aborts_on_failure_and_pauses_on_confirmation(mock_components):
+    daemon, _, _, _ = mock_components
+
+    # 1. Prerequisite app launch fails -> must abort chain before typing!
+    daemon.system.open_app.return_value = (False, "I couldn't find an installed app called nonexistentapp.")
+    res_fail = daemon.execute_terminal_command("open nonexistentapp and type rm -rf /")
+    assert res_fail["ok"] is False
+    daemon.desktop.type_text.assert_not_called()
+
+    # 2. Mid-chain destructive close arms confirmation and pauses instead of wiping it on clause 1
+    daemon.system.open_app.reset_mock()
+    res_conf = daemon.execute_terminal_command("close firefox and open notepad")
+    assert "Confirm closing firefox" in res_conf["message"]
+    assert daemon._pending_confirmation is not None
+    daemon.desktop.launch_notepad.assert_not_called()
+    daemon.execute_terminal_command("ok cancel")
+    assert daemon._pending_confirmation is None
+
+    # 3. Minimizing invalidates pointer so "click there" fails cleanly without OCR fallback
+    daemon.screen_locator.locate.return_value = TargetLocation(
+        x=1894,
+        y=62,
+        description="Firefox: Close button",
+        target_app="Firefox",
+        action="close",
+        found=True,
+        speech="Here is where you click to close Firefox.",
+    )
+    daemon.execute_terminal_command("where can i close firefox")
+    daemon.system.window_action.return_value = (True, "Minimized Firefox.")
+    daemon.execute_terminal_command("minimize firefox")
+    daemon.screen_locator.locate.reset_mock()
+    res_stale = daemon.execute_terminal_command("click there")
+    assert res_stale["ok"] is False
+    assert "active screen target" in res_stale["message"].lower()
+    daemon.screen_locator.locate.assert_not_called()
+
+
