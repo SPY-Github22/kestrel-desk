@@ -337,7 +337,7 @@ class IntentParser:
         return cleaned
 
     def split_chained_commands(self, raw_transcript: str) -> List[str]:
-        """Split compound commands like 'open notepad and type hi' while protecting song titles."""
+        """Split compound commands on conjunctions/commas while protecting songs and dictation."""
         text = (raw_transcript or "").strip()
         if not text:
             return []
@@ -346,17 +346,36 @@ class IntentParser:
         if re.match(r"^(?:remember(?:\s+that)?|save\s+routine|define\s+routine)\s+.+?\s+(?:means|to\s+run|as)\s+.+$", norm_full):
             return [text]
 
-        parts = re.split(r"\s+(?:and\s+then|then|and)\s+", text, flags=re.IGNORECASE)
+        # Protect confirmation replies like "no, wait, go ahead" from comma splitting
+        if parse_confirmation_reply(text) is not None:
+            return [text]
+
+        # Strip leading wake word ("Alexa, ...") so a comma after Alexa isn't treated as a separate clause
+        work = re.sub(
+            r"^(?:(?:hey|hi|ok|okay)\s+)?(?:alexa|आलेक्सा|एलेक्सा|अलेक्सा)[\s,]+",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+        if not work:
+            return [text]
+
+        parts = re.split(
+            r"\s*,\s*(?:(?:and\s+then|then|and)\s+)?|\s+(?:and\s+then|then|and)\s+",
+            work,
+            flags=re.IGNORECASE,
+        )
+        parts = [p.strip() for p in parts if p and p.strip()]
         if len(parts) <= 1:
             return [text]
 
         merged: List[str] = []
         idx = 0
         while idx < len(parts):
-            seg = parts[idx].strip()
+            seg = parts[idx]
             norm_seg = self.normalize(seg)
             if re.match(r"^(?:type|write)\b", norm_seg):
-                merged.append(" and ".join(p.strip() for p in parts[idx:]))
+                merged.append(" and ".join(parts[idx:]))
                 break
             merged.append(seg)
             idx += 1
@@ -609,7 +628,7 @@ class IntentParser:
                 return ParsedIntent(intent=IntentType.OPEN_APP, raw_text=raw_transcript, query=target_app)
 
         snap_m = re.match(
-            r"^(?:snap|tile|move|put)\s+(.+?)\s+(?:to\s+(?:the\s+)?)?(left|right)(?:\s+(?:side|half))?$",
+            r"^(?:snap|tile|move|put)\s+(.+?)\s+(?:(?:to|on|onto|at)\s+(?:the\s+)?)?(left|right)(?:\s+(?:side|half))?$",
             normalized,
         )
         if snap_m:

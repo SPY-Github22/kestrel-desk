@@ -899,3 +899,23 @@ def test_power_profile_and_unsupported_hardware_guards(parser):
     assert hw2.query == "wifi"
 
 
+def test_comma_and_wake_prefixed_joined_commands(parser):
+    # Comma-separated clauses with leading "Alexa,"
+    clauses = parser.split_chained_commands(
+        "Alexa, open notepad, open chrome, put chrome on the right side then minimize notepad"
+    )
+    assert clauses == [
+        "open notepad",
+        "open chrome",
+        "put chrome on the right side",
+        "minimize notepad",
+    ]
+
+    snap_right = parser.parse("put chrome on the right side")
+    assert snap_right.intent == IntentType.WINDOW_ACTION
+    assert snap_right.query == "snap_right:chrome"
+
+    # Confirmation with commas must NOT split into multi-step commands
+    assert parser.split_chained_commands("no, wait, go ahead") == ["no, wait, go ahead"]
+
+
