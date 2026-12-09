@@ -967,4 +967,15 @@ def test_full_complex_joined_workspace_sentence(parser):
     assert parser.parse("turn off the music").intent == IntentType.PAUSE
     assert parser.parse("turn off night light").intent == IntentType.NIGHT_LIGHT_TOGGLE
 
+    # Conversational history recall & stepping back
+    r1 = parser.parse("repeat what i said previously")
+    assert r1.intent == IntentType.RECALL_HISTORY and r1.query == "latest"
+    r2 = parser.parse("what did i say previously")
+    assert r2.intent == IntentType.RECALL_HISTORY and r2.query == "latest"
+    r3 = parser.parse("no like before that one")
+    assert r3.intent == IntentType.RECALL_HISTORY and r3.query == "prev"
+    r4 = parser.parse("the one before that")
+    assert r4.intent == IntentType.RECALL_HISTORY and r4.query == "prev"
+    assert parser.parse("previous").intent == IntentType.PREVIOUS
+
 

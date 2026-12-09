@@ -74,6 +74,7 @@ class IntentType(Enum):
     RUN_IN_TERMINAL = auto()
     STOP_LISTENING = auto()
     START_LISTENING = auto()
+    RECALL_HISTORY = auto()
     UNKNOWN = auto()
 
 
@@ -592,6 +593,22 @@ class IntentParser:
             normalized,
         ):
             return ParsedIntent(intent=IntentType.START_LISTENING, raw_text=raw_transcript)
+
+        if re.match(
+            r"^(?:no\s+)?(?:like\s+)?(?:(?:what\s+did\s+i\s+say|the\s+one|that\s+one)\s+)?before\s+that(?:\s+one)?$"
+            r"|^(?:no\s+)?(?:the\s+)?(?:one|command|thing)\s+before\s+(?:that|it)(?:\s+one)?$"
+            r"|^(?:what\s+did\s+i\s+say\s+before\s+(?:that|this))$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.RECALL_HISTORY, raw_text=raw_transcript, query="prev")
+
+        if re.match(
+            r"^(?:repeat\s+(?:what\s+i\s+(?:just\s+)?said(?:\s+(?:previously|earlier|before))?|that|my\s+last\s+command)|"
+            r"what\s+did\s+i\s+(?:just\s+)?say(?:\s+(?:previously|earlier|just\s+now))?|"
+            r"say\s+that\s+again)$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.RECALL_HISTORY, raw_text=raw_transcript, query="latest")
 
         if re.match(r"^(?:cancel|stop|clear|delete)\s+(?:all\s+|the\s+|my\s+)?timers?$", normalized):
             return ParsedIntent(intent=IntentType.TIMER_CANCEL, raw_text=raw_transcript)
