@@ -37,6 +37,7 @@ from src.intent_parser import (
 )
 from src.ipc_server import AlexaIPCServer
 from src.memory_store import MemoryStore
+from src.phrase_matcher import parse_duration_seconds
 from src.screen_locator import ScreenLocator, is_risky_target
 from src.screen_pointer_overlay import ScreenPointerOverlay
 from src.song_recognizer import SongRecognizer
@@ -57,6 +58,16 @@ class PendingConfirmation:
 
     description: str
     callback: Callable[[], str]
+    expires_at: float
+
+
+@dataclass
+class PendingClarification:
+    """Rare missing-slot question asked by Alexa (12s TTL)."""
+
+    kind: str  # 'timer_duration' | 'window_app'
+    prompt: str
+    template: str
     expires_at: float
 
 
@@ -106,6 +117,7 @@ class MiniAlexaDaemon:
         self.is_dictating: bool = False
         self._last_dictation_time: float = 0.0
         self._pending_confirmation: Optional[PendingConfirmation] = None
+        self._pending_clarification: Optional[PendingClarification] = None
         self._recent_window_ids: Dict[str, List[str]] = {}
 
         # Initialize real-time IPC server for Quickshell lockscreen widget
@@ -302,10 +314,13 @@ class MiniAlexaDaemon:
             self.voice_engine._trigger_wake()
             return
 
-        # Check active confirmation gate first (yes/confirm vs no/cancel)
+        # Check active confirmation or clarification gate first
         conf_res = self._try_consume_confirmation(raw_transcript, speak=True)
         if conf_res is not None:
-            return
+            return True
+        clar_res = self._try_consume_clarification(raw_transcript, speak=True)
+        if clar_res is not None:
+            return clar_res[0]
 
         # Support "click there" / "click it" directly using last pointed coordinate
         ctx_click = self.context.resolve_click_target(raw_transcript)
@@ -324,6 +339,9 @@ class MiniAlexaDaemon:
                 return self.process_command(routine.command_chain, _routine_depth=_routine_depth + 1)
 
         resolved_full = self.context.resolve_text(raw_transcript)
+        clar_early = self._maybe_ask_clarification(resolved_full, speak=True, arm_voice=True)
+        if clar_early is not None:
+            return True
         clauses = self.parser.split_chained_commands(resolved_full)
         if len(clauses) > 1:
             self._run_chained_voice_commands(clauses)
@@ -533,6 +551,9 @@ class MiniAlexaDaemon:
                 arm_voice_confirm=True,
             )
             if handled is None:
+                clar_msg = self._maybe_ask_clarification(raw_transcript, speak=True, arm_voice=True)
+                if clar_msg is not None:
+                    return True
                 self._notify("Sorry, I didn't catch that", CircleState.IDLE)
                 return False
             if not handled[0]:
@@ -553,6 +574,9 @@ class MiniAlexaDaemon:
         conf_res = self._try_consume_confirmation(raw_command, speak=True)
         if conf_res is not None:
             return {"status": "ok", "message": conf_res, "intent": "CONFIRMATION", "track": None}
+        clar_res = self._try_consume_clarification(raw_command, speak=True)
+        if clar_res is not None:
+            return {"status": "ok", "ok": clar_res[0], "message": clar_res[1], "intent": "CLARIFICATION", "track": None}
 
         ctx_click = self.context.resolve_click_target(raw_command)
         if ctx_click is not None:
@@ -570,6 +594,9 @@ class MiniAlexaDaemon:
                 return self.execute_terminal_command(routine.command_chain, _routine_depth=_routine_depth + 1)
 
         resolved_full = self.context.resolve_text(raw_command)
+        clar_early = self._maybe_ask_clarification(resolved_full, speak=True, arm_voice=False)
+        if clar_early is not None:
+            return {"status": "ok", "ok": True, "message": clar_early, "intent": "CLARIFICATION", "track": None}
         clauses = self.parser.split_chained_commands(resolved_full)
         if len(clauses) > 1:
             last_msg = ""
@@ -723,6 +750,9 @@ class MiniAlexaDaemon:
                 arm_voice_confirm=False,
             )
             if handled is None:
+                clar_msg = self._maybe_ask_clarification(raw_command, speak=True, arm_voice=False)
+                if clar_msg is not None:
+                    return {"status": "ok", "ok": True, "message": clar_msg, "intent": "CLARIFICATION", "track": None}
                 status_msg = f"Command not recognized: {raw_command}"
                 return {"status": "error", "ok": False, "message": status_msg, "intent": parsed.intent.name}
             step_ok, status_msg = handled
@@ -914,6 +944,66 @@ class MiniAlexaDaemon:
         self._pending_confirmation = None
         return None
 
+    def _arm_clarification(self, kind: str, prompt_msg: str, template: str, speak: bool, arm_voice: bool) -> str:
+        """Store a rare missing-slot clarification question for 12s and optionally re-arm mic."""
+        self._pending_clarification = PendingClarification(
+            kind=kind,
+            prompt=prompt_msg,
+            template=template,
+            expires_at=time.monotonic() + 12.0,
+        )
+        self._notify(prompt_msg, CircleState.RESPONDING, speak=speak)
+        if arm_voice:
+            def _rearm() -> None:
+                time.sleep(1.1)
+                if self._pending_clarification is not None:
+                    self.voice_engine._trigger_wake()
+            threading.Thread(target=_rearm, daemon=True).start()
+        return prompt_msg
+
+    def _maybe_ask_clarification(self, raw_text: str, speak: bool, arm_voice: bool) -> Optional[str]:
+        """Ask a concise follow-up question in rare cases where a single required slot is missing."""
+        norm = self.parser.normalize(raw_text)
+        if not norm:
+            return None
+        if re.match(r"^(?:set|start|create)\s+(?:a\s+)?timer$|^timer$", norm):
+            return self._arm_clarification("timer_duration", "For how long?", "set timer for {slot}", speak, arm_voice)
+        return None
+
+    def _try_consume_clarification(self, raw_text: str, speak: bool = True) -> Optional[Tuple[bool, str]]:
+        """Consume user reply to a pending clarification question, or clear if unrelated."""
+        pending = self._pending_clarification
+        if pending is None:
+            return None
+        if time.monotonic() > pending.expires_at:
+            self._pending_clarification = None
+            return None
+
+        if parse_confirmation_reply(raw_text) is False:
+            self._pending_clarification = None
+            msg = "Cancelled."
+            self._notify(msg, CircleState.IDLE, speak=speak)
+            return False, msg
+
+        if pending.kind == "timer_duration":
+            secs = parse_duration_seconds(raw_text)
+            if secs:
+                self._pending_clarification = None
+                ok, msg, _ = self.timers.set_timer(secs)
+                self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak)
+                return ok, msg
+
+        if pending.kind == "window_app":
+            clean_app = self.parser.normalize(raw_text)
+            if clean_app and len(clean_app.split()) <= 3 and self.parser.parse(raw_text, allow_song_fallback=False).intent == IntentType.UNKNOWN:
+                self._pending_clarification = None
+                ok, msg = self.system.window_action(pending.template, clean_app)
+                self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak)
+                return ok, msg
+
+        self._pending_clarification = None
+        return None
+
     def _arm_confirmation(self, prompt_msg: str, callback: Callable[[], str], speak: bool, arm_voice: bool) -> str:
         """Store deferred callback for 10 seconds and prompt user cleanly."""
         self._pending_confirmation = PendingConfirmation(
@@ -1036,7 +1126,13 @@ class MiniAlexaDaemon:
             else:
                 ok, msg = self.system.open_app(parsed.query)
             if ok:
-                self.context.record_turn(raw_text, parsed.intent.name, app=parsed.query, target_action="open")
+                self.context.record_turn(
+                    raw_text,
+                    parsed.intent.name,
+                    app=parsed.query,
+                    app_count=count,
+                    target_action="open",
+                )
             self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
             return ok, msg
 
@@ -1073,6 +1169,15 @@ class MiniAlexaDaemon:
         if parsed.intent == IntentType.WINDOW_ACTION and parsed.query:
             action, _, app_part = parsed.query.partition(":")
             target_app = app_part or self.context.get_snapshot().get("active_app")
+            if not target_app and action in ("minimize", "maximize", "restore", "focus", "snap_left", "snap_right"):
+                msg = self._arm_clarification(
+                    "window_app",
+                    "Which app or window?",
+                    action,
+                    speak=speak_default,
+                    arm_voice=arm_voice_confirm,
+                )
+                return True, msg
             if action == "close":
                 # Point out the close button visually and gate destructive close behind confirmation
                 loc = self.screen_locator.locate(f"close {target_app or 'this window'}", bring_to_front=True)

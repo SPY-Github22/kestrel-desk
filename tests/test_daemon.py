@@ -825,3 +825,35 @@ def test_daemon_full_complex_joined_workspace_command(mock_components):
     daemon.execute_terminal_command("cancel")
 
 
+def test_daemon_non_consecutive_plural_context_and_clarification_questions(mock_components):
+    daemon, _, _, _ = mock_components
+    w1 = WindowInfo("kitty 1", "kitty", "kitty", 0, 36, 900, 700, 0, 64, 900, 672, internal_id="{k1}")
+    w2 = WindowInfo("kitty 2", "kitty", "kitty", 100, 36, 900, 700, 100, 64, 900, 672, internal_id="{k2}")
+    daemon.system.open_app_instances.return_value = (True, "Opening 2 terminal windows.", [w1, w2])
+    daemon.desktop.type_text.return_value = True
+
+    # Non-consecutive Turn 1 -> Turn 2 using "one of them"
+    daemon.execute_terminal_command("open two terminals")
+    res_follow = daemon.execute_terminal_command("open antigravity cli in one of them")
+    assert res_follow["ok"] is True
+    assert res_follow["intent"] == "RUN_IN_TERMINAL"
+    daemon.desktop.type_text.assert_called_with("antigravity", append_space=False)
+
+    # Rare self-clarification: "set a timer" -> Alexa asks "For how long?" -> "10 seconds"
+    res_q = daemon.execute_terminal_command("set a timer")
+    assert res_q["intent"] == "CLARIFICATION"
+    assert "how long" in res_q["message"].lower()
+    res_ans = daemon.execute_terminal_command("10 seconds")
+    assert "10 seconds" in res_ans["message"]
+    daemon.execute_terminal_command("cancel timer")
+
+    # Rare self-clarification: "minimize window" with no active context -> "Which app or window?" -> "firefox"
+    daemon.context.clear()
+    res_win_q = daemon.execute_terminal_command("minimize window")
+    assert daemon._pending_clarification is not None
+    assert "which" in res_win_q["message"].lower()
+    res_win_a = daemon.execute_terminal_command("firefox")
+    daemon.system.window_action.assert_any_call("minimize", "firefox")
+    assert res_win_a["ok"] is True
+
+
