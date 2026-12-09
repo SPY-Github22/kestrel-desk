@@ -67,6 +67,7 @@ class IntentType(Enum):
     SAVE_ROUTINE = auto()
     DELETE_ROUTINE = auto()
     LIST_ROUTINES = auto()
+    WEB_SEARCH = auto()
     UNKNOWN = auto()
 
 
@@ -1063,6 +1064,18 @@ class IntentParser:
                 )
 
         # ---------------------------------------------------------------------
+        # Explicit Web Lookup ("search the web for ...", "look up ...", "google ...")
+        # ---------------------------------------------------------------------
+        explicit_web = re.match(
+            r"^(?:search\s+(?:the\s+web|online|internet|duckduckgo|google)\s+(?:for\s+)?|look\s+up\s+|google\s+|duckduckgo\s+|tell\s+me\s+about\s+)(.+)$",
+            normalized,
+        )
+        if explicit_web:
+            wq = explicit_web.group(1).strip()
+            if wq and wq not in {"a", "the", "it", "something", "anything"}:
+                return ParsedIntent(intent=IntentType.WEB_SEARCH, raw_text=raw_transcript, query=wq)
+
+        # ---------------------------------------------------------------------
         # Fallback 1: Explicit Search / Find / Get / Song / Track Commands
         # ---------------------------------------------------------------------
         explicit_search = re.match(
@@ -1107,6 +1120,22 @@ class IntentParser:
 
         if not allow_song_fallback:
             return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
+
+        # ---------------------------------------------------------------------
+        # Informational Question Fallback -> Read-Only DuckDuckGo Web Q&A
+        # Runs AFTER all local controls, screen pointers, and PhraseMatcher.
+        # ---------------------------------------------------------------------
+        if re.match(
+            r"^(?:who\s+(?:is|was|are|were|won|invented|created|wrote|discovered|founded)\b"
+            r"|what\s+(?:is|are|was|were|does|did|do)\s+"
+            r"|when\s+(?:is|was|did|does|will)\b"
+            r"|where\s+(?:is|was|are)\s+"
+            r"|why\s+(?:is|are|do|does|did)\b"
+            r"|how\s+(?:tall|far|old|many|much|long|fast|big|deep|high|hot|cold|does|did)\b"
+            r"|how\s+do\s+(?:i|you)\s+)",
+            normalized,
+        ) and len(normalized.split()) >= 3:
+            return ParsedIntent(intent=IntentType.WEB_SEARCH, raw_text=raw_transcript, query=normalized)
 
         # ---------------------------------------------------------------------
         # Fallback 2: Direct Song Names (e.g. "kesariya", "tum hi ho", "believer")

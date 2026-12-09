@@ -550,7 +550,7 @@ def test_unknown_or_empty_intents(parser):
     assert parser.parse("   ").intent == IntentType.UNKNOWN
     # Conversational sentences must NEVER be converted to song playback!
     assert parser.parse("You might want to phrase it differently.").intent == IntentType.UNKNOWN
-    assert parser.parse("who won the cricket match").intent == IntentType.UNKNOWN
+    assert parser.parse("I think dinner sounds good tonight").intent == IntentType.UNKNOWN
     assert parser.parse("can you hear me").intent == IntentType.UNKNOWN
     assert parser.parse("never mind").intent == IntentType.UNKNOWN
     assert parser.parse("cancel").intent == IntentType.UNKNOWN
@@ -863,5 +863,22 @@ def test_persistent_routine_intents_and_chain_protection(parser):
     assert parser.parse("system status").intent == IntentType.SYSTEM_STATUS
     assert parser.parse("check disk space").intent == IntentType.SYSTEM_STATUS
     assert parser.parse("cpu and memory").intent == IntentType.SYSTEM_STATUS
+
+
+def test_web_search_intents_and_local_priority(parser):
+    w1 = parser.parse("search the web for arch linux paccache")
+    assert w1.intent == IntentType.WEB_SEARCH
+    assert w1.query == "arch linux paccache"
+
+    w2 = parser.parse("what is the boiling point of gallium")
+    assert w2.intent == IntentType.WEB_SEARCH
+
+    w3 = parser.parse("who won the cricket match")
+    assert w3.intent == IntentType.WEB_SEARCH
+
+    # Existing Spotify search & local system queries must NOT be hijacked
+    assert parser.parse("search for believer").intent == IntentType.SEARCH_AND_PLAY
+    assert parser.parse("what time is it").intent == IntentType.SYSTEM_TIME
+    assert parser.parse("how much battery is left").intent == IntentType.BATTERY_STATUS
 
 
