@@ -49,3 +49,21 @@ def test_timer_fires_callback_on_expiry():
     assert ok is True
     assert fired_event.wait(timeout=2.0) is True
     assert fired_labels == ["tea"]
+
+
+def test_timer_rejects_overflow_invalid_and_excessive_durations():
+    mgr = TimerManager()
+
+    for bad in (0, -10, False, float("nan"), float("inf"), 9223372036854775807, 8 * 24 * 3600):
+        ok, _, entry = mgr.set_timer(bad)  # type: ignore[arg-type]
+        assert ok is False
+        assert entry is None
+
+    ok_active, _ = mgr.get_status()
+    assert ok_active is False
+
+    # Boundary: 7 days exactly is allowed and can be cleanly cancelled
+    ok_max, _, entry_max = mgr.set_timer(7 * 24 * 3600, label="  weekly  check  ")
+    assert ok_max is True
+    assert entry_max is not None and entry_max.label == "weekly check"
+    mgr.stop()

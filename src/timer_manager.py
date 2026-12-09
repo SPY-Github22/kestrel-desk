@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+# Cap timers at 7 days (safe against C PyTime_t OverflowError in threading.Timer)
+MAX_TIMER_SECONDS = 7 * 24 * 3600
+MAX_ACTIVE_TIMERS = 20
 
 
 @dataclass
@@ -52,29 +60,44 @@ class TimerManager:
 
     def set_timer(self, duration_sec: int, label: Optional[str] = None) -> tuple[bool, str, Optional[TimerEntry]]:
         """Schedule a countdown timer for `duration_sec` seconds."""
-        if duration_sec <= 0:
+        if isinstance(duration_sec, bool):
+            return False, "Please specify a valid timer duration.", None
+        if isinstance(duration_sec, float) and not math.isfinite(duration_sec):
+            return False, "Please specify a finite timer duration.", None
+        try:
+            secs = int(duration_sec)
+        except (TypeError, ValueError, OverflowError):
+            return False, "Please specify a valid timer duration.", None
+
+        if secs <= 0:
             return False, "Please specify a timer duration greater than zero.", None
+        if secs > MAX_TIMER_SECONDS:
+            return False, "Timers can be set for up to 7 days at most.", None
 
         now = self._clock()
-        clean_label = label.strip() if label else None
+        clean_label = " ".join(label.split()) if label else None
+        if not clean_label:
+            clean_label = None
 
         with self._lock:
+            if len(self._timers) >= MAX_ACTIVE_TIMERS:
+                return False, "You already have too many active timers. Cancel some first.", None
             tid = self._next_id
             self._next_id += 1
             entry = TimerEntry(
                 timer_id=tid,
-                duration_sec=int(duration_sec),
+                duration_sec=secs,
                 label=clean_label,
                 created_at=now,
-                expires_at=now + float(duration_sec),
+                expires_at=now + float(secs),
             )
-            t = threading.Timer(float(duration_sec), self._handle_fire, args=(tid,))
+            t = threading.Timer(float(secs), self._handle_fire, args=(tid,))
             t.daemon = True
             entry.timer_obj = t
             self._timers[tid] = entry
             t.start()
 
-        dur_text = format_duration_speech(duration_sec)
+        dur_text = format_duration_speech(secs)
         if clean_label:
             msg = f"Timer set for {dur_text} for {clean_label}."
         else:
@@ -85,7 +108,10 @@ class TimerManager:
         with self._lock:
             entry = self._timers.pop(timer_id, None)
         if entry is not None and self._on_expired is not None:
-            self._on_expired(entry)
+            try:
+                self._on_expired(entry)
+            except Exception as exc:
+                logger.warning("Timer expiration callback failed cleanly: %s", exc)
 
     def get_status(self) -> tuple[bool, str]:
         """Return remaining time on the next expiring timer."""
