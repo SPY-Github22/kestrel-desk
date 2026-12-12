@@ -86,7 +86,6 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
         IntentType.VOLUME_DOWN,
         IntentType.SET_VOLUME,
         IntentType.WHAT_IS_PLAYING,
-        IntentType.UNKNOWN,
     ):
         if not spotify.ensure_running():
             return {"status": "error", "message": "Failed to launch or connect to Spotify."}
@@ -188,7 +187,71 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
 
     elif parsed.intent == IntentType.OPEN_APP and parsed.query:
         from src.desktop.system_controller import SystemController
-        _, msg = SystemController().open_app(parsed.query)
+        if parsed.value and parsed.value > 1:
+            _, msg = SystemController().open_app_instances(parsed.query, count=parsed.value)
+        else:
+            _, msg = SystemController().open_app(parsed.query)
+
+    elif parsed.intent == IntentType.SPLIT_WINDOWS and parsed.query:
+        from PyQt6.QtCore import QCoreApplication
+        from src.desktop.system_controller import SystemController
+        side, _, app_part = parsed.query.partition(":")
+        _app = QCoreApplication.instance() or QCoreApplication(["mini-alexa-cli"])
+        _, msg = SystemController().split_windows_half(side, app_part or None)
+
+    elif parsed.intent == IntentType.POWER_PROFILE:
+        from src.desktop.system_controller import SystemController
+        _, msg = SystemController().set_power_profile(parsed.query or "balanced")
+
+    elif parsed.intent == IntentType.SYSTEM_STATUS:
+        from src.desktop.system_telemetry import format_system_status_summary
+        msg = format_system_status_summary()
+
+    elif parsed.intent == IntentType.WEB_SEARCH:
+        from src.desktop.web_search import WebSearchClient
+        _, msg = WebSearchClient().answer_query(parsed.query or command_text)
+
+    elif parsed.intent == IntentType.UNSUPPORTED_HARDWARE:
+        msg = parsed.query or "I cannot control that hardware setting safely."
+
+    elif parsed.intent == IntentType.SAVE_ROUTINE:
+        trigger, _, chain = (parsed.query or "").partition("::")
+        if trigger.strip() and chain.strip():
+            from src.core.memory_store import MemoryStore
+            store = MemoryStore()
+            try:
+                store.save_routine(trigger.strip(), chain.strip())
+            finally:
+                store.close()
+            msg = f"Saved routine '{trigger.strip()}'."
+        else:
+            msg = "Please specify a routine trigger and commands."
+
+    elif parsed.intent == IntentType.DELETE_ROUTINE:
+        trigger = (parsed.query or "").strip()
+        if trigger:
+            from src.core.memory_store import MemoryStore
+            store = MemoryStore()
+            try:
+                deleted = store.delete_routine(trigger)
+            finally:
+                store.close()
+            msg = f"Deleted routine '{trigger}'." if deleted else f"No routine named '{trigger}' found."
+        else:
+            msg = "Please specify a routine name to delete."
+
+    elif parsed.intent == IntentType.LIST_ROUTINES:
+        from src.core.memory_store import MemoryStore
+        store = MemoryStore()
+        try:
+            routines = store.list_routines()
+        finally:
+            store.close()
+        msg = (
+            "Saved routines: " + ", ".join(r["trigger"] for r in routines)
+            if routines
+            else "No custom routines saved."
+        )
 
     elif parsed.intent == IntentType.WINDOW_ACTION and parsed.query:
         action, _, app_part = parsed.query.partition(":")
@@ -246,10 +309,22 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
     elif parsed.intent == IntentType.CLICK_ON_SCREEN:
         msg = "Clicking UI elements requires the Mini Alexa daemon running."
 
+    elif parsed.intent == IntentType.RUN_IN_TERMINAL:
+        msg = "Running commands inside a terminal requires the Mini Alexa daemon running."
+
+    elif parsed.intent == IntentType.RECALL_HISTORY:
+        msg = "Spoken conversation history requires the Mini Alexa daemon running."
+
+    elif parsed.intent in (IntentType.STOP_LISTENING, IntentType.START_LISTENING):
+        msg = "Wake-word listening control requires the Mini Alexa daemon running."
+
     else:
-        # Default fallback: try playing the whole input string as a song search
-        success = spotify.search_and_play(command_text)
-        msg = f"Playing {command_text}" if success else f"Could not find {command_text}"
+        return {
+            "status": "error",
+            "message": f"Command not recognized: {command_text}",
+            "intent": parsed.intent.name,
+            "track": None,
+        }
 
     if parsed.intent in (
         IntentType.OPEN_NOTEPAD,
@@ -261,12 +336,24 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
         IntentType.CLICK_ON_SCREEN,
         IntentType.SCROLL,
         IntentType.WINDOW_ACTION,
+        IntentType.SPLIT_WINDOWS,
         IntentType.BRIGHTNESS_UP,
         IntentType.BRIGHTNESS_DOWN,
         IntentType.BRIGHTNESS_SET,
         IntentType.NIGHT_LIGHT_TOGGLE,
         IntentType.BATTERY_STATUS,
         IntentType.SYSTEM_TIME,
+        IntentType.SYSTEM_STATUS,
+        IntentType.WEB_SEARCH,
+        IntentType.POWER_PROFILE,
+        IntentType.UNSUPPORTED_HARDWARE,
+        IntentType.SAVE_ROUTINE,
+        IntentType.DELETE_ROUTINE,
+        IntentType.LIST_ROUTINES,
+        IntentType.RUN_IN_TERMINAL,
+        IntentType.RECALL_HISTORY,
+        IntentType.STOP_LISTENING,
+        IntentType.START_LISTENING,
         IntentType.LOCK_SCREEN,
         IntentType.SCREENSHOT,
         IntentType.TIMER_SET,

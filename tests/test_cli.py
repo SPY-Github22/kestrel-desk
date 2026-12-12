@@ -175,3 +175,63 @@ def test_main_cli_ipc_execution(capsys):
         assert "Playing Muskaane Jhoothi Hai" in captured
         assert "Muskaane Jhoothi Hai" in captured
         assert "Suman Sridhar" in captured
+
+
+def test_execute_direct_fallback_unknown_does_not_launch_spotify():
+    mock_spotify = MagicMock()
+    with patch("src.media.spotify_controller.SpotifyController", return_value=mock_spotify):
+        res = execute_direct_fallback("xyzzy blorf quux")
+        assert res["status"] == "error"
+        assert res["intent"] == "UNKNOWN"
+        assert "not recognized" in res["message"].lower()
+        mock_spotify.ensure_running.assert_not_called()
+        mock_spotify.search_and_play.assert_not_called()
+
+
+def test_execute_direct_fallback_new_intents():
+    mock_spotify = MagicMock()
+    with patch("src.media.spotify_controller.SpotifyController", return_value=mock_spotify):
+        with patch("src.desktop.system_telemetry.format_system_status_summary", return_value="CPU 12%, RAM 45%, disk 70%."):
+            res_sys = execute_direct_fallback("system status")
+            assert res_sys["status"] == "ok"
+            assert res_sys["intent"] == "SYSTEM_STATUS"
+            assert "CPU 12%" in res_sys["message"]
+
+        with patch("src.desktop.web_search.WebSearchClient.answer_query", return_value=(True, "Water boils at 100 C.")):
+            res_web = execute_direct_fallback("search online for boiling point of water")
+            assert res_web["status"] == "ok"
+            assert res_web["intent"] == "WEB_SEARCH"
+            assert "100 C" in res_web["message"]
+
+        with patch("src.desktop.system_controller.SystemController.set_power_profile", return_value=(True, "Switched power profile to performance.")):
+            res_pwr = execute_direct_fallback("performance mode")
+            assert res_pwr["status"] == "ok"
+            assert res_pwr["intent"] == "POWER_PROFILE"
+            assert "performance" in res_pwr["message"]
+
+        res_hw = execute_direct_fallback("increase fan speed")
+        assert res_hw["status"] == "ok"
+        assert res_hw["intent"] == "UNSUPPORTED_HARDWARE"
+
+        with patch("src.desktop.system_controller.SystemController.open_app_instances", return_value=(True, "Opened 2 instances of terminal.")):
+            res_apps = execute_direct_fallback("open 2 terminals")
+            assert res_apps["status"] == "ok"
+            assert res_apps["intent"] == "OPEN_APP"
+            assert "2 instances" in res_apps["message"]
+
+        res_run = execute_direct_fallback("run ls -la in terminal")
+        assert res_run["status"] == "ok"
+        assert res_run["intent"] == "RUN_IN_TERMINAL"
+        assert "daemon" in res_run["message"].lower()
+
+        res_hist = execute_direct_fallback("what did i say previously")
+        assert res_hist["status"] == "ok"
+        assert res_hist["intent"] == "RECALL_HISTORY"
+        assert "daemon" in res_hist["message"].lower()
+
+        res_stop = execute_direct_fallback("turn off")
+        assert res_stop["status"] == "ok"
+        assert res_stop["intent"] == "STOP_LISTENING"
+        assert "daemon" in res_stop["message"].lower()
+
+        mock_spotify.ensure_running.assert_not_called()
