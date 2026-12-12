@@ -1,33 +1,28 @@
 # Mini Alexa Lockscreen
 
 Offline, CPU-first voice & visual screen assistant for KDE Plasma Wayland.
-Zero local LLMs; deterministic intent routing + KDE D-Bus + Tesseract OCR.
+Zero local LLMs; deterministic NLU + AT-SPI2/KWin/OCR vision + KDE D-Bus.
 
 ## Routing Map
 
-| Area | Entry Point | Purpose |
+| Area | Entry / Contract | Purpose |
 | :--- | :--- | :--- |
-| System contract | [CONTEXT.md](./CONTEXT.md) | Inputs, Wayland/D-Bus invariants, and verification checks |
-| Voice pipeline | [src/voice_engine.py](./src/voice_engine.py) | Vosk wake word ("Alexa"), faster-whisper STT, edge-tts/espeak |
-| Intent parser | [src/intent_parser.py](./src/intent_parser.py) | Deterministic regex + compound command chaining |
-| Approx NLU | [src/phrase_matcher.py](./src/phrase_matcher.py) | CPU char n-gram TF-IDF paraphrase & slot matching |
-| Context memory | [src/conversation_context.py](./src/conversation_context.py) | Sliding 90s multi-turn entity & reference memory |
-| System & apps | [src/system_controller.py](./src/system_controller.py) | `.desktop` app launcher, KWin windows, KDE D-Bus hardware |
-| Timers | [src/timer_manager.py](./src/timer_manager.py) | Background countdown timers & spoken alerts |
-| Screen locator | [src/screen_locator.py](./src/screen_locator.py) | KWin geometry + Tesseract OCR UI coordinate finder |
-| Pointer overlay | [src/screen_pointer_overlay.py](./src/screen_pointer_overlay.py) | 60 FPS transparent click-through shaky cyan ray canvas |
-| Desktop input | [src/desktop_controller.py](./src/desktop_controller.py) | Notepad launch, Qt clipboard typing, `evdev.UInput` input |
-| Lockscreen UI | [src/circle_widget.py](./src/circle_widget.py) | Floating Alexa ring + `kwinrulesrc` top-center overlay |
-| Tray & lock | [src/tray_icon.py](./src/tray_icon.py) | System tray item & ScreenSaver/Quickshell lock monitor |
-| Spotify / media | [src/spotify_controller.py](./src/spotify_controller.py) | MPRIS 2.0 D-Bus playback & Web search resolution |
-| Song ID | [src/song_recognizer.py](./src/song_recognizer.py) | Acoustic fingerprinting via Shazamio |
-| IPC & CLI | [src/ipc_server.py](./src/ipc_server.py) | UNIX socket server (`$XDG_RUNTIME_DIR/mini-alexa/events.sock`) |
-| CLI entrypoint | [src/cli.py](./src/cli.py) | Terminal command client & offline fallback |
-| Daemon host | [src/daemon.py](./src/daemon.py) | Main service wiring `mini-alexa.service` |
-| Tests | [tests/](./tests/) | Offscreen Qt & mocked unit/integration pytest suite |
+| System contract | [CONTEXT.md](./CONTEXT.md) | Runtime inputs, Wayland/D-Bus invariants, global check |
+| Daemon host | [src/daemon.py](./src/daemon.py) | Main service (`mini-alexa.service`) & confirmation/clarification gates |
+| CLI client | [src/cli.py](./src/cli.py) | Terminal IPC client (`~/.local/bin/alexa`) & offline fallback |
+| Core NLU & IPC | [src/core/CONTEXT.md](./src/core/CONTEXT.md) | Intent parser, TF-IDF matcher, 90s context, SQLite routines, IPC |
+| Voice pipeline | [src/voice/CONTEXT.md](./src/voice/CONTEXT.md) | Mic watchdog, Vosk wake (`"alexa"`), Whisper STT, TTS, Shazam |
+| Desktop & Web | [src/desktop/CONTEXT.md](./src/desktop/CONTEXT.md) | `.desktop` apps, KWin tiling, UInput, timers, telemetry, DuckDuckGo |
+| Screen vision | [src/vision/CONTEXT.md](./src/vision/CONTEXT.md) | 3-tier UI locator: KWin geometry -> AT-SPI2 -> Tesseract OCR |
+| Wayland UI | [src/ui/CONTEXT.md](./src/ui/CONTEXT.md) | Floating ring, 60 FPS cyan pointer ray, tray & lock monitor |
+| Media control | [src/media/CONTEXT.md](./src/media/CONTEXT.md) | Spotify MPRIS 2.0 playback & search |
+| External bridges | [scripts/CONTEXT.md](./scripts/CONTEXT.md) | Quickshell lockscreen IPC triggers & wallpaper script |
+| Test suite | [tests/](./tests/) | Subsystem-mirrored unit & integration tests |
+| Link checker | [_tools/check_links.py](./_tools/check_links.py) | Verifies all markdown links across ICM contracts resolve |
 
 ## Verification Gate
 
-- Compile check: `.venv/bin/python -m py_compile src/*.py`
+- Links: `.venv/bin/python -I _tools/check_links.py`
+- Compile: `.venv/bin/python -m py_compile src/*.py src/*/*.py scripts/*.py`
 - Full suite: `.venv/bin/pytest -q`
-- Service health: `systemctl --user restart mini-alexa.service`
+- Service: `systemctl --user restart mini-alexa.service`

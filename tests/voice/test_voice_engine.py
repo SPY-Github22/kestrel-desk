@@ -1,0 +1,332 @@
+"""Unit tests for VoiceEngine and TTSFeedback."""
+
+import json
+from unittest.mock import MagicMock, patch
+
+import pytest
+from src.voice.voice_engine import TTSFeedback, VoiceEngine, VoiceState
+
+
+def test_tts_empty_or_no_binary():
+    tts = TTSFeedback()
+    assert tts.speak("") is False
+    assert tts.speak("   ") is False
+
+    tts_no_bin = TTSFeedback(tts_binary="/nonexistent/binary")
+    assert tts_no_bin.speak("hello") is False
+
+
+def test_tts_format_spoken_text():
+    assert TTSFeedback.format_spoken_text("Shut up Pragnay") == "Shut up Prag-nay"
+    assert TTSFeedback.format_spoken_text("pragnay is cool") == "Prag-nay is cool"
+    assert TTSFeedback.format_spoken_text("Hello Pranay") == "Hello Prah-nay"
+    assert TTSFeedback.format_spoken_text("Regular English words") == "Regular English words"
+
+
+def test_tts_speak_execution():
+    tts = TTSFeedback(voice="en-us", speed=150, pitch=60, tts_binary="/usr/bin/espeak-ng")
+    with patch("subprocess.Popen") as mock_popen:
+        mock_proc = MagicMock()
+        mock_popen.return_value = mock_proc
+
+        success = tts.speak("Playing Bohemian Rhapsody", non_blocking=False)
+        assert success is True
+        mock_popen.assert_called_once_with(
+            ["/usr/bin/espeak-ng", "-v", "en-us", "-s", "150", "-p", "60", "Playing Bohemian Rhapsody"],
+            stdout=-3,  # subprocess.DEVNULL
+            stderr=-3,
+        )
+
+
+def test_voice_engine_suppression_while_speaking():
+    mock_tts = MagicMock()
+    mock_tts.is_speaking.return_value = True
+
+    engine = VoiceEngine(model_path="/nonexistent/model", tts_feedback=mock_tts)
+    mock_wake_rec = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+
+    dummy_chunk = b"\x00" * 3200
+    res = engine.process_audio_chunk(dummy_chunk)
+
+    assert res is None
+    # AcceptWaveform should not have been called because audio was suppressed while speaking
+    mock_wake_rec.AcceptWaveform.assert_not_called()
+    mock_wake_rec.Reset.assert_called_once()
+
+
+def test_voice_engine_wake_detection():
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    mock_wake_rec = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+
+    wake_called = []
+    engine.on_wake_detected = lambda: wake_called.append(True)
+
+    # Simulate wake word "alexa" returned in Result()
+    mock_wake_rec.AcceptWaveform.return_value = True
+    mock_wake_rec.Result.return_value = json.dumps({"text": "alexa"})
+
+    speech_chunk = b"\x50\x05" * 1600  # realistic speech amplitude
+    res = engine.process_audio_chunk(speech_chunk)
+
+    assert res is None
+    assert engine.state == VoiceState.RECORDING_COMMAND
+    assert len(wake_called) == 1
+
+
+def test_voice_engine_wake_detection_partial():
+    """Verify fast partial wake word detection triggers immediately without 2-second silence lag."""
+    engine = VoiceEngine(model_path="/nonexistent/model", min_partial_streak=1)
+    mock_wake_rec = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+
+    wake_called = []
+    engine.on_wake_detected = lambda: wake_called.append(True)
+
+    mock_wake_rec.AcceptWaveform.return_value = False
+    mock_wake_rec.PartialResult.return_value = json.dumps({"partial": "alexa"})
+
+    speech_chunk = b"\x50\x00" * 1600  # amplitude 80
+
+    # 1st chunk: triggers immediately upon recognizing the word
+    res = engine.process_audio_chunk(speech_chunk)
+    assert res is None
+    assert engine.state == VoiceState.RECORDING_COMMAND
+    assert len(wake_called) == 1
+
+
+def test_voice_engine_wake_detection_partial_multi_streak():
+    """Verify configurable streak requirement when min_partial_streak > 1."""
+    engine = VoiceEngine(model_path="/nonexistent/model", min_partial_streak=2)
+    mock_wake_rec = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+
+    wake_called = []
+    engine.on_wake_detected = lambda: wake_called.append(True)
+
+    mock_wake_rec.AcceptWaveform.return_value = False
+    mock_wake_rec.PartialResult.return_value = json.dumps({"partial": "alexa"})
+
+    speech_chunk = b"\x50\x00" * 1600
+
+    # 1st chunk: should not trigger yet
+    res1 = engine.process_audio_chunk(speech_chunk)
+    assert res1 is None
+    assert engine.state == VoiceState.LISTENING_FOR_WAKE_WORD
+    assert len(wake_called) == 0
+
+    # 2nd consecutive chunk: triggers on streak=2
+    res2 = engine.process_audio_chunk(speech_chunk)
+    assert res2 is None
+    assert engine.state == VoiceState.RECORDING_COMMAND
+    assert len(wake_called) == 1
+
+
+def test_voice_engine_rejects_distractors():
+    """Verify distractor words, conversational sentences, and multi-[unk] noise do not trigger wake."""
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    assert engine._is_wake_phrase("alexander") is False
+    assert engine._is_wake_phrase("relax") is False
+    assert engine._is_wake_phrase("next") is False
+    assert engine._is_wake_phrase("check") is False
+    # Multiple unknown noise tokens or long conversational sentences must be rejected
+    assert engine._is_wake_phrase("[unk] [unk] alexa") is False
+    assert engine._is_wake_phrase("[unk] [unk] hey alexa") is False
+    assert engine._is_wake_phrase("so i said alexa to him") is False
+    assert engine._is_wake_phrase("and then alexa [unk]") is False
+    # True wake phrases and natural single breath/onset tokens must pass (medium sensitivity)
+    assert engine._is_wake_phrase("alexa") is True
+    assert engine._is_wake_phrase("hey alexa") is True
+    assert engine._is_wake_phrase("[unk] alexa") is True
+    assert engine._is_wake_phrase("[unk] hey alexa") is True
+    assert engine._is_wake_phrase("alexa [unk]") is True
+
+
+def test_voice_engine_command_capture():
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    mock_wake_rec = MagicMock()
+    mock_whisper = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+    engine._whisper_model = mock_whisper
+
+    commands_captured = []
+    engine.on_command_captured = lambda cmd: commands_captured.append(cmd)
+
+    # Set state into RECORDING_COMMAND
+    engine.state = VoiceState.RECORDING_COMMAND
+    engine._command_start_time = 100.0
+    engine._last_speech_time = 100.0
+
+    # Mock whisper transcribe returning "channa mere ya"
+    mock_segment = MagicMock()
+    mock_segment.text = "channa mere ya"
+    mock_whisper.transcribe.return_value = ([mock_segment], None)
+
+    # Feed enough audio (>0.4s) with simulated speech amplitude
+    speech_chunk = b"\x50\x05" * 8000  # amplitude ~1360
+    engine._command_audio_buffer.extend(speech_chunk)
+
+    with patch("time.monotonic", return_value=105.0):  # trigger timeout
+        res = engine.process_audio_chunk(speech_chunk)
+
+    assert res == "channa mere ya"
+    assert engine.state == VoiceState.LISTENING_FOR_WAKE_WORD
+    assert commands_captured == ["channa mere ya"]
+
+
+def test_voice_engine_timeout():
+    engine = VoiceEngine(model_path="/nonexistent/model", command_timeout=3.0)
+    mock_wake_rec = MagicMock()
+    mock_whisper = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+    engine._whisper_model = mock_whisper
+
+    timeouts = []
+    engine.on_listening_timeout = lambda: timeouts.append(True)
+
+    engine.state = VoiceState.RECORDING_COMMAND
+    engine._command_start_time = 100.0
+    mock_whisper.transcribe.return_value = ([], None)
+
+    dummy_chunk = b"\x00" * 3200
+    with patch("time.monotonic", return_value=105.0):  # 5s elapsed > 3.0s timeout
+        res = engine.process_audio_chunk(dummy_chunk)
+
+    assert res is None
+    assert engine.state == VoiceState.LISTENING_FOR_WAKE_WORD
+    assert len(timeouts) == 1
+
+
+def test_voice_engine_wake_word_toggle():
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    mock_wake_rec = MagicMock()
+    engine._wake_recognizer = mock_wake_rec
+
+    assert engine.is_wake_word_enabled is True
+
+    # Disable wake word
+    engine.set_wake_word_enabled(False)
+    assert engine.is_wake_word_enabled is False
+    assert engine.state == VoiceState.IDLE
+
+    # Audio chunk should be ignored when disabled
+    speech_chunk = b"\x50\x05" * 1600
+    res = engine.process_audio_chunk(speech_chunk)
+    assert res is None
+    mock_wake_rec.AcceptWaveform.assert_not_called()
+
+    # Re-enable wake word
+    engine.set_wake_word_enabled(True)
+    assert engine.is_wake_word_enabled is True
+    assert engine.state == VoiceState.LISTENING_FOR_WAKE_WORD
+
+
+def test_voice_engine_play_chime(tmp_path):
+    dummy_chime = str(tmp_path / "chime.wav")
+    with open(dummy_chime, "wb") as f:
+        f.write(b"RIFFdummyWAVE")
+
+    engine = VoiceEngine(model_path="/nonexistent/model", chime_path=dummy_chime)
+    with patch("subprocess.run") as mock_run:
+        engine.play_chime()
+        import time
+        time.sleep(0.05)  # allow background thread
+        # Verify mute_for was called
+        assert engine._mute_until > 0
+
+
+def test_tts_neural_cached_playback(tmp_path):
+    """Verify neural TTS uses cached audio when present and plays via player binary."""
+    cache_dir = str(tmp_path / "tts_cache")
+    tts = TTSFeedback(voice="en-US-AriaNeural", cache_dir=cache_dir)
+    tts._player_binary = "/usr/bin/mpv"
+
+    # Pre-create cached file
+    import hashlib
+    import os
+    key = hashlib.md5("en-US-AriaNeural:Playing Believer".encode("utf-8")).hexdigest()
+    cached_file = os.path.join(cache_dir, f"{key}.mp3")
+    with open(cached_file, "wb") as f:
+        f.write(b"FAKE_MP3_DATA")
+
+    with patch("subprocess.Popen") as mock_popen:
+        mock_proc = MagicMock()
+        mock_popen.return_value = mock_proc
+
+        success = tts.speak("Playing Believer", non_blocking=False)
+        assert success is True
+        mock_popen.assert_called_once_with(
+            ["/usr/bin/mpv", "--no-video", "--really-quiet", cached_file],
+            stdout=-3,
+            stderr=-3,
+        )
+
+
+def test_tts_neural_fallback_on_error(tmp_path):
+    """Verify fallback to espeak occurs if neural synthesis fails."""
+    cache_dir = str(tmp_path / "tts_cache")
+    tts = TTSFeedback(voice="en-US-AriaNeural", cache_dir=cache_dir, tts_binary="/usr/bin/espeak-ng")
+    tts._player_binary = "/usr/bin/mpv"
+
+    # Mock _speak_neural raising an exception
+    with patch.object(tts, "_speak_neural", return_value=False), patch("subprocess.Popen") as mock_popen:
+        mock_proc = MagicMock()
+        mock_popen.return_value = mock_proc
+
+        success = tts.speak("Hello offline", non_blocking=False)
+        assert success is True
+        mock_popen.assert_called_once_with(
+            ["/usr/bin/espeak-ng", "-v", "en-us", "-s", "160", "-p", "55", "Hello offline"],
+            stdout=-3,
+            stderr=-3,
+        )
+
+
+def test_voice_engine_language_redecode_on_low_confidence():
+    """Verify that low-confidence exotic language detection triggers English re-decoding."""
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    mock_whisper = MagicMock()
+    engine._whisper_model = mock_whisper
+
+    # Simulate first transcribe returning low confidence 'ur' (Urdu)
+    mock_info = MagicMock()
+    mock_info.language = "ur"
+    mock_info.language_probability = 0.28
+    mock_seg_bad = MagicMock()
+    mock_seg_bad.text = "play and deliver"
+
+    mock_seg_good = MagicMock()
+    mock_seg_good.text = "play believer"
+
+    mock_whisper.transcribe.side_effect = [
+        ([mock_seg_bad], mock_info),   # First call (auto language)
+        ([mock_seg_good], None),        # Second call (forced language='en')
+    ]
+
+    speech_chunk = b"\x50\x05" * 8000
+    engine._command_audio_buffer.extend(speech_chunk)
+
+    text = engine._transcribe_command_buffer()
+    assert text == "play believer"
+    assert mock_whisper.transcribe.call_count == 2
+    # Verify second call enforced language='en'
+    _, kwargs = mock_whisper.transcribe.call_args_list[1]
+    assert kwargs.get("language") == "en"
+
+
+def test_voice_engine_counts_zero_pcm_chunks_and_rebinds_stream():
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    engine._wake_recognizer = MagicMock()
+
+    zero_chunk = b"\x00\x00" * 1600
+    for _ in range(16):
+        engine.process_audio_chunk(zero_chunk)
+    assert engine._silent_zero_chunks == 16
+
+    with patch("sounddevice.RawInputStream") as mock_raw:
+        rebound = engine._reopen_audio_stream()
+        assert rebound is True
+        assert engine._silent_zero_chunks == 0
+        mock_raw.assert_called_once()
+

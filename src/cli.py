@@ -64,8 +64,8 @@ def send_ipc_command(command_text: str, timeout: float = 3.0) -> Optional[Dict[s
 
 def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
     """Execute command directly via SpotifyController without daemon."""
-    from src.intent_parser import IntentParser, IntentType, get_sassy_how_are_you_response
-    from src.spotify_controller import SpotifyController
+    from src.core.intent_parser import IntentParser, IntentType, get_sassy_how_are_you_response
+    from src.media.spotify_controller import SpotifyController
 
     parser = IntentParser()
     parsed = parser.parse(command_text)
@@ -159,13 +159,13 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
         msg = get_sassy_how_are_you_response(parsed.query)
 
     elif parsed.intent == IntentType.OPEN_NOTEPAD:
-        from src.desktop_controller import DesktopController
+        from src.desktop.desktop_controller import DesktopController
         dt = DesktopController()
         success = dt.launch_notepad()
         msg = "Opening Notepad" if success else "Failed to open notepad"
 
     elif parsed.intent == IntentType.TYPE_TEXT:
-        from src.desktop_controller import DesktopController
+        from src.desktop.desktop_controller import DesktopController
         dt = DesktopController()
         dt.type_text(parsed.query or "")
         msg = f"Typed: {parsed.query}"
@@ -175,7 +175,7 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
 
     elif parsed.intent == IntentType.FIND_ON_SCREEN:
         from PyQt6.QtCore import QCoreApplication
-        from src.screen_locator import ScreenLocator
+        from src.vision.screen_locator import ScreenLocator
 
         _app = QCoreApplication.instance()
         if _app is None:
@@ -187,7 +187,7 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
             msg = loc.speech
 
     elif parsed.intent == IntentType.OPEN_APP and parsed.query:
-        from src.system_controller import SystemController
+        from src.desktop.system_controller import SystemController
         _, msg = SystemController().open_app(parsed.query)
 
     elif parsed.intent == IntentType.WINDOW_ACTION and parsed.query:
@@ -196,46 +196,46 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
             msg = "Closing windows via CLI fallback requires the Mini Alexa daemon running."
         else:
             from PyQt6.QtCore import QCoreApplication
-            from src.system_controller import SystemController
+            from src.desktop.system_controller import SystemController
             _app = QCoreApplication.instance() or QCoreApplication(["mini-alexa-cli"])
             _, msg = SystemController().window_action(action, app_part or None)
 
     elif parsed.intent == IntentType.BRIGHTNESS_SET and parsed.value is not None:
-        from src.system_controller import SystemController
+        from src.desktop.system_controller import SystemController
         _, msg = SystemController().set_brightness_percent(parsed.value)
 
     elif parsed.intent == IntentType.BRIGHTNESS_UP:
-        from src.system_controller import SystemController
+        from src.desktop.system_controller import SystemController
         _, msg = SystemController().adjust_brightness(parsed.value or 10)
 
     elif parsed.intent == IntentType.BRIGHTNESS_DOWN:
-        from src.system_controller import SystemController
+        from src.desktop.system_controller import SystemController
         _, msg = SystemController().adjust_brightness(-(parsed.value or 10))
 
     elif parsed.intent == IntentType.NIGHT_LIGHT_TOGGLE:
-        from src.system_controller import SystemController
+        from src.desktop.system_controller import SystemController
         mode = parsed.query or "toggle"
         enable = True if mode == "on" else (False if mode == "off" else None)
         _, msg = SystemController().toggle_night_light(enable=enable)
 
     elif parsed.intent == IntentType.BATTERY_STATUS:
-        from src.system_controller import SystemController
+        from src.desktop.system_controller import SystemController
         _, msg = SystemController().get_battery_status()
 
     elif parsed.intent == IntentType.SYSTEM_TIME:
-        from src.system_controller import SystemController
+        from src.desktop.system_controller import SystemController
         msg = SystemController.get_time_summary()
 
     elif parsed.intent == IntentType.LOCK_SCREEN:
-        from src.system_controller import SystemController
+        from src.desktop.system_controller import SystemController
         _, msg = SystemController().lock_screen()
 
     elif parsed.intent == IntentType.SCREENSHOT:
-        from src.system_controller import SystemController
+        from src.desktop.system_controller import SystemController
         _, msg = SystemController().take_screenshot()
 
     elif parsed.intent == IntentType.SCROLL:
-        from src.desktop_controller import DesktopController
+        from src.desktop.desktop_controller import DesktopController
         direction = parsed.query or "down"
         ok = DesktopController().scroll(direction, steps=parsed.value or 5)
         msg = f"Scrolled {direction}." if ok else f"Could not scroll {direction}."

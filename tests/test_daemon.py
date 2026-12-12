@@ -5,13 +5,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from PyQt6.QtWidgets import QApplication
-from src.circle_widget import CircleState
+from src.ui.circle_widget import CircleState
 from src.daemon import MiniAlexaDaemon
-from src.intent_parser import IntentParser, SASSY_HOW_ARE_YOU_EN, SASSY_HOW_ARE_YOU_HI
-from src.memory_store import MemoryStore
-from src.screen_locator import TargetLocation, WindowInfo
-from src.song_recognizer import RecognizedSong
-from src.spotify_controller import TrackInfo
+from src.core.intent_parser import IntentParser, SASSY_HOW_ARE_YOU_EN, SASSY_HOW_ARE_YOU_HI
+from src.core.memory_store import MemoryStore
+from src.vision.screen_locator import TargetLocation, WindowInfo
+from src.voice.song_recognizer import RecognizedSong
+from src.media.spotify_controller import TrackInfo
 
 
 @pytest.fixture(scope="session")

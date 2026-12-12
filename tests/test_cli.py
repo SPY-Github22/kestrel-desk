@@ -6,9 +6,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.cli import execute_direct_fallback, format_command, main, send_ipc_command
-from src.intent_parser import IntentType, ParsedIntent
-from src.screen_locator import TargetLocation
-from src.spotify_controller import TrackInfo
+from src.core.intent_parser import IntentType, ParsedIntent
+from src.vision.screen_locator import TargetLocation
+from src.media.spotify_controller import TrackInfo
 
 
 def test_format_command_mappings():
@@ -103,7 +103,7 @@ def test_execute_direct_fallback():
         track_id="123",
     )
 
-    with patch("src.spotify_controller.SpotifyController", return_value=mock_spotify):
+    with patch("src.media.spotify_controller.SpotifyController", return_value=mock_spotify):
         res = execute_direct_fallback("play starboy")
         assert res["status"] == "ok"
         assert "Playing starboy" in res["message"]
@@ -115,8 +115,8 @@ def test_execute_direct_fallback():
         assert res_how["intent"] == "HOW_ARE_YOU"
         assert len(res_how["message"]) > 0
 
-        with patch("src.desktop_controller.DesktopController.launch_notepad", return_value=True), \
-             patch("src.desktop_controller.DesktopController.type_text", return_value=True):
+        with patch("src.desktop.desktop_controller.DesktopController.launch_notepad", return_value=True), \
+             patch("src.desktop.desktop_controller.DesktopController.type_text", return_value=True):
             res_np = execute_direct_fallback("open notepad")
             assert res_np["intent"] == "OPEN_NOTEPAD"
             assert res_np["status"] == "ok"
@@ -134,13 +134,13 @@ def test_execute_direct_fallback():
             found=True,
             speech="Here is where you click to close Notepad.",
         )
-        with patch("src.screen_locator.ScreenLocator.locate", return_value=fake_loc):
+        with patch("src.vision.screen_locator.ScreenLocator.locate", return_value=fake_loc):
             res_find = execute_direct_fallback("where to click to close notepad")
             assert res_find["status"] == "ok"
             assert res_find["intent"] == "FIND_ON_SCREEN"
             assert "(1200, 54)" in res_find["message"]
 
-        with patch("src.system_controller.SystemController.set_brightness_percent", return_value=(True, "Brightness set to 60 percent.")):
+        with patch("src.desktop.system_controller.SystemController.set_brightness_percent", return_value=(True, "Brightness set to 60 percent.")):
             res_br = execute_direct_fallback("set brightness to 60")
             assert res_br["status"] == "ok"
             assert res_br["intent"] == "BRIGHTNESS_SET"

@@ -25,29 +25,29 @@ if _PROJECT_ROOT not in sys.path:
 
 from PyQt6.QtWidgets import QApplication
 
-from src.circle_widget import AlexaLockscreenWidget, CircleState
-from src.conversation_context import ConversationContext
-from src.desktop_controller import DesktopController
-from src.intent_parser import (
+from src.ui.circle_widget import AlexaLockscreenWidget, CircleState
+from src.core.conversation_context import ConversationContext
+from src.desktop.desktop_controller import DesktopController
+from src.core.intent_parser import (
     IntentParser,
     IntentType,
     ParsedIntent,
     get_sassy_how_are_you_response,
     parse_confirmation_reply,
 )
-from src.ipc_server import AlexaIPCServer
-from src.memory_store import MemoryStore
-from src.phrase_matcher import parse_duration_seconds
-from src.screen_locator import ScreenLocator, is_risky_target
-from src.screen_pointer_overlay import ScreenPointerOverlay
-from src.song_recognizer import SongRecognizer
-from src.spotify_controller import SpotifyController
-from src.system_controller import SystemController
-from src.system_telemetry import SystemTelemetryMonitor, format_system_status_summary
-from src.timer_manager import TimerEntry, TimerManager, format_duration_speech
-from src.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
-from src.voice_engine import TTSFeedback, VoiceEngine
-from src.web_search import WebSearchClient
+from src.core.ipc_server import AlexaIPCServer
+from src.core.memory_store import MemoryStore
+from src.core.phrase_matcher import parse_duration_seconds
+from src.vision.screen_locator import ScreenLocator, is_risky_target
+from src.ui.screen_pointer_overlay import ScreenPointerOverlay
+from src.voice.song_recognizer import SongRecognizer
+from src.media.spotify_controller import SpotifyController
+from src.desktop.system_controller import SystemController
+from src.desktop.system_telemetry import SystemTelemetryMonitor, format_system_status_summary
+from src.desktop.timer_manager import TimerEntry, TimerManager, format_duration_speech
+from src.ui.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
+from src.voice.voice_engine import TTSFeedback, VoiceEngine
+from src.desktop.web_search import WebSearchClient
 
 logger = logging.getLogger("mini_alexa")
 
