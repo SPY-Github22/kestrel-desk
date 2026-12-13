@@ -86,6 +86,7 @@ class IntentType(Enum):
     STOP_LISTENING = auto()
     START_LISTENING = auto()
     RECALL_HISTORY = auto()
+    HELP = auto()
     UNKNOWN = auto()
 
 
@@ -199,6 +200,15 @@ def get_sassy_how_are_you_response(lang: Optional[str] = None) -> str:
     if lang == "hindi":
         return random.choice(SASSY_HOW_ARE_YOU_HI)
     return random.choice(SASSY_HOW_ARE_YOU_EN)
+
+
+def get_capabilities_summary() -> str:
+    """Return a concise spoken-friendly summary of Mini Alexa's capabilities."""
+    return (
+        "I can play Spotify music, control system volume, mic, brightness, Wi-Fi, and Bluetooth, "
+        "open and tile apps or Chrome tabs, run terminal commands, read or search your clipboard, "
+        "set timers and custom routines, check system status, search the web, and point or click on screen."
+    )
 
 
 def parse_spoken_number(text: str) -> Optional[int]:
@@ -533,6 +543,18 @@ class IntentParser:
         ):
             is_hindi = bool(re.search(r"[\u0900-\u097F]|kaise|kaisi|kya\s+haal|chal\s+raha|theek", normalized))
             return ParsedIntent(intent=IntentType.HOW_ARE_YOU, raw_text=raw_transcript, query="hindi" if is_hindi else "english")
+
+        if re.match(
+            r"^(?:"
+            r"(?:what\s+(?:all\s+)?can\s+you\s+do(?:\s+for\s+me)?)"
+            r"|(?:what\s+are\s+your\s+(?:capabilities|features|functions|commands))"
+            r"|(?:what\s+(?:features|commands)\s+do\s+you\s+have)"
+            r"|(?:what\s+can\s+i\s+(?:ask|tell)\s+you(?:\s+to\s+do)?)"
+            r"|(?:help(?:\s+me)?(?:\s+please)?)"
+            r")$",
+            normalized,
+        ):
+            return ParsedIntent(intent=IntentType.HELP, raw_text=raw_transcript)
 
         # ---------------------------------------------------------------------
         # Persistent Custom Routines ("remember <name> means <steps>")

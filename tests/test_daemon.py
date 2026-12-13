@@ -1057,3 +1057,17 @@ def test_close_it_after_a_browser_switch_stays_in_tab_scope_and_requires_confirm
     assert daemon.execute_terminal_command("yes")["message"] == "Closed the Chrome tab."
     daemon.browser_tabs.confirm_close.assert_called_once_with(request, from_terminal=True)
     daemon.system.window_action.assert_not_called()
+
+
+def test_help_intent_replies_with_capabilities(mock_components):
+    daemon, _, _, _ = mock_components
+    assert daemon.process_command("alexa what all can you do for me") is True
+    daemon.spotify.ensure_running.assert_not_called()
+    daemon.tts.speak.assert_called()
+    spoken = daemon.tts.speak.call_args.args[0]
+    assert "Spotify" in spoken and "Chrome" in spoken
+
+    res = daemon.execute_terminal_command("what can you do")
+    assert res["status"] == "ok"
+    assert res["intent"] == "HELP"
+    assert "Spotify" in res["message"]

@@ -33,6 +33,7 @@ from src.core.intent_parser import (
     IntentParser,
     IntentType,
     ParsedIntent,
+    get_capabilities_summary,
     get_sassy_how_are_you_response,
     parse_confirmation_reply,
 )
@@ -502,6 +503,11 @@ class MiniAlexaDaemon:
             msg = get_sassy_how_are_you_response(parsed.query)
             self._notify(msg, CircleState.RESPONDING)
 
+        # 12d2. Conversational: Capabilities / Help
+        elif parsed.intent == IntentType.HELP:
+            msg = get_capabilities_summary()
+            self._notify(msg, CircleState.RESPONDING)
+
         # 12e. Desktop Automation: Open Notepad
         elif parsed.intent == IntentType.OPEN_NOTEPAD:
             success = self.desktop.launch_notepad()
@@ -747,6 +753,10 @@ class MiniAlexaDaemon:
 
         elif parsed.intent == IntentType.HOW_ARE_YOU:
             status_msg = get_sassy_how_are_you_response(parsed.query)
+            self._notify(status_msg, CircleState.RESPONDING, speak=True)
+
+        elif parsed.intent == IntentType.HELP:
+            status_msg = get_capabilities_summary()
             self._notify(status_msg, CircleState.RESPONDING, speak=True)
 
         elif parsed.intent == IntentType.OPEN_NOTEPAD:

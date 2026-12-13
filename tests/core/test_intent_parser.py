@@ -1074,3 +1074,25 @@ def test_open_site_in_a_new_chrome_tab_stays_navigation(parser):
 
 def test_firefox_named_visual_lookup_remains_available(parser):
     assert parser.parse("where is the GitHub tab in Firefox?").intent == IntentType.FIND_ON_SCREEN
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "alexa what can you do for me",
+        "alexa what all can you do for me?",
+        "what can you do",
+        "what are your capabilities",
+        "what features do you have",
+        "what can i ask you to do",
+        "help",
+        "help me",
+    ],
+)
+def test_help_capabilities_intent(parser, phrase):
+    res = parser.parse(phrase)
+    assert res.intent == IntentType.HELP
+
+
+def test_help_prefix_does_not_swallow_specific_requests(parser):
+    assert parser.parse("help me find the close button").intent == IntentType.FIND_ON_SCREEN

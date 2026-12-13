@@ -333,3 +333,13 @@ def test_offline_browser_guidance_allowed_but_close_requires_daemon():
         browser.reset_mock()
         assert execute_direct_fallback("close my current Chrome tab")["status"] == "error"
         browser.assert_not_called()
+
+
+def test_offline_help_capabilities_does_not_launch_spotify():
+    with patch("src.media.spotify_controller.SpotifyController") as spotify:
+        result = execute_direct_fallback("what all can you do for me")
+    assert result["status"] == "ok"
+    assert result["intent"] == "HELP"
+    assert "Spotify" in result["message"]
+    assert "Chrome" in result["message"]
+    spotify.assert_not_called()

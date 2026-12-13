@@ -66,7 +66,7 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
 def _execute_offline(
     command_text: str, parser: IntentParser, memory: MemoryStore, routine_depth: int = 0,
 ) -> Dict[str, Any]:
-    from src.core.intent_parser import IntentType, get_sassy_how_are_you_response
+    from src.core.intent_parser import IntentType, get_capabilities_summary, get_sassy_how_are_you_response
 
     routine = memory.get_routine(command_text)
     if routine is not None:
@@ -227,6 +227,9 @@ def _execute_offline(
 
     elif parsed.intent == IntentType.HOW_ARE_YOU:
         msg = get_sassy_how_are_you_response(parsed.query)
+
+    elif parsed.intent == IntentType.HELP:
+        msg = get_capabilities_summary()
 
     elif parsed.intent == IntentType.OPEN_NOTEPAD:
         from src.desktop.desktop_controller import DesktopController
