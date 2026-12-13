@@ -75,3 +75,29 @@ def test_instant_answer_and_lite_fallback():
     assert ok_l is True
     assert "paccache" in ans_l.lower()
     assert calls["n"] == 2
+
+
+def test_clipboard_queries_reject_private_content_before_any_request():
+    get = MagicMock()
+    client = WebSearchClient(http_get=get)
+    for text in (
+        "user@example.com", "https://example.com/reset?token=secret",
+        "ghp_exampletoken1234567890", "first line\nsecond line",
+        "10.0.0.2", "http://example.local/", "see /etc/shadow",
+        "ordinary phrase " * 30, "call +1 (555) 123-4567",
+    ):
+        success, message = client.answer_clipboard_query(text)
+        assert not success
+        assert text not in message
+    get.assert_not_called()
+
+
+def test_clipboard_queries_use_duckduckgo_with_generic_no_answer():
+    get = MagicMock(return_value=_fake_response(200, b"{}"))
+    client = WebSearchClient(http_get=get)
+    assert client.answer_clipboard_query("cumulus clouds") == (False, "I couldn't find an answer for the clipboard text.")
+    assert len(get.call_args_list) == 2
+    assert all(call.kwargs["params"]["q"] == "cumulus clouds" for call in get.call_args_list)
+    get.reset_mock()
+    client.answer_clipboard_query("https://www.example.com/")
+    assert get.call_args.kwargs["params"]["q"] == "www.example.com"

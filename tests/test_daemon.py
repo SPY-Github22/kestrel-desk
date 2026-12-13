@@ -1,7 +1,7 @@
 """Unit and integration tests for MiniAlexaDaemon."""
 
 import subprocess
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from PyQt6.QtWidgets import QApplication
@@ -21,6 +21,12 @@ def qapp():
     if app is None:
         app = QApplication(["-platform", "offscreen"])
     return app
+
+
+@pytest.fixture(autouse=True)
+def isolated_ipc(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
 
 
 @pytest.fixture
@@ -73,7 +79,10 @@ def mock_components(qapp):
         model_path="/nonexistent/model",
         enable_tts=True,
     )
-    return daemon, mock_spotify, mock_tts, mock_widget
+    try:
+        yield daemon, mock_spotify, mock_tts, mock_widget
+    finally:
+        daemon.stop()
 
 
 def test_daemon_wake_and_timeout(mock_components):
@@ -289,16 +298,9 @@ def test_daemon_lockscreen_transition():
         model_path="/nonexistent/model",
     )
 
-    # Initial state should hide widget on desktop
-    mock_widget.hide.assert_called()
-
-    # When screen locks
     daemon._on_lock_state_changed(True)
-    mock_widget.show.assert_called()
-
-    # When screen unlocks
     daemon._on_lock_state_changed(False)
-    assert mock_widget.hide.call_count >= 2
+    assert mock_widget.set_locked.call_args_list == [call(False), call(True), call(False)]
 
 
 def test_daemon_wake_word_toggle():
@@ -881,3 +883,177 @@ def test_daemon_non_consecutive_plural_context_and_clarification_questions(mock_
     assert res_h3["ok"] is False and "far back" in res_h3["message"].lower()
 
 
+
+
+def test_radio_control_requires_one_confirmation_and_reports_failure(mock_components):
+    daemon, _, _, _ = mock_components
+    daemon.system.radio_power.return_value = (True, "Wi-Fi is on.")
+    daemon.system.set_radio_power.return_value = (False, "Could not turn Wi-Fi off.")
+
+    result = daemon.execute_terminal_command("toggle wifi then open firefox")
+    assert result["message"] == "Confirm turning Wi-Fi off?"
+    daemon.system.set_radio_power.assert_not_called()
+    daemon.system.open_app.assert_not_called()
+
+    result = daemon.execute_terminal_command("yes")
+    assert result["ok"] is False
+    assert result["message"] == "Could not turn Wi-Fi off."
+    daemon.execute_terminal_command("yes")
+    daemon.system.set_radio_power.assert_called_once_with("wifi", False)
+    daemon.system.open_app.assert_not_called()
+
+
+def test_radio_confirmation_cancels_expires_and_supports_voice(mock_components):
+    daemon, _, _, _ = mock_components
+    daemon.system.radio_power.return_value = (False, "Bluetooth is off.")
+    daemon.system.set_radio_power.return_value = (True, "Bluetooth is on.")
+    daemon.execute_terminal_command("enable Bluetooth")
+    daemon.execute_terminal_command("yes, cancel")
+    daemon.system.set_radio_power.assert_not_called()
+    daemon.execute_terminal_command("enable Bluetooth")
+    daemon._pending_confirmation.expires_at = 0
+    daemon.execute_terminal_command("yes")
+    daemon.system.set_radio_power.assert_not_called()
+    daemon.execute_terminal_command("enable Bluetooth")
+    daemon.execute_terminal_command("bluetooth status")
+    daemon.execute_terminal_command("yes")
+    daemon.system.set_radio_power.assert_not_called()
+    daemon.execute_terminal_command("enable Bluetooth")
+    result = daemon.execute_terminal_command("Okay Alexa, open Firefox")
+    assert result["intent"] == "OPEN_APP"
+    daemon.system.set_radio_power.assert_not_called()
+
+    assert daemon.process_command("enable Bluetooth")
+    assert daemon.process_command("confirm")
+    daemon.system.set_radio_power.assert_called_once_with("bluetooth", True)
+
+
+def test_clipboard_readout_keeps_payload_off_shared_surfaces(mock_components, caplog):
+    daemon, _, tts, widget = mock_components
+    copied = "Clipboard test phrase"
+    daemon.desktop.read_clipboard_text.return_value = (True, copied)
+    assert daemon.process_command("read what I copied")
+    tts.speak.assert_called_once_with(copied, non_blocking=True, local_only=True)
+    widget.show_status.assert_called_once_with("Clipboard text ready.", state=CircleState.RESPONDING, duration_sec=4.0)
+    assert copied not in daemon.ipc.current_text
+    assert copied not in caplog.text
+
+    tts.speak.reset_mock()
+    result = daemon.execute_terminal_command("read what I copied")
+    assert result["message"] == copied
+    tts.speak.assert_not_called()
+    daemon.lockscreen_monitor = MagicMock(is_locked=True)
+    daemon.desktop.read_clipboard_text.reset_mock()
+    assert daemon.process_command("read what I copied") is False
+    daemon.desktop.read_clipboard_text.assert_not_called()
+
+
+def test_clipboard_search_and_chrome_use_existing_daemon_services(mock_components):
+    daemon, _, tts, _ = mock_components
+    daemon.desktop.read_clipboard_text.return_value = (True, "water cycle")
+    daemon.web_search.answer_clipboard_query.return_value = (True, "Water evaporates, condenses and falls again.")
+    result = daemon.execute_terminal_command("look up what I copied")
+    assert result["message"].startswith("Water evaporates")
+    daemon.web_search.answer_clipboard_query.assert_called_once_with("water cycle")
+    tts.speak.assert_not_called()
+    assert daemon.ipc.current_text == "Clipboard lookup finished."
+
+    daemon.system.open_in_chrome.return_value = (True, "Opening example.com in Chrome.")
+    daemon.context.record_turn("open firefox", "OPEN_APP", app="firefox", target_action="open")
+    assert daemon.process_command("open https://example.com/it/Case?Topic=that in chrome")
+    daemon.system.open_in_chrome.assert_called_once_with("https://example.com/it/Case?Topic=that")
+
+    result = daemon.execute_terminal_command("open that page in Chrome")
+    assert result["intent"] == "OPEN_IN_CHROME"
+    daemon.system.open_in_chrome.assert_called_with("https://example.com/it/Case?Topic=that")
+    result = daemon.execute_terminal_command("what about ChatGPT?")
+    assert result["intent"] == "OPEN_IN_CHROME"
+    daemon.system.open_in_chrome.assert_called_with("ChatGPT")
+
+
+@pytest.mark.parametrize(("radio", "phrase", "name", "identifier"), [
+    ("wifi", "connect wifi to Home Office", "Home Office", "12345678-1234-1234-1234-123456789abc"),
+    ("bluetooth", "connect bluetooth Pixel Buds", "Pixel Buds", "00:11:22:33:44:55"),
+])
+def test_saved_connection_uses_one_explicit_confirmation(mock_components, radio, phrase, name, identifier):
+    from src.desktop.system_controller import SavedNetworkTarget
+
+    daemon, _, tts, _ = mock_components
+    target = SavedNetworkTarget(radio, identifier, name)
+    daemon.system.find_saved_network.return_value = (target, "")
+    daemon.system.connect_saved_network.return_value = (True, f"Connected to {name}.")
+
+    result = daemon.execute_terminal_command(phrase + " then open Chrome")
+    assert result["message"].startswith("Confirm connecting")
+    assert name in result["message"]
+    tts.speak.assert_called_with(result["message"], non_blocking=True, local_only=True)
+    daemon.system.open_app.assert_not_called()
+    daemon.system.connect_saved_network.assert_not_called()
+
+    assert daemon.execute_terminal_command("yes, cancel")["ok"] is False
+    daemon.system.connect_saved_network.assert_not_called()
+    daemon.execute_terminal_command(phrase)
+    daemon._pending_confirmation.expires_at = 0
+    daemon.execute_terminal_command("yes")
+    daemon.system.connect_saved_network.assert_not_called()
+
+    daemon.execute_terminal_command(phrase)
+    result = daemon.execute_terminal_command("confirm")
+    assert result["ok"] is True
+    assert result["message"] == f"Connected to {name}."
+    tts.speak.assert_called_with(result["message"], non_blocking=True, local_only=True)
+    daemon.system.connect_saved_network.assert_called_once_with(target)
+    daemon.system.find_saved_network.assert_called_with(radio, name)
+    daemon.system.open_app.assert_not_called()
+
+
+def test_unknown_saved_connection_does_not_arm_confirmation(mock_components):
+    daemon, _, _, _ = mock_components
+    daemon.system.find_saved_network.return_value = (None, "I couldn't find the saved Wi-Fi profile.")
+    result = daemon.execute_terminal_command("connect wifi Unknown")
+    assert result["ok"] is False
+    assert daemon._pending_confirmation is None
+    daemon.system.connect_saved_network.assert_not_called()
+
+
+def test_tab_guidance_clears_generic_click_target_and_never_points_to_window_close(mock_components):
+    from src.desktop.browser_controller import BrowserResult
+
+    daemon, _, _, _ = mock_components
+    daemon.browser_tabs = MagicMock()
+    daemon.context.record_turn("find close chrome", "FIND_ON_SCREEN", app="chrome",
+                               target_action="close", target_point=(1900, 30))
+    daemon.browser_tabs.execute.return_value = BrowserResult(
+        True, "Here is the close button on that Chrome tab.",
+        location=TargetLocation(170, 35, "Chrome: Close tab", "Chrome", "close_tab"),
+    )
+    result = daemon.execute_terminal_command("where can i close my current chrome tab")
+    assert result["ok"] is True
+    assert result["intent"] == "BROWSER_TAB"
+    assert daemon.pointer_overlay.point_to.call_args.args[1] == (170, 35)
+    daemon.screen_locator.locate.assert_not_called()
+    assert daemon.execute_terminal_command("click there")["ok"] is False
+    daemon.desktop.click_at.assert_not_called()
+
+
+def test_close_it_after_a_browser_switch_stays_in_tab_scope_and_requires_confirmation(mock_components):
+    from src.desktop.browser_controller import BrowserResult, TabCloseRequest
+
+    daemon, _, _, _ = mock_components
+    daemon.browser_tabs = MagicMock()
+    daemon.browser_tabs.execute.return_value = BrowserResult(True, "Switched to YouTube.")
+    assert daemon.process_command("switch my tab to youtube in chrome")
+    assert daemon.context.resolve_text("where can I close it?") == "where to close the current Chrome tab"
+
+    request = TabCloseRequest("chrome1", "/youtube", "YouTube", True)
+    daemon.browser_tabs.execute.return_value = BrowserResult(True, "Confirm closing the Chrome tab YouTube?", close_request=request)
+    result = daemon.execute_terminal_command("close it")
+    assert result["confirmation_required"]
+    assert daemon.browser_tabs.execute.call_args.args[0].action == "close"
+    daemon.browser_tabs.confirm_close.assert_not_called()
+    daemon.system.window_action.assert_not_called()
+
+    daemon.browser_tabs.confirm_close.return_value = (True, "Closed the Chrome tab.")
+    assert daemon.execute_terminal_command("yes")["message"] == "Closed the Chrome tab."
+    daemon.browser_tabs.confirm_close.assert_called_once_with(request, from_terminal=True)
+    daemon.system.window_action.assert_not_called()

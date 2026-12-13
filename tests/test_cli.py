@@ -11,6 +11,11 @@ from src.vision.screen_locator import TargetLocation
 from src.media.spotify_controller import TrackInfo
 
 
+@pytest.fixture(autouse=True)
+def isolated_memory(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+
+
 def test_format_command_mappings():
     # Play commands
     assert format_command(["play", "muskaane", "jhoothi", "hain"]) == "play muskaane jhoothi hain"
@@ -73,6 +78,8 @@ def test_send_ipc_command_success():
         json.dumps({"state": "RESPONDING", "text": "Playing Muskaane Jhoothi Hai"}) + "\n",
         json.dumps({"status": "ok", "message": "Playing Muskaane Jhoothi Hai", "intent": "SEARCH_AND_PLAY"}) + "\n",
     ]
+    mock_socket.__enter__.return_value = mock_socket
+    mock_file.__enter__.return_value = mock_file
     mock_socket.makefile.return_value = mock_file
 
     with patch("src.cli.get_ipc_socket_path") as mock_path, patch("socket.socket", return_value=mock_socket):
@@ -147,7 +154,7 @@ def test_execute_direct_fallback():
             assert "60 percent" in res_br["message"]
 
         res_click = execute_direct_fallback("click ChatGPT")
-        assert res_click["status"] == "ok"
+        assert res_click["status"] == "error"
         assert "daemon" in res_click["message"].lower()
 
 
@@ -210,28 +217,119 @@ def test_execute_direct_fallback_new_intents():
             assert "performance" in res_pwr["message"]
 
         res_hw = execute_direct_fallback("increase fan speed")
-        assert res_hw["status"] == "ok"
+        assert res_hw["status"] == "error"
         assert res_hw["intent"] == "UNSUPPORTED_HARDWARE"
 
-        with patch("src.desktop.system_controller.SystemController.open_app_instances", return_value=(True, "Opened 2 instances of terminal.")):
+        with patch("src.desktop.system_controller.SystemController.open_app_instances", return_value=(True, "Opened 2 instances of terminal.", [])):
             res_apps = execute_direct_fallback("open 2 terminals")
             assert res_apps["status"] == "ok"
             assert res_apps["intent"] == "OPEN_APP"
             assert "2 instances" in res_apps["message"]
 
         res_run = execute_direct_fallback("run ls -la in terminal")
-        assert res_run["status"] == "ok"
+        assert res_run["status"] == "error"
         assert res_run["intent"] == "RUN_IN_TERMINAL"
         assert "daemon" in res_run["message"].lower()
 
         res_hist = execute_direct_fallback("what did i say previously")
-        assert res_hist["status"] == "ok"
+        assert res_hist["status"] == "error"
         assert res_hist["intent"] == "RECALL_HISTORY"
         assert "daemon" in res_hist["message"].lower()
 
         res_stop = execute_direct_fallback("turn off")
-        assert res_stop["status"] == "ok"
+        assert res_stop["status"] == "error"
         assert res_stop["intent"] == "STOP_LISTENING"
         assert "daemon" in res_stop["message"].lower()
 
         mock_spotify.ensure_running.assert_not_called()
+
+
+def test_ipc_timeout_never_replays_a_sent_command(capsys):
+    mock_socket = MagicMock()
+    mock_socket.__enter__.return_value = mock_socket
+    responses = mock_socket.makefile.return_value.__enter__.return_value
+    responses.readline.side_effect = TimeoutError
+    with patch("src.cli.get_ipc_socket_path"), patch("socket.socket", return_value=mock_socket):
+        with patch("src.cli.execute_direct_fallback") as fallback:
+            assert main(["open", "firefox"]) == 1
+            fallback.assert_not_called()
+    assert "command may have run" in capsys.readouterr().err
+
+
+def test_offline_routines_round_trip_and_stop_on_failed_step():
+    command = "remember quiet work means system status then performance mode"
+    assert execute_direct_fallback(command)["status"] == "ok"
+    assert "quiet work" in execute_direct_fallback("list routines")["message"]
+    with patch("src.desktop.system_telemetry.format_system_status_summary", return_value="Ready"), \
+         patch("src.desktop.system_controller.SystemController.set_power_profile", return_value=(False, "Unavailable")), \
+         patch("src.desktop.system_controller.SystemController.open_app") as open_app:
+        result = execute_direct_fallback("run quiet work")
+        assert result["message"] == "Unavailable"
+        assert result["status"] == "error"
+        result = execute_direct_fallback("performance mode then open firefox")
+        assert result["status"] == "error"
+        open_app.assert_not_called()
+    assert execute_direct_fallback("forget routine quiet work")["status"] == "ok"
+    assert execute_direct_fallback("forget routine quiet work")["status"] == "error"
+
+
+def test_offline_split_reports_actual_controller_result():
+    with patch("src.desktop.system_controller.SystemController.split_windows_half", return_value=(False, "No windows")) as split:
+        result = execute_direct_fallback("put two terminals on the left 50/50")
+    split.assert_called_once_with("left", "terminal")
+    assert (result["status"], result["message"]) == ("error", "No windows")
+
+
+def test_offline_audio_and_radio_dispatch():
+    with patch("src.desktop.system_controller.SystemController") as system, \
+         patch("src.media.spotify_controller.SpotifyController") as spotify:
+        ctrl = system.return_value
+        ctrl.system_volume.return_value = (True, "System volume is 0 percent.")
+        ctrl.microphone_mute.return_value = (True, "The microphone is unmuted.")
+        ctrl.radio_power.return_value = (False, "Wi-Fi is off.")
+        assert execute_direct_fallback("set system volume to 0")["status"] == "ok"
+        ctrl.system_volume.assert_called_once_with("set", 0)
+        assert execute_direct_fallback("unmute mic")["status"] == "ok"
+        ctrl.microphone_mute.assert_called_once_with("unmute")
+        assert execute_direct_fallback("wifi status")["status"] == "ok"
+        assert execute_direct_fallback("enable wifi")["status"] == "error"
+        ctrl.set_radio_power.assert_not_called()
+        spotify.assert_not_called()
+
+
+def test_offline_clipboard_and_chrome_dispatch():
+    with patch("src.desktop.desktop_controller.DesktopController.read_clipboard_text", return_value=(True, "sky colors")), \
+         patch("src.desktop.web_search.WebSearchClient.answer_clipboard_query", return_value=(True, "Blue light scatters.")) as lookup, \
+         patch("src.desktop.system_controller.SystemController.open_in_chrome", return_value=(True, "Opening Chrome.")) as chrome:
+        assert execute_direct_fallback("read what I copied")["message"] == "sky colors"
+        assert execute_direct_fallback("look up what I copied")["message"] == "Blue light scatters."
+        lookup.assert_called_once_with("sky colors")
+        assert execute_direct_fallback("open example.com/Case in chrome")["status"] == "ok"
+        chrome.assert_called_once_with("example.com/Case")
+
+
+@pytest.mark.parametrize("phrase", ["connect wifi to Home", "connect bluetooth Pixel Buds"])
+def test_offline_cli_cannot_apply_named_connections(phrase):
+    with patch("src.desktop.system_controller.SystemController") as controller:
+        result = execute_direct_fallback(phrase)
+    assert result["status"] == "error"
+    assert "confirmation" in result["message"]
+    controller.assert_not_called()
+
+
+def test_cli_prints_exact_confirmation_command(capsys):
+    response = {"status": "ok", "message": "Confirm closing the Chrome tab YouTube?", "confirmation_required": True}
+    with patch("src.cli.send_ipc_command", return_value=response):
+        assert main(["close", "the", "YouTube", "tab", "in", "Chrome"]) == 0
+    assert "Run `alexa yes` to confirm" in capsys.readouterr().out
+
+
+def test_offline_browser_guidance_allowed_but_close_requires_daemon():
+    from src.desktop.browser_controller import BrowserResult
+    with patch("src.desktop.browser_controller.BrowserTabController") as browser:
+        browser.return_value.execute.return_value = BrowserResult(True, "Found the tab close control.")
+        assert execute_direct_fallback("where can i close my current chrome tab")["status"] == "ok"
+        assert browser.return_value.execute.call_args.args[0].guide
+        browser.reset_mock()
+        assert execute_direct_fallback("close my current Chrome tab")["status"] == "error"
+        browser.assert_not_called()

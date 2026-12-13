@@ -182,11 +182,14 @@ class AlexaLockscreenWidget(QWidget):
     """Top-anchored transparent lockscreen overlay widget."""
 
     state_changed_signal = pyqtSignal(object)
-    status_text_signal = pyqtSignal(str, int)
+    status_text_signal = pyqtSignal(str, object, int)
+    lock_state_signal = pyqtSignal(bool)
 
     def __init__(self, diameter: int = 50, auto_hide_idle: bool = False) -> None:
         super().__init__()
         self.auto_hide_idle = auto_hide_idle
+        self._interaction_state = CircleState.IDLE
+        self._pointer_active = False
 
         self.setObjectName("MiniAlexaOverlay")
         self.setWindowTitle("MiniAlexaOverlay")
@@ -196,6 +199,8 @@ class AlexaLockscreenWidget(QWidget):
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
+            | Qt.WindowType.WindowTransparentForInput
+            | Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -207,6 +212,7 @@ class AlexaLockscreenWidget(QWidget):
         self.label = QLabel("", self)
         self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.label.setWordWrap(True)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.label.setStyleSheet(
             """
             QLabel {
@@ -237,87 +243,129 @@ class AlexaLockscreenWidget(QWidget):
         # Thread-safe signal connections
         self.state_changed_signal.connect(self._handle_state_changed)
         self.status_text_signal.connect(self._handle_status_text)
+        self.lock_state_signal.connect(self._handle_lock_state)
+        QApplication.instance().primaryScreenChanged.connect(self.center_on_screen)
 
         self.center_on_screen()
+        self._refresh_visibility()
 
     def center_on_screen(self) -> None:
-        """Position the widget pinned neatly at the top-center of the screen."""
+        """Position the overlay at the top center of the primary screen."""
         self.setFixedSize(260, 95)
         screen = QApplication.primaryScreen()
         if screen:
-            screen_geom = screen.geometry()
-            x = (screen_geom.width() - 260) // 2
-            y = 40
+            geom = screen.geometry()
+            x = geom.x() + (geom.width() - self.width()) // 2
+            y = geom.y() + 40
             self.move(x, y)
-        self._ensure_kwin_wayland_rule()
+            if QApplication.platformName().startswith("wayland"):
+                self._ensure_kwin_wayland_rule(x, y)
 
-    def _ensure_kwin_wayland_rule(self) -> None:
-        """Ensure KWin has a window rule to keep MiniAlexaOverlay pinned to top-center on Wayland."""
+    def _ensure_kwin_wayland_rule(self, x: int, y: int) -> None:
+        """Update the named overlay rule while preserving other KWin rules."""
+        import shutil
+        import subprocess
+
+        read, write = shutil.which("kreadconfig6"), shutil.which("kwriteconfig6")
+        if not read or not write:
+            return
+
+        def config(tool, group, key, *args):
+            return subprocess.run(
+                [tool, "--file", "kwinrulesrc", "--group", str(group), "--key", key, *args],
+                capture_output=True, text=True, timeout=1.0, check=True,
+            ).stdout.strip()
+
         try:
-            import shutil
-            import subprocess
-            if not shutil.which("kwriteconfig6"):
+            group_list_key = "rules"
+            order = config(read, "General", group_list_key)
+            if not order:
+                order = config(read, "General", "Order")
+                if order:
+                    group_list_key = "Order"
+            groups = order.split(",") if order else []
+            if not groups:
+                count = int(config(read, "General", "count", "--default", "0"))
+                groups = [str(i) for i in range(1, count + 1)]
+            group = next(
+                (name for name in groups if config(read, name, "Description") == "Mini Alexa Overlay"),
+                "mini-alexa-overlay",
+            )
+            settings = {
+                "Description": "Mini Alexa Overlay",
+                "title": "MiniAlexaOverlay",
+                "titlematch": "1",
+                "position": f"{x},{y}",
+                "positionrule": "2",
+                "above": "true",
+                "aboverule": "2",
+                "skiptaskbar": "true",
+                "skiptaskbarrule": "2",
+                "skippager": "true",
+                "skippagerrule": "2",
+                "skipswitcher": "true",
+                "skipswitcherrule": "2",
+            }
+            changed = group not in groups
+            for key, value in settings.items():
+                if config(read, group, key) != value:
+                    config(write, group, key, value)
+                    changed = True
+            if group not in groups:
+                config(write, "General", group_list_key, ",".join([*groups, group]))
+            if not changed:
                 return
-            screen = QApplication.primaryScreen()
-            x = 830
-            y = 40
-            if screen:
-                geom = screen.geometry()
-                x = (geom.width() - 260) // 2
-                y = 40
-
-            # Configure KWin rule so Wayland places overlay at top-center and stays above
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "General", "--key", "rules", "1"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "Description", "Mini Alexa Overlay"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "title", "MiniAlexaOverlay"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "titlematch", "1"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "position", f"{x},{y}"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "positionrule", "2"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "above", "true", "--type", "bool"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "aboverule", "2"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "noborder", "true", "--type", "bool"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "noborderrule", "2"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skiptaskbar", "true", "--type", "bool"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skiptaskbarrule", "2"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skippager", "true", "--type", "bool"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skippagerrule", "2"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skipswitcher", "true", "--type", "bool"], check=False)
-            subprocess.run(["kwriteconfig6", "--file", "kwinrulesrc", "--group", "1", "--key", "skipswitcherrule", "2"], check=False)
-            subprocess.run(["qdbus", "org.kde.KWin", "/KWin", "reconfigure"], check=False)
-        except Exception:
+            subprocess.run(
+                ["qdbus", "org.kde.KWin", "/KWin", "reconfigure"],
+                capture_output=True, timeout=1.0, check=False,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError):
             pass
+
+    def _refresh_visibility(self) -> None:
+        state = self._interaction_state
+        if state == CircleState.IDLE and self._pointer_active:
+            state = CircleState.RESPONDING
+        self.circle.set_state(state)
+        self.setVisible(not self.auto_hide_idle or state != CircleState.IDLE or not self.label.isHidden())
+
+    @pyqtSlot(bool)
+    def _handle_lock_state(self, is_locked: bool) -> None:
+        self.auto_hide_idle = not is_locked
+        self._refresh_visibility()
 
     @pyqtSlot(object)
     def _handle_state_changed(self, state: CircleState) -> None:
-        """Slot to safely update circle state from any thread."""
-        self.circle.set_state(state)
-        if self.auto_hide_idle:
-            if state == CircleState.IDLE and not self.label.isVisible():
-                self.hide()
-            else:
-                self.show()
+        self._text_timer.stop()
+        self.label.hide()
+        self._interaction_state = state
+        self._refresh_visibility()
 
-    @pyqtSlot(str, int)
-    def _handle_status_text(self, text: str, duration_ms: int) -> None:
-        """Slot to safely display status text for a given duration in ms."""
-        if not text:
-            self._clear_status_text()
-            return
-
+    @pyqtSlot(str, object, int)
+    def _handle_status_text(self, text: str, state: CircleState, duration_ms: int) -> None:
+        self._text_timer.stop()
         self.label.setText(text)
-        self.label.show()
-        if self.auto_hide_idle:
-            self.show()
-
+        self.label.setVisible(bool(text))
+        self._interaction_state = state
+        self._refresh_visibility()
         if duration_ms > 0:
             self._text_timer.start(duration_ms)
 
     def _clear_status_text(self) -> None:
-        """Hide status text and return circle to IDLE."""
-        self.label.hide()
-        self.circle.set_state(CircleState.IDLE)
-        if self.auto_hide_idle:
-            self.hide()
+        self._handle_state_changed(CircleState.IDLE)
+
+    @pyqtSlot()
+    def start_pointer(self) -> None:
+        self._pointer_active = True
+        self._refresh_visibility()
+
+    @pyqtSlot()
+    def finish_pointer(self) -> None:
+        self._pointer_active = False
+        self._refresh_visibility()
+
+    def set_locked(self, is_locked: bool) -> None:
+        self.lock_state_signal.emit(is_locked)
 
     def update_state(self, state: CircleState) -> None:
         """Thread-safe method to update the glowing ring state."""
@@ -325,5 +373,4 @@ class AlexaLockscreenWidget(QWidget):
 
     def show_status(self, text: str, state: CircleState = CircleState.RESPONDING, duration_sec: float = 4.0) -> None:
         """Thread-safe method to show a status message with a given state."""
-        self.update_state(state)
-        self.status_text_signal.emit(text, int(duration_sec * 1000))
+        self.status_text_signal.emit(text, state, int(duration_sec * 1000))

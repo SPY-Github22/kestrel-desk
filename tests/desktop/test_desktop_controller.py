@@ -145,3 +145,32 @@ def test_click_at_and_scroll():
         assert mock_wheel.write.call_count == 1
         assert mock_wheel.syn.call_count == 1
 
+
+
+def test_read_clipboard_text_is_bounded_and_sanitized(monkeypatch):
+    import subprocess
+    import sys
+    from unittest.mock import patch
+
+    from src.desktop.desktop_controller import DesktopController, format_clipboard_readout
+
+    monkeypatch.setenv("WAYLAND_DISPLAY", "test-wayland")
+    real_popen = subprocess.Popen
+    desktop = DesktopController()
+
+    def read_fixture(code):
+        def fake_paste(command, **kwargs):
+            assert command == ["/usr/bin/wl-paste", "--type", "text", "--no-newline"]
+            return real_popen([sys.executable, "-c", code], **kwargs)
+        with patch("src.desktop.desktop_controller.shutil.which", return_value="/usr/bin/wl-paste"), \
+             patch("src.desktop.desktop_controller.subprocess.Popen", side_effect=fake_paste):
+            return desktop.read_clipboard_text()
+
+    ok, copied = read_fixture("print('First line\\nSecond line\\x1b[31m')")
+    assert ok
+    assert format_clipboard_readout(copied) == "First line Second line [31m"
+    assert format_clipboard_readout("abcd", max_chars=3) == "abc…"
+    assert read_fixture("pass") == (False, "The clipboard has no readable text.")
+    assert read_fixture("raise SystemExit(1)") == (False, "The clipboard has no readable text.")
+    assert read_fixture("print('x' * 9000)") == (False, "The clipboard text is too long.")
+    assert read_fixture("import time; time.sleep(5)") == (False, "The clipboard did not respond.")

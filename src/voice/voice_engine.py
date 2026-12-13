@@ -177,23 +177,26 @@ class TTSFeedback:
             str(self.speed),
             "-p",
             str(self.pitch),
-            text,
+            "--stdin",
         ]
 
         with self._lock:
-            self._current_process = subprocess.Popen(
+            process = subprocess.Popen(
                 cmd,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+            self._current_process = process
 
         try:
-            self._current_process.wait(timeout=15.0)
-            return True
+            process.communicate(text.encode("utf-8"), timeout=15.0)
+            return process.returncode == 0
         except subprocess.TimeoutExpired:
             logger.warning("espeak playback timed out; terminating.")
             try:
-                self._current_process.terminate()
+                process.kill()
+                process.wait()
             except Exception:
                 pass
             return False
@@ -201,13 +204,15 @@ class TTSFeedback:
             logger.debug("espeak execution error: %s", exc)
             return False
 
-    def speak(self, text: str, non_blocking: bool = True) -> bool:
-        """Synthesize and speak text aloud locally using neural voice with espeak fallback."""
+    def speak(self, text: str, non_blocking: bool = True, *, local_only: bool = False) -> bool:
+        """Produce speech, optionally using only local espeak without neural synthesis."""
         if not text.strip():
             return False
 
         spoken_text = self.format_spoken_text(text)
-        is_neural = self.use_neural and any(tag in self.voice.lower() for tag in ["neural", "aria", "ava", "jenny"])
+        is_neural = not local_only and self.use_neural and any(
+            tag in self.voice.lower() for tag in ("neural", "aria", "ava", "jenny")
+        )
 
         if not is_neural and not self._espeak_binary:
             logger.warning("No TTS engine available on system.")

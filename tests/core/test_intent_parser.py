@@ -818,6 +818,9 @@ def test_adversarial_safety_and_routing_collisions(parser):
     assert parse_confirmation_reply("ok don't go ahead") is False
     assert parse_confirmation_reply("no, wait, go ahead") is True
     assert parse_confirmation_reply("yes") is True
+    assert parse_confirmation_reply("Okay Alexa, yes please") is True
+    assert parse_confirmation_reply("Okay Alexa, open Firefox") is None
+    assert parse_confirmation_reply("yes, what is the time") is None
 
     # 'start ...' timers & night light must beat OPEN_APP
     res_start_t = parser.parse("start a 5 minute timer")
@@ -895,7 +898,8 @@ def test_power_profile_and_unsupported_hardware_guards(parser):
     assert hw1.query == "fan"
 
     hw2 = parser.parse("turn off wifi")
-    assert hw2.intent == IntentType.UNSUPPORTED_HARDWARE
+    assert hw2.intent == IntentType.RADIO_CONTROL
+    assert hw2.value == 0
     assert hw2.query == "wifi"
 
 
@@ -979,3 +983,94 @@ def test_full_complex_joined_workspace_sentence(parser):
     assert parser.parse("previous").intent == IntentType.PREVIOUS
 
 
+
+
+@pytest.mark.parametrize(("phrase", "intent", "query", "value"), [
+    ("set system volume to zero", IntentType.SYSTEM_VOLUME, "set", 0),
+    ("set system volume to -5", IntentType.SYSTEM_VOLUME, "set", 0),
+    ("turn down master volume by 20 percent", IntentType.SYSTEM_VOLUME, "down", 20),
+    ("unmute system audio", IntentType.SYSTEM_VOLUME, "unmute", None),
+    ("speaker volume up", IntentType.SYSTEM_VOLUME, "up", 10),
+    ("system volume status", IntentType.SYSTEM_VOLUME, "status", None),
+    ("what's the system volume?", IntentType.SYSTEM_VOLUME, "status", None),
+    ("mute my microphone", IntentType.MICROPHONE, "mute", None),
+    ("is the mic muted?", IntentType.MICROPHONE, "status", None),
+    ("wi-fi status", IntentType.RADIO_STATUS, "wifi", None),
+    ("is bluetooth on", IntentType.RADIO_STATUS, "bluetooth", None),
+    ("toggle Wi-Fi", IntentType.RADIO_CONTROL, "wifi", None),
+    ("enable Bluetooth", IntentType.RADIO_CONTROL, "bluetooth", 1),
+    ("turn Wi-Fi off", IntentType.RADIO_CONTROL, "wifi", 0),
+    ("volume up", IntentType.VOLUME_UP, None, 10),
+    ("mute", IntentType.MUTE, None, None),
+])
+def test_explicit_system_audio_and_radio_intents(parser, phrase, intent, query, value):
+    parsed = parser.parse(phrase)
+    assert (parsed.intent, parsed.query, parsed.value) == (intent, query, value)
+
+
+def test_clipboard_and_chrome_routes_preserve_text_boundaries(parser):
+    assert parser.parse("Alexa, read what I copied.").intent == IntentType.CLIPBOARD_READ
+    assert parser.parse("look up what I just copied").intent == IntentType.CLIPBOARD_SEARCH
+    address = "https://example.com/Case,Name?Mode=Read#Top"
+    command = f"Alexa, open {address} in Chrome!"
+    result = parser.parse(command)
+    assert (result.intent, result.query) == (IntentType.OPEN_IN_CHROME, address)
+    assert parser.split_chained_commands(command) == [command]
+    assert parser.split_chained_commands("open firefox then open github.com in chrome") == [
+        "open firefox", "open github.com in chrome",
+    ]
+
+
+def test_connection_intents_preserve_saved_profile_and_device_names(parser):
+    for phrase, intent, name in (
+        ("Alexa, connect Wi-Fi to Home: East", IntentType.WIFI_CONNECT, "Home: East"),
+        ("connect to Wi-Fi network Office-5G", IntentType.WIFI_CONNECT, "Office-5G"),
+        ("connect Bluetooth device Pixel Buds", IntentType.BLUETOOTH_CONNECT, "Pixel Buds"),
+        ("can you connect to 00:11:22:33:44:55 via Bluetooth?", IntentType.BLUETOOTH_CONNECT, "00:11:22:33:44:55"),
+    ):
+        parsed = parser.parse(phrase)
+        assert (parsed.intent, parsed.query) == (intent, name)
+
+    quoted = 'connect Wi-Fi to "Home, East"'
+    assert parser.parse(quoted).query == "Home, East"
+    assert parser.split_chained_commands(quoted) == [quoted]
+    assert parser.split_chained_commands("connect Wi-Fi to Home then open Chrome") == [
+        "connect Wi-Fi to Home", "open Chrome",
+    ]
+
+
+@pytest.mark.parametrize(("phrase", "action", "target", "guide"), [
+    ("Alexa, switch my tab to YouTube in Chrome", "switch", "youtube", False),
+    ("switch to YouTube in Chrome", "switch", "youtube", False),
+    ("go to the GitHub tab", "switch", "github", False),
+    ("click the GitHub tab in Chrome", "switch", "github", False),
+    ("where is the YouTube tab?", "switch", "youtube", True),
+    ("where can i close my current chrome tab", "close", "current", True),
+    ("where is the close button for my current Chrome tab", "close", "current", True),
+    ("where is the tab close button in Chrome", "close", "current", True),
+    ("where can I click the X to close just the current Chrome browser tab?", "close", "current", True),
+    ("click the X on the current Chrome tab", "close", "current", False),
+    ("close the GitHub tab", "close", "github", False),
+    ("close all Chrome tabs", "bulk_close", "current", False),
+    ("switch to tab two", "switch", "two", False),
+    ("switch to the third tab", "switch", "third", False),
+    ("next Chrome tab", "switch", "next", False),
+    ("open a new tab in Chrome", "new", "current", False),
+    ("which tab am I on", "current", "current", False),
+    ("show me my tabs", "list", "current", False),
+])
+def test_browser_tab_actions_are_routed_before_window_and_media_actions(parser, phrase, action, target, guide):
+    result = parser.parse(phrase)
+    assert result.intent == IntentType.BROWSER_TAB
+    assert (result.browser_tab.action, result.browser_tab.target, result.browser_tab.guide) == (action, target, guide)
+    assert parser.parse("close Chrome").intent == IntentType.WINDOW_ACTION
+
+
+def test_open_site_in_a_new_chrome_tab_stays_navigation(parser):
+    result = parser.parse("open https://example.com/Case?Id=42 in a new Chrome tab")
+    assert result.intent == IntentType.OPEN_IN_CHROME
+    assert result.query == "https://example.com/Case?Id=42"
+
+
+def test_firefox_named_visual_lookup_remains_available(parser):
+    assert parser.parse("where is the GitHub tab in Firefox?").intent == IntentType.FIND_ON_SCREEN

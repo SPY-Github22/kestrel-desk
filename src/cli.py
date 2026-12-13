@@ -1,9 +1,4 @@
-"""Terminal CLI for Mini Alexa Spotify Controller.
-
-Allows controlling Spotify and playing songs directly from the terminal.
-Communicates via UNIX domain socket IPC with the running Mini Alexa daemon,
-with automatic fallback to direct Linux MPRIS 2.0 D-Bus control if the daemon is offline.
-"""
+"""Terminal client for the Mini Alexa daemon, with offline desktop and media commands."""
 
 from __future__ import annotations
 
@@ -12,7 +7,11 @@ import os
 import socket
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
+if TYPE_CHECKING:
+    from src.core.intent_parser import IntentParser
+    from src.core.memory_store import MemoryStore
 
 
 def get_ipc_socket_path() -> Path:
@@ -24,53 +23,88 @@ def get_ipc_socket_path() -> Path:
     return Path(runtime_dir) / "mini-alexa" / "events.sock"
 
 
-def send_ipc_command(command_text: str, timeout: float = 3.0) -> Optional[Dict[str, Any]]:
-    """Send an execute command to the running daemon via UNIX domain socket.
-
-    Returns the parsed response dictionary, or None if daemon socket is unavailable.
-    """
+def send_ipc_command(command_text: str, timeout: float = 20.0) -> Optional[Dict[str, Any]]:
+    """Return None only when no command could have reached the daemon."""
     sock_path = get_ipc_socket_path()
     if not sock_path.exists():
         return None
 
-    try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(timeout)
-        s.connect(str(sock_path))
-        f = s.makefile("r", encoding="utf-8")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        try:
+            sock.connect(str(sock_path))
+        except OSError:
+            return None
 
-        # Send command
-        payload = {"command": "execute", "text": command_text}
-        s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        try:
+            payload = {"command": "execute", "text": command_text}
+            sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+            with sock.makefile("r", encoding="utf-8") as responses:
+                for line in iter(responses.readline, ""):
+                    try:
+                        data = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(data, dict) and "status" in data:
+                        return data
+        except OSError:
+            pass
 
-        # Read lines until we receive the execution response (identified by the 'status' key)
-        while True:
-            resp_line = f.readline()
-            if not resp_line:
-                break
-            try:
-                data = json.loads(resp_line.strip())
-                if "status" in data:
-                    s.close()
-                    return data
-            except json.JSONDecodeError:
-                continue
-
-        s.close()
-    except (ConnectionRefusedError, FileNotFoundError, socket.timeout, OSError):
-        return None
-    return None
+    return {"status": "error", "message": "The daemon did not return a result. The command may have run."}
 
 
 def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
-    """Execute command directly via SpotifyController without daemon."""
-    from src.core.intent_parser import IntentParser, IntentType, get_sassy_how_are_you_response
-    from src.media.spotify_controller import SpotifyController
+    """Execute local commands when the daemon socket is unavailable."""
+    from contextlib import closing
+    from src.core.intent_parser import IntentParser
+    from src.core.memory_store import MemoryStore
 
-    parser = IntentParser()
+    with closing(MemoryStore()) as memory:
+        return _execute_offline(command_text, IntentParser(), memory)
+
+
+def _execute_offline(
+    command_text: str, parser: IntentParser, memory: MemoryStore, routine_depth: int = 0,
+) -> Dict[str, Any]:
+    from src.core.intent_parser import IntentType, get_sassy_how_are_you_response
+
+    routine = memory.get_routine(command_text)
+    if routine is not None:
+        if routine_depth >= 2:
+            return {"status": "error", "message": "Maximum routine nesting reached.", "intent": "ROUTINE", "track": None}
+        return _execute_offline(routine.command_chain, parser, memory, routine_depth + 1)
+
+    clauses = parser.split_chained_commands(command_text)
+    if len(clauses) > 1:
+        for index, clause in enumerate(clauses):
+            result = _execute_offline(clause, parser, memory, routine_depth)
+            if result["status"] != "ok":
+                return result
+            if index < len(clauses) - 1:
+                step = parser.parse(clause)
+                target = None
+                if step.intent == IntentType.OPEN_NOTEPAD:
+                    target = "notepad"
+                elif step.intent == IntentType.OPEN_IN_CHROME:
+                    target = "chrome"
+                elif step.intent == IntentType.OPEN_APP:
+                    target = step.query
+                elif step.intent == IntentType.WINDOW_ACTION and step.query:
+                    action, _, app = step.query.partition(":")
+                    if action in ("focus", "restore", "maximize", "snap_left", "snap_right"):
+                        target = app
+                if target:
+                    from PyQt6.QtCore import QCoreApplication
+                    from src.desktop.system_controller import SystemController
+                    _app = QCoreApplication.instance() or QCoreApplication(["mini-alexa-cli"])
+                    ready, _ = SystemController().wait_for_window(target, timeout_sec=2.0, require_active=True)
+                    if not ready:
+                        return {**result, "status": "error", "message": f"The {target} window did not come into focus."}
+        return result
+
     parsed = parser.parse(command_text)
-    spotify = SpotifyController()
-
+    success = True
+    spotify = None
     track_info = None
 
     if parsed.intent in (
@@ -86,8 +120,21 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
         IntentType.VOLUME_DOWN,
         IntentType.SET_VOLUME,
         IntentType.WHAT_IS_PLAYING,
+        IntentType.MUTE,
+        IntentType.UNMUTE,
+        IntentType.TOGGLE_MUTE,
+        IntentType.NEXT_VIDEO,
+        IntentType.PREVIOUS_VIDEO,
+        IntentType.NEXT_PLAYLIST,
+        IntentType.PREVIOUS_PLAYLIST,
+        IntentType.PLAY_SOMETHING_ELSE,
     ):
-        if not spotify.ensure_running():
+        from src.media.spotify_controller import SpotifyController
+        spotify = SpotifyController()
+        if parsed.intent not in (
+            IntentType.NEXT_VIDEO, IntentType.PREVIOUS_VIDEO,
+            IntentType.MUTE, IntentType.UNMUTE, IntentType.TOGGLE_MUTE,
+        ) and not spotify.ensure_running():
             return {"status": "error", "message": "Failed to launch or connect to Spotify."}
 
     if parsed.intent == IntentType.SEARCH_AND_PLAY and parsed.query:
@@ -108,39 +155,63 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
 
     elif parsed.intent == IntentType.PLAY_RANDOM_MUSIC:
         name, resolved_lang = spotify.play_random_music(language=parsed.query or "auto")
-        msg = f"Playing {name}" if name else f"Playing {resolved_lang} music"
+        success = bool(name)
+        msg = f"Playing {name}" if success else f"Could not play {resolved_lang or 'random'} music."
 
     elif parsed.intent == IntentType.PLAY:
-        spotify.play()
+        success = spotify.play()
         msg = "Resuming Spotify"
 
     elif parsed.intent == IntentType.PAUSE:
-        spotify.pause()
+        success = spotify.pause()
         msg = "Paused"
 
     elif parsed.intent == IntentType.NEXT:
-        spotify.next()
+        success = spotify.next()
         msg = "Next track"
 
     elif parsed.intent == IntentType.PREVIOUS:
-        spotify.previous()
+        success = spotify.previous()
         msg = "Previous track"
 
     elif parsed.intent == IntentType.VOLUME_UP:
         step = parsed.value or 10
-        spotify.volume_up(step)
+        success = spotify.volume_up(step)
         vol, _ = spotify.get_volume()
         msg = f"Volume {int(vol * 100)}%"
 
     elif parsed.intent == IntentType.VOLUME_DOWN:
         step = parsed.value or 10
-        spotify.volume_down(step)
+        success = spotify.volume_down(step)
         vol, _ = spotify.get_volume()
         msg = f"Volume {int(vol * 100)}%"
 
     elif parsed.intent == IntentType.SET_VOLUME and parsed.value is not None:
-        spotify.set_volume(parsed.value)
+        success = spotify.set_volume(parsed.value)
         msg = f"Volume {parsed.value}%"
+
+    elif parsed.intent in (IntentType.MUTE, IntentType.UNMUTE):
+        muted = parsed.intent == IntentType.MUTE
+        success = spotify.set_mute(muted)
+        msg = "Muted" if muted else "Unmuted"
+
+    elif parsed.intent == IntentType.TOGGLE_MUTE:
+        success = spotify.toggle_mute()
+        _, muted = spotify.get_volume()
+        msg = "Muted" if muted else "Unmuted"
+
+    elif parsed.intent in (IntentType.NEXT_VIDEO, IntentType.PREVIOUS_VIDEO):
+        next_video = parsed.intent == IntentType.NEXT_VIDEO
+        success = spotify.video_next() if next_video else spotify.video_previous()
+        msg = "Next video" if next_video else "Previous video"
+
+    elif parsed.intent in (IntentType.NEXT_PLAYLIST, IntentType.PREVIOUS_PLAYLIST):
+        name = spotify.play_next_playlist() if parsed.intent == IntentType.NEXT_PLAYLIST else spotify.play_previous_playlist()
+        success = bool(name)
+        msg = f"Playing {name}" if name else "Could not switch playlists."
+
+    elif parsed.intent == IntentType.PLAY_SOMETHING_ELSE:
+        success, msg = spotify.play_something_else()
 
     elif parsed.intent == IntentType.WHAT_IS_PLAYING:
         track = spotify.get_current_track()
@@ -166,10 +237,11 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
     elif parsed.intent == IntentType.TYPE_TEXT:
         from src.desktop.desktop_controller import DesktopController
         dt = DesktopController()
-        dt.type_text(parsed.query or "")
-        msg = f"Typed: {parsed.query}"
+        success = dt.type_text(parsed.query or "")
+        msg = f"Typed: {parsed.query}" if success else "Could not type into the active window."
 
     elif parsed.intent in (IntentType.START_DICTATION, IntentType.STOP_DICTATION):
+        success = False
         msg = "Dictation mode requires the Mini Alexa daemon running."
 
     elif parsed.intent == IntentType.FIND_ON_SCREEN:
@@ -180,7 +252,8 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
         if _app is None:
             _app = QCoreApplication(["mini-alexa-cli"])
         loc = ScreenLocator().locate(parsed.query or command_text, bring_to_front=False)
-        if loc.found:
+        success = loc.found
+        if success:
             msg = f"{loc.speech} ({loc.x}, {loc.y})"
         else:
             msg = loc.speech
@@ -188,102 +261,124 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
     elif parsed.intent == IntentType.OPEN_APP and parsed.query:
         from src.desktop.system_controller import SystemController
         if parsed.value and parsed.value > 1:
-            _, msg = SystemController().open_app_instances(parsed.query, count=parsed.value)
+            from PyQt6.QtCore import QCoreApplication
+            _app = QCoreApplication.instance() or QCoreApplication(["mini-alexa-cli"])
+            success, msg, _ = SystemController().open_app_instances(parsed.query, count=parsed.value)
         else:
-            _, msg = SystemController().open_app(parsed.query)
+            success, msg = SystemController().open_app(parsed.query)
 
     elif parsed.intent == IntentType.SPLIT_WINDOWS and parsed.query:
         from PyQt6.QtCore import QCoreApplication
         from src.desktop.system_controller import SystemController
         side, _, app_part = parsed.query.partition(":")
         _app = QCoreApplication.instance() or QCoreApplication(["mini-alexa-cli"])
-        _, msg = SystemController().split_windows_half(side, app_part or None)
+        success, msg = SystemController().split_windows_half(side, app_part or None)
 
     elif parsed.intent == IntentType.POWER_PROFILE:
         from src.desktop.system_controller import SystemController
-        _, msg = SystemController().set_power_profile(parsed.query or "balanced")
+        success, msg = SystemController().set_power_profile(parsed.query or "balanced")
 
     elif parsed.intent == IntentType.SYSTEM_STATUS:
         from src.desktop.system_telemetry import format_system_status_summary
         msg = format_system_status_summary()
 
+    elif parsed.intent in (IntentType.CLIPBOARD_READ, IntentType.CLIPBOARD_SEARCH):
+        from src.desktop.desktop_controller import DesktopController, format_clipboard_readout
+        success, msg = DesktopController().read_clipboard_text()
+        if success and parsed.intent == IntentType.CLIPBOARD_READ:
+            msg = format_clipboard_readout(msg)
+        elif success:
+            from src.desktop.web_search import WebSearchClient
+            success, msg = WebSearchClient().answer_clipboard_query(msg)
+
+    elif parsed.intent == IntentType.OPEN_IN_CHROME:
+        from src.desktop.system_controller import SystemController
+        success, msg = SystemController().open_in_chrome(parsed.query or "")
+
+    elif parsed.intent == IntentType.BROWSER_TAB and parsed.browser_tab:
+        command = parsed.browser_tab
+        if command.action == "close" and not command.guide:
+            success, msg = False, "Closing a Chrome tab requires confirmation through the Mini Alexa daemon."
+        else:
+            from PyQt6.QtCore import QCoreApplication
+            from src.desktop.browser_controller import BrowserTabController
+            from src.desktop.desktop_controller import DesktopController
+            from src.vision.screen_locator import ScreenLocator
+
+            _app = QCoreApplication.instance() or QCoreApplication(["mini-alexa-cli"])
+            result = BrowserTabController(ScreenLocator(), DesktopController()).execute(command)
+            success, msg = result.ok, result.message
+            if result.location:
+                msg += f" ({result.location.x}, {result.location.y})"
+
     elif parsed.intent == IntentType.WEB_SEARCH:
         from src.desktop.web_search import WebSearchClient
-        _, msg = WebSearchClient().answer_query(parsed.query or command_text)
+        success, msg = WebSearchClient().answer_query(parsed.query or command_text)
 
     elif parsed.intent == IntentType.UNSUPPORTED_HARDWARE:
-        msg = parsed.query or "I cannot control that hardware setting safely."
+        success = False
+        msg = "Direct fan speed control is unavailable. You can switch power profiles." if parsed.query == "fan" else "That hardware command is unavailable."
 
     elif parsed.intent == IntentType.SAVE_ROUTINE:
-        trigger, _, chain = (parsed.query or "").partition("::")
-        if trigger.strip() and chain.strip():
-            from src.core.memory_store import MemoryStore
-            store = MemoryStore()
-            try:
-                store.save_routine(trigger.strip(), chain.strip())
-            finally:
-                store.close()
-            msg = f"Saved routine '{trigger.strip()}'."
-        else:
-            msg = "Please specify a routine trigger and commands."
+        trigger, _, chain = (parsed.query or "").partition("||")
+        success, msg = memory.save_routine(trigger, chain)
 
     elif parsed.intent == IntentType.DELETE_ROUTINE:
-        trigger = (parsed.query or "").strip()
-        if trigger:
-            from src.core.memory_store import MemoryStore
-            store = MemoryStore()
-            try:
-                deleted = store.delete_routine(trigger)
-            finally:
-                store.close()
-            msg = f"Deleted routine '{trigger}'." if deleted else f"No routine named '{trigger}' found."
-        else:
-            msg = "Please specify a routine name to delete."
+        success, msg = memory.delete_routine(parsed.query or "")
 
     elif parsed.intent == IntentType.LIST_ROUTINES:
-        from src.core.memory_store import MemoryStore
-        store = MemoryStore()
-        try:
-            routines = store.list_routines()
-        finally:
-            store.close()
-        msg = (
-            "Saved routines: " + ", ".join(r["trigger"] for r in routines)
-            if routines
-            else "No custom routines saved."
-        )
+        names = ", ".join(routine.trigger for routine in memory.list_routines())
+        msg = f"Saved routines: {names}." if names else "You have no saved routines yet."
 
     elif parsed.intent == IntentType.WINDOW_ACTION and parsed.query:
         action, _, app_part = parsed.query.partition(":")
         if action == "close":
+            success = False
             msg = "Closing windows via CLI fallback requires the Mini Alexa daemon running."
         else:
             from PyQt6.QtCore import QCoreApplication
             from src.desktop.system_controller import SystemController
             _app = QCoreApplication.instance() or QCoreApplication(["mini-alexa-cli"])
-            _, msg = SystemController().window_action(action, app_part or None)
+            success, msg = SystemController().window_action(action, app_part or None)
 
     elif parsed.intent == IntentType.BRIGHTNESS_SET and parsed.value is not None:
         from src.desktop.system_controller import SystemController
-        _, msg = SystemController().set_brightness_percent(parsed.value)
+        success, msg = SystemController().set_brightness_percent(parsed.value)
 
     elif parsed.intent == IntentType.BRIGHTNESS_UP:
         from src.desktop.system_controller import SystemController
-        _, msg = SystemController().adjust_brightness(parsed.value or 10)
+        success, msg = SystemController().adjust_brightness(parsed.value or 10)
 
     elif parsed.intent == IntentType.BRIGHTNESS_DOWN:
         from src.desktop.system_controller import SystemController
-        _, msg = SystemController().adjust_brightness(-(parsed.value or 10))
+        success, msg = SystemController().adjust_brightness(-(parsed.value or 10))
 
     elif parsed.intent == IntentType.NIGHT_LIGHT_TOGGLE:
         from src.desktop.system_controller import SystemController
         mode = parsed.query or "toggle"
         enable = True if mode == "on" else (False if mode == "off" else None)
-        _, msg = SystemController().toggle_night_light(enable=enable)
+        success, msg = SystemController().toggle_night_light(enable=enable)
+
+    elif parsed.intent == IntentType.SYSTEM_VOLUME:
+        from src.desktop.system_controller import SystemController
+        success, msg = SystemController().system_volume(parsed.query or "status", parsed.value)
+
+    elif parsed.intent == IntentType.MICROPHONE:
+        from src.desktop.system_controller import SystemController
+        success, msg = SystemController().microphone_mute(parsed.query or "status")
+
+    elif parsed.intent == IntentType.RADIO_STATUS:
+        from src.desktop.system_controller import SystemController
+        state, msg = SystemController().radio_power(parsed.query or "")
+        success = state is not None
+
+    elif parsed.intent in (IntentType.RADIO_CONTROL, IntentType.WIFI_CONNECT, IntentType.BLUETOOTH_CONNECT):
+        success = False
+        msg = "Wi-Fi and Bluetooth changes require confirmation through the Mini Alexa daemon."
 
     elif parsed.intent == IntentType.BATTERY_STATUS:
         from src.desktop.system_controller import SystemController
-        _, msg = SystemController().get_battery_status()
+        success, msg = SystemController().get_battery_status()
 
     elif parsed.intent == IntentType.SYSTEM_TIME:
         from src.desktop.system_controller import SystemController
@@ -291,31 +386,39 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
 
     elif parsed.intent == IntentType.LOCK_SCREEN:
         from src.desktop.system_controller import SystemController
-        _, msg = SystemController().lock_screen()
+        success, msg = SystemController().lock_screen()
 
     elif parsed.intent == IntentType.SCREENSHOT:
         from src.desktop.system_controller import SystemController
-        _, msg = SystemController().take_screenshot()
+        success, msg = SystemController().take_screenshot()
 
     elif parsed.intent == IntentType.SCROLL:
         from src.desktop.desktop_controller import DesktopController
         direction = parsed.query or "down"
-        ok = DesktopController().scroll(direction, steps=parsed.value or 5)
-        msg = f"Scrolled {direction}." if ok else f"Could not scroll {direction}."
+        success = DesktopController().scroll(direction, steps=parsed.value or 5)
+        msg = f"Scrolled {direction}." if success else f"Could not scroll {direction}."
 
     elif parsed.intent in (IntentType.TIMER_SET, IntentType.TIMER_STATUS, IntentType.TIMER_CANCEL):
         msg = "Timers require the Mini Alexa daemon running."
 
     elif parsed.intent == IntentType.CLICK_ON_SCREEN:
+        success = False
         msg = "Clicking UI elements requires the Mini Alexa daemon running."
 
     elif parsed.intent == IntentType.RUN_IN_TERMINAL:
+        success = False
         msg = "Running commands inside a terminal requires the Mini Alexa daemon running."
 
+    elif parsed.intent == IntentType.RECOGNIZE_SONG:
+        success = False
+        msg = "Song recognition requires the Mini Alexa daemon running."
+
     elif parsed.intent == IntentType.RECALL_HISTORY:
+        success = False
         msg = "Spoken conversation history requires the Mini Alexa daemon running."
 
     elif parsed.intent in (IntentType.STOP_LISTENING, IntentType.START_LISTENING):
+        success = False
         msg = "Wake-word listening control requires the Mini Alexa daemon running."
 
     else:
@@ -326,49 +429,15 @@ def execute_direct_fallback(command_text: str) -> Dict[str, Any]:
             "track": None,
         }
 
-    if parsed.intent in (
-        IntentType.OPEN_NOTEPAD,
-        IntentType.OPEN_APP,
-        IntentType.TYPE_TEXT,
-        IntentType.START_DICTATION,
-        IntentType.STOP_DICTATION,
-        IntentType.FIND_ON_SCREEN,
-        IntentType.CLICK_ON_SCREEN,
-        IntentType.SCROLL,
-        IntentType.WINDOW_ACTION,
-        IntentType.SPLIT_WINDOWS,
-        IntentType.BRIGHTNESS_UP,
-        IntentType.BRIGHTNESS_DOWN,
-        IntentType.BRIGHTNESS_SET,
-        IntentType.NIGHT_LIGHT_TOGGLE,
-        IntentType.BATTERY_STATUS,
-        IntentType.SYSTEM_TIME,
-        IntentType.SYSTEM_STATUS,
-        IntentType.WEB_SEARCH,
-        IntentType.POWER_PROFILE,
-        IntentType.UNSUPPORTED_HARDWARE,
-        IntentType.SAVE_ROUTINE,
-        IntentType.DELETE_ROUTINE,
-        IntentType.LIST_ROUTINES,
-        IntentType.RUN_IN_TERMINAL,
-        IntentType.RECALL_HISTORY,
-        IntentType.STOP_LISTENING,
-        IntentType.START_LISTENING,
-        IntentType.LOCK_SCREEN,
-        IntentType.SCREENSHOT,
-        IntentType.TIMER_SET,
-        IntentType.TIMER_STATUS,
-        IntentType.TIMER_CANCEL,
-        IntentType.TELL_SHUT_UP,
-        IntentType.HOW_ARE_YOU,
-    ):
-        return {"status": "ok", "message": msg, "intent": parsed.intent.name, "track": None}
+    if spotify is not None:
+        if not success and not msg.startswith(("Could not", "Failed")):
+            msg = "The playback or volume command failed."
+        if success and parsed.intent != IntentType.WHAT_IS_PLAYING:
+            track = spotify.get_current_track()
+            if track and track.title:
+                track_info = {"title": track.title, "artist": track.artist, "album": track.album, "uri": track.uri}
 
-    curr = spotify.get_current_track()
-    if curr and curr.title:
-        track_info = {"title": curr.title, "artist": curr.artist, "album": curr.album, "uri": curr.uri}
-
-    return {"status": "ok", "message": msg, "intent": parsed.intent.name, "track": track_info}
+    return {"status": "ok" if success else "error", "message": msg, "intent": parsed.intent.name, "track": track_info}
 
 
 def format_command(args: List[str]) -> str:
@@ -382,13 +451,13 @@ def format_command(args: List[str]) -> str:
     # Direct keyword mappings
     if first in ("play", "p"):
         return f"play {rest}" if rest else "resume"
-    if first in ("pause", "stop"):
+    if first in ("pause", "stop") and not rest:
         return "pause"
     if first in ("resume", "unpause"):
         return "resume"
-    if first in ("next", "skip", "n"):
+    if first in ("next", "skip", "n") and not rest:
         return "next"
-    if first in ("prev", "previous", "back"):
+    if first in ("prev", "previous", "back") and not rest:
         return "previous"
     if first in ("current", "status", "now", "song", "playing", "info"):
         return "what song are you playing"
@@ -428,7 +497,7 @@ def format_command(args: List[str]) -> str:
         if rest.lower() in ("down", "lower", "-"):
             return "brightness down"
         return f"set brightness to {rest}" if rest else "brightness"
-    if first == "timer" and rest:
+    if first == "timer" and rest and rest.lower() != "status":
         return f"timer {rest}" if rest.startswith("for ") else f"timer for {rest}"
     if first == "battery":
         return "check battery"
@@ -439,24 +508,20 @@ def format_command(args: List[str]) -> str:
     if first == "lock":
         return "lock screen"
 
-    # Default: if full arguments are e.g. "alexa muskaane jhoothi hain" or Hindi phrase
-    full = " ".join(args).strip()
-    return full
+    return " ".join(args).strip()
 
 
 def print_help() -> None:
-    """Display modern CLI help."""
+    """Display playback and desktop command examples."""
     print(
         """\033[1;36mAlexa Spotify Terminal Controller\033[0m
 Control Spotify playback and search songs directly from the terminal.
 
 \033[1;33mUSAGE:\033[0m
   alexa <command> [arguments...]
-  alexa <song name>
 
 \033[1;33mPLAYBACK COMMANDS:\033[0m
   \033[1;32malexa play <song>\033[0m           Search and play a song (e.g. \033[3m'alexa play muskaane jhoothi hain'\033[0m)
-  \033[1;32malexa <song name>\033[0m           Direct song search shortcut without 'play'
   \033[1;32malexa artist <artist>\033[0m       Play top tracks of an artist (e.g. \033[3m'alexa artist arijit singh'\033[0m)
   \033[1;32malexa playlist <name>\033[0m       Play a public or personal playlist
   \033[1;32malexa random [genre]\033[0m        Play random curated mix (hindi / english / auto)
@@ -469,9 +534,23 @@ Control Spotify playback and search songs directly from the terminal.
   \033[1;32malexa current\033[0m               Show currently playing song info
   \033[1;32malexa vol <0-100|+10|-10>\033[0m  Adjust or set volume level
 
+\033[1;33mDESKTOP COMMANDS:\033[0m
+  alexa system volume
+  alexa set system volume to 45 percent
+  alexa mute microphone
+  alexa wi-fi status
+  alexa turn off wi-fi                 Confirm separately with 'alexa yes'
+  alexa connect wi-fi to Home Office   Use a saved NetworkManager profile
+  alexa connect bluetooth Pixel Buds   Use a paired device
+  alexa read what I copied
+  alexa look up what I copied
+  alexa open example.com in chrome
+  alexa switch to the YouTube tab in chrome
+  alexa where can I close my current Chrome tab
+  alexa list my tabs in chrome
+
 \033[1;33mEXAMPLES:\033[0m
   alexa play starboy
-  alexa muskaane jhoothi hain
   alexa koi gaana baja do
   alexa vol 80
   alexa current
@@ -497,15 +576,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     res = send_ipc_command(command_text)
 
     if res is None:
-        # Fallback to direct SpotifyController
         res = execute_direct_fallback(command_text)
 
     status = res.get("status", "ok")
     msg = res.get("message", "")
     track = res.get("track")
 
-    if status == "ok":
+    if status == "ok" and res.get("ok") is not False:
         print(f"\033[1;32m▶ {msg}\033[0m")
+        if res.get("confirmation_required"):
+            print("Run `alexa yes` to confirm or `alexa cancel` to cancel.")
         if track and track.get("title"):
             title = track.get("title")
             artist = track.get("artist") or "Unknown Artist"

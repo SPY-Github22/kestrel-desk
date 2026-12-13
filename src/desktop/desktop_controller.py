@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import logging
 import os
+import selectors
 import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -26,6 +28,16 @@ except ImportError:
     AbsInfo = None
     ecodes = None
     HAS_EVDEV = False
+
+
+_CLIPBOARD_MAX_BYTES = 8192
+
+
+def format_clipboard_readout(text: str, max_chars: int = 500) -> str:
+    """Render clipboard data as bounded plain text for speech or terminal output."""
+    plain = "".join(" " if unicodedata.category(char) in ("Cc", "Cf") else char for char in text)
+    plain = " ".join(plain.split())
+    return plain if len(plain) <= max_chars else plain[:max_chars].rstrip() + "…"
 
 
 class DesktopController:
@@ -100,6 +112,54 @@ class DesktopController:
         except Exception as exc:
             logger.error("Failed to launch %s: %s", resolved_bin, exc)
             return False
+
+    def read_clipboard_text(self) -> tuple[bool, str]:
+        """Read the regular text clipboard with a bounded transfer and wait."""
+        if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
+            wl_paste = shutil.which("wl-paste")
+            command = [wl_paste, "--type", "text", "--no-newline"] if wl_paste else None
+        elif os.environ.get("DISPLAY"):
+            xclip = shutil.which("xclip")
+            command = [xclip, "-selection", "clipboard", "-target", "UTF8_STRING", "-o"] if xclip else None
+        else:
+            command = None
+        if command is None:
+            return False, "Clipboard text is unavailable in this session."
+
+        deadline = time.monotonic() + 2.0
+        data = bytearray()
+        try:
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+                try:
+                    assert process.stdout is not None
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(process.stdout, selectors.EVENT_READ)
+                        while len(data) <= _CLIPBOARD_MAX_BYTES:
+                            if not selector.select(max(0, deadline - time.monotonic())):
+                                return False, "The clipboard did not respond."
+                            chunk = os.read(process.stdout.fileno(), _CLIPBOARD_MAX_BYTES + 1 - len(data))
+                            if not chunk:
+                                break
+                            data.extend(chunk)
+                    if len(data) > _CLIPBOARD_MAX_BYTES:
+                        return False, "The clipboard text is too long."
+                    if process.wait(timeout=max(0, deadline - time.monotonic())):
+                        return False, "The clipboard has no readable text."
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+        except subprocess.TimeoutExpired:
+            return False, "The clipboard did not respond."
+        except OSError:
+            return False, "Could not read the clipboard."
+
+        try:
+            text = data.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            return False, "The clipboard has no readable text."
+        if not format_clipboard_readout(text):
+            return False, "The clipboard has no readable text."
+        return True, text
 
     def copy_to_clipboard(self, text: str) -> bool:
         """Copy text to system clipboard using PyQt6 if available or wl-copy/xclip."""
@@ -317,6 +377,24 @@ class DesktopController:
                 except Exception:
                     pass
                 return False
+
+    def click_on_primary_screen(self, x: int, y: int) -> bool:
+        """Click only where the absolute pointer's single-screen mapping is known."""
+        if self._screen_size:
+            width, height = self._screen_size
+        else:
+            from PyQt6.QtGui import QGuiApplication
+
+            screens = QGuiApplication.screens()
+            if len(screens) != 1:
+                return False
+            geometry = screens[0].geometry()
+            if geometry.x() or geometry.y():
+                return False
+            width, height = geometry.width(), geometry.height()
+        if not (0 <= x < width and 0 <= y < height):
+            return False
+        return self.click_at(x, y)
 
     def scroll(self, direction: str = "down", steps: int = 5) -> bool:
         """Scroll up or down via virtual mouse wheel events."""

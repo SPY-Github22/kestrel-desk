@@ -1,11 +1,12 @@
 # UI Subsystem — Wayland Overlays & Tray
 
 ## Purpose
-Floating lockscreen emblem, 60 FPS click-through cyan pointer ray, and system tray / ScreenSaver lock monitor.
+Floating lockscreen emblem, transient desktop wake feedback, 60 FPS click-through cyan pointer ray, and system tray / ScreenSaver lock monitor.
 
 ## Invariants
 - All `QWidget` UI calls must execute on Qt's main GUI thread via Qt signals.
 - Overlays use `WindowTransparentForInput | WindowDoesNotAcceptFocus` so target windows never lose Wayland focus.
+- On the desktop, the ring follows the current interaction and stays visible while a pointer animation is active. A new interaction cancels the previous response timeout.
 
 ## Modules
 - `circle_widget.py` — `AlexaLockscreenWidget`, `GlowingCircle`, `CircleState`

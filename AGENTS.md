@@ -12,13 +12,14 @@ Zero local LLMs; deterministic NLU + AT-SPI2/KWin/OCR vision + KDE D-Bus.
 | CLI client | [src/cli.py](./src/cli.py) | Terminal IPC client (`~/.local/bin/alexa`) & offline fallback |
 | Core NLU & IPC | [src/core/CONTEXT.md](./src/core/CONTEXT.md) | Intent parser, TF-IDF matcher, 90s context, SQLite routines, IPC |
 | Voice pipeline | [src/voice/CONTEXT.md](./src/voice/CONTEXT.md) | Mic watchdog, Vosk wake (`"alexa"`), Whisper STT, TTS, Shazam |
-| Desktop & Web | [src/desktop/CONTEXT.md](./src/desktop/CONTEXT.md) | `.desktop` apps, KWin tiling, UInput, timers, telemetry, DuckDuckGo |
+| Desktop & Web | [src/desktop/CONTEXT.md](./src/desktop/CONTEXT.md) | App and Chrome launches, KWin tiling, input, clipboard, telemetry, audio, radio controls, DuckDuckGo |
 | Screen vision | [src/vision/CONTEXT.md](./src/vision/CONTEXT.md) | 3-tier UI locator: KWin geometry -> AT-SPI2 -> Tesseract OCR |
-| Wayland UI | [src/ui/CONTEXT.md](./src/ui/CONTEXT.md) | Floating ring, 60 FPS cyan pointer ray, tray & lock monitor |
+| Wayland UI | [src/ui/CONTEXT.md](./src/ui/CONTEXT.md) | Desktop wake and lockscreen ring, 60 FPS pointer ray, tray and lock monitor |
 | Media control | [src/media/CONTEXT.md](./src/media/CONTEXT.md) | Spotify MPRIS 2.0 playback & search |
 | External bridges | [scripts/CONTEXT.md](./scripts/CONTEXT.md) | Quickshell lockscreen IPC triggers & wallpaper script |
 | Test suite | [tests/](./tests/) | Subsystem-mirrored unit & integration tests |
 | Link checker | [_tools/check_links.py](./_tools/check_links.py) | Verifies all markdown links across ICM contracts resolve |
+| Steps A–C | [CONTINUATION.md](./CONTINUATION.md) | Implementation plan and verification |
 
 ## Verification Gate
 

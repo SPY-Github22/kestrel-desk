@@ -52,8 +52,8 @@ _ORDINAL_ONE_RE = re.compile(
 
 # Standalone anaphoric references in desktop/window commands
 _APP_PRONOUN_RE = re.compile(
-    r"\b(?:the\s+same\s+(?:app|window|one)|that\s+(?:app|window|one)|"
-    r"this\s+(?:app|window|one)|the\s+(?:app|window)|it|that)\b",
+    r"(?<!\S)(?:the\s+same\s+(?:app|window|one)|that\s+(?:app|window|one)|"
+    r"this\s+(?:app|window|one)|the\s+(?:app|window)|it|that)(?=[.,?!]*(?:\s|$))",
     re.IGNORECASE,
 )
 
@@ -70,6 +70,16 @@ _POINT_CLICK_RE = re.compile(
 _TOPIC_SHIFT_RE = re.compile(
     r"^(?:(?:now\s+|and\s+)?(?:what\s+about|how\s+about|(?:do\s+the\s+)?same\s+(?:for|on|with|to)|for)\s+|now\s+)(.+)$",
     re.IGNORECASE,
+)
+
+_CHROME_REFERENCE_RE = re.compile(
+    r"^(?:(?:(?:hey|hi|ok|okay)\s+)?alexa[\s,]+)?(?:please\s+)?"
+    r"(?:open|reopen|visit|go\s+to)\s+(?:it|(?:that|the\s+same)\s+(?:site|page|link))\s+"
+    r"in\s+(?:google\s+)?chrome(?:\s+please)?[?!.]*$",
+    re.IGNORECASE,
+)
+_BROWSER_CLOSE_REFERENCE_RE = re.compile(
+    r"^(?:(where|how)\s+(?:can\s+i|do\s+i|to)\s+)?close\s+it[?!.]*$", re.IGNORECASE,
 )
 
 # Non-app status/media/system words that must never be rewritten into window actions
@@ -249,6 +259,12 @@ class ConversationContext:
         """Return True when `text` is a pronoun/deictic click ('click it', 'click there')."""
         return bool(_POINT_CLICK_RE.match((text or "").strip()))
 
+    def clear_screen_target(self) -> None:
+        """Invalidate a highlighted coordinate before entering a different UI scope."""
+        with self._lock:
+            self._last_target_point = None
+            self._last_target_label = None
+
     def resolve_click_target(self, text: str) -> Optional[Dict[str, Any]]:
         """Return prior pointer coordinates when user says 'click it' / 'click there'."""
         if not self.is_anaphoric_click(text):
@@ -270,10 +286,23 @@ class ConversationContext:
         if not raw:
             return raw
 
+        if _CHROME_REFERENCE_RE.fullmatch(raw):
+            cutoff = self._clock() - self.ttl_sec
+            with self._lock:
+                for turn in reversed(self._turns):
+                    if turn.timestamp < cutoff:
+                        break
+                    if turn.intent_name == "OPEN_IN_CHROME" and turn.query:
+                        return f"open {turn.query} in chrome"
+            return raw
+
         snap = self.get_snapshot()
         active_app = snap["active_app"] or fallback_active_app
         last_action = snap["last_action"]
         last_intent = self._get_last_intent()
+        close_reference = _BROWSER_CLOSE_REFERENCE_RE.fullmatch(raw)
+        if close_reference and active_app == "chrome" and last_action in {"chrome_tab", "open_site"}:
+            return "where to close the current Chrome tab" if close_reference.group(1) else "close the current Chrome tab"
 
         # 1. Handle topic-shift follow-ups ("what about notepad?", "same for chrome")
         shift_m = _TOPIC_SHIFT_RE.match(raw)
@@ -288,6 +317,10 @@ class ConversationContext:
                 and not _NON_APP_TOPIC_RE.search(candidate_clean)
             )
             if is_valid_app_target:
+                if last_intent == "OPEN_IN_CHROME":
+                    return f"open {candidate_clean} in chrome"
+                if last_action == "chrome_tab":
+                    return f"switch to the {candidate_clean} tab in chrome"
                 if last_intent == "FIND_ON_SCREEN" and last_action:
                     return f"where to {last_action} {candidate_clean}"
                 if last_action:

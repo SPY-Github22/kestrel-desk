@@ -2,10 +2,12 @@
 
 import datetime
 import os
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call, patch
 
 from src.vision.screen_locator import ScreenLocator, WindowInfo
-from src.desktop.system_controller import DesktopAppEntry, SystemController, _clean_desktop_exec, index_desktop_applications
+from src.desktop.system_controller import (
+    DesktopAppEntry, SavedNetworkTarget, SystemController, _clean_desktop_exec, index_desktop_applications,
+)
 
 
 def test_desktop_indexing_and_exec_cleanup(tmp_path):
@@ -268,3 +270,120 @@ def test_open_app_instances_and_split_windows_half():
     assert len(executed_js) == 2
     assert "y: area.y" in executed_js[0]
     assert "y: area.y + Math.floor(area.height / 2)" in executed_js[1]
+
+
+def test_pipewire_system_volume_and_microphone_use_default_devices():
+    ctrl = SystemController(app_dirs=[])
+    with patch.object(ctrl, "_run_hardware_command", side_effect=[(True, ""), (True, "Volume: 0.00")]) as run:
+        assert ctrl.system_volume("set", 0) == (True, "System volume is 0 percent.")
+        run.assert_any_call(["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@", "0%"])
+    with patch.object(ctrl, "_run_hardware_command", side_effect=[(True, ""), (True, "Volume: 1.00")]) as run:
+        assert ctrl.system_volume("up", 200)[0]
+        run.assert_any_call(["wpctl", "set-volume", "--limit", "1.0", "@DEFAULT_AUDIO_SINK@", "100%+"])
+    with patch.object(ctrl, "_run_hardware_command", side_effect=[(True, ""), (True, "Volume: 0.77 [MUTED]")]) as run:
+        assert ctrl.microphone_mute("mute") == (True, "The microphone is muted.")
+        run.assert_any_call(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"])
+    with patch("src.desktop.system_controller.subprocess.run", side_effect=FileNotFoundError):
+        assert ctrl.system_volume("status")[0] is False
+        assert ctrl.microphone_mute("status")[0] is False
+
+
+def test_radio_power_requires_verified_state():
+    ctrl = SystemController(app_dirs=[])
+    with patch.object(ctrl, "_run_hardware_command", side_effect=[(True, ""), (True, "disabled")]) as run:
+        assert ctrl.set_radio_power("wifi", False) == (True, "Wi-Fi is off.")
+        assert run.call_args_list == [call(["nmcli", "radio", "wifi", "off"]), call(["nmcli", "radio", "wifi"])]
+    with patch.object(ctrl, "_run_hardware_command", side_effect=[(True, ""), (True, "Controller example\n\tPowered: no")]) as run:
+        assert ctrl.set_radio_power("bluetooth", True) == (False, "Could not verify that Bluetooth turned on.")
+        assert run.call_args_list == [call(["bluetoothctl", "power", "on"]), call(["bluetoothctl", "show"])]
+    with patch.object(ctrl, "_run_hardware_command", return_value=(True, "No default controller available")):
+        assert ctrl.radio_power("bluetooth")[0] is None
+
+
+def test_open_in_chrome_preserves_url_and_rejects_non_web_inputs():
+    launch = MagicMock()
+    ctrl = SystemController(app_dirs=[], popen_runner=launch)
+    with patch("src.desktop.system_controller.shutil.which", return_value="/usr/bin/google-chrome-stable"):
+        assert ctrl.open_in_chrome("https://EXAMPLE.com/Case%20Path?Key=Value#Top")[0]
+        assert launch.call_args.args == (["/usr/bin/google-chrome-stable", "https://example.com/Case%20Path?Key=Value#Top"],)
+        assert ctrl.open_in_chrome("example dot com")[0]
+        assert launch.call_args.args[0][1] == "https://example.com"
+        assert ctrl.open_in_chrome("You Tube")[0]
+        assert launch.call_args.args[0][1] == "https://youtube.com"
+        for service, domain in (
+            ("ChatGPT", "chatgpt.com"), ("Chat G P T", "chatgpt.com"), ("GitHub", "github.com"),
+        ):
+            assert ctrl.open_in_chrome(service)[0]
+            assert launch.call_args.args[0][1] == f"https://{domain}"
+        launch.reset_mock()
+        for target in (
+            "file:///etc/passwd", "javascript:alert(1)", "--incognito",
+            "https://example.com --incognito", "https://user:pass@example.com",
+            "https://a.example\\@other.example", "https://example.com:99999",
+            "https://example.com/a\nfile", "https://[::1]invalid",
+        ):
+            assert ctrl.open_in_chrome(target)[0] is False
+        launch.assert_not_called()
+
+
+def test_saved_wifi_profile_rechecks_identity_and_verifies_activation():
+    ctrl = SystemController(app_dirs=[])
+    identifier = "12345678-1234-1234-1234-123456789abc"
+    profile = SavedNetworkTarget("wifi", identifier, "Home: East", "Home Network")
+    rows = "\n".join((rf"{identifier}:802-11-wireless:Home\: East", "00000000-0000-0000-0000-000000000000:ethernet:Office"))
+    metadata = "802-11-wireless\nHome: East\nHome Network"
+    with patch.object(ctrl, "_run_hardware_command", side_effect=[
+        (True, rows), (True, metadata), (True, metadata), (True, ""), (True, f"{identifier}:activated"),
+    ]) as run:
+        assert ctrl.find_saved_network("wifi", "Home: East") == (profile, "")
+        assert ctrl.connect_saved_network(profile) == (True, "Connected to Wi-Fi profile Home: East.")
+        assert run.call_args_list == [
+            call(["nmcli", "--terse", "--escape", "yes", "--fields", "UUID,TYPE,NAME", "connection", "show"]),
+            call(["nmcli", "--escape", "no", "--get-values", "connection.type,connection.id,802-11-wireless.ssid", "connection", "show", "uuid", identifier]),
+            call(["nmcli", "--escape", "no", "--get-values", "connection.type,connection.id,802-11-wireless.ssid", "connection", "show", "uuid", identifier]),
+            call(["nmcli", "--wait", "10", "connection", "up", "uuid", identifier], timeout=11),
+            call(["nmcli", "--terse", "--fields", "UUID,STATE", "connection", "show", "--active"]),
+        ]
+
+    with patch.object(ctrl, "_run_hardware_command", return_value=(True, "802-11-wireless\nHome: East\nChanged")) as run:
+        ok, message = ctrl.connect_saved_network(profile)
+        assert not ok and "changed" in message
+        assert run.call_count == 1
+
+    with patch.object(ctrl, "_run_hardware_command", side_effect=[
+        (True, metadata), (True, ""), (True, f"{identifier}:activating"),
+    ]):
+        assert ctrl.connect_saved_network(profile) == (False, "Could not verify the connection to Wi-Fi profile Home: East.")
+
+    with patch.object(ctrl, "_run_hardware_command", return_value=(True, rows)) as run:
+        assert ctrl.find_saved_network("wifi", "Office")[0] is None
+        run.assert_called_once()
+
+
+def test_paired_bluetooth_resolution_and_verified_connection():
+    ctrl = SystemController(app_dirs=[])
+    address = "00:11:22:33:44:55"
+    device = SavedNetworkTarget("bluetooth", address, "Pixel Buds")
+    with patch.object(ctrl, "_run_hardware_command", side_effect=[
+        (True, f"Device {address} Pixel Buds"),
+        (True, "\tPaired: yes\n\tConnected: no"),
+        (True, "Connection successful"),
+        (True, "\tPaired: yes\n\tConnected: yes"),
+    ]) as run:
+        assert ctrl.find_saved_network("bluetooth", "pixel buds") == (device, "")
+        assert ctrl.connect_saved_network(device) == (True, "Connected to Bluetooth device Pixel Buds.")
+        assert run.call_args_list == [
+            call(["bluetoothctl", "devices", "Paired"]),
+            call(["bluetoothctl", "info", address]),
+            call(["bluetoothctl", "--timeout", "10", "connect", address], timeout=11),
+            call(["bluetoothctl", "info", address]),
+        ]
+
+    with patch.object(ctrl, "_run_hardware_command", return_value=(True, "\tPaired: no")) as run:
+        assert ctrl.connect_saved_network(device) == (False, "The Bluetooth device is no longer paired or available.")
+        run.assert_called_once_with(["bluetoothctl", "info", address])
+
+    rows = f"Device {address} Pixel Buds\nDevice 77:88:99:AA:BB:CC Pixel Buds"
+    with patch.object(ctrl, "_run_hardware_command", return_value=(True, rows)):
+        assert ctrl.find_saved_network("bluetooth", "Pixel Buds")[0] is None
+        assert ctrl.find_saved_network("bluetooth", "77:88:99:aa:bb:cc")[0].identifier == "77:88:99:AA:BB:CC"

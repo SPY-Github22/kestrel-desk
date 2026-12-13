@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from src.vision.atspi_locator import AtspiTargetFinder
+from src.vision.browser_tabs import BrowserTabStrip, ChromeTabFinder, is_chrome_window
 
 logger = logging.getLogger(__name__)
 
@@ -235,7 +236,7 @@ _ACTIVE_WINDOW_TOKENS = {
 }
 
 _ACTION_PATTERNS: Tuple[Tuple[str, str], ...] = (
-    ("close_tab", r"\b(?:close|shut|exit)\s+(?:the\s+|this\s+)?tab\b"),
+    ("close_tab", r"\b(?:close|shut|exit)\b(?:(?!\bwindows?\b).){0,96}\btabs?\b|\btabs?\s+(?:close|x)\s+button\b"),
     ("new_tab", r"\b(?:new|open(?:\s+a)?\s+new|add)\s+tab\b|नया\s+टैब"),
     ("address_bar", r"\b(?:address|url|search)\s*(?:bar|box|field)\b|\b(?:type|enter)\s+(?:a\s+)?url\b"),
     (
@@ -891,6 +892,7 @@ class ScreenLocator:
         buttons_on_left: Optional[str] = None,
         ocr_finder: Optional[OcrTargetFinder] = None,
         atspi_finder: Optional[AtspiTargetFinder] = None,
+        chrome_tab_finder: Optional[ChromeTabFinder] = None,
     ) -> None:
         self._provider = kwin_provider or KWinWindowProvider()
         self._window_lister = window_lister or self._provider.list_windows
@@ -905,10 +907,55 @@ class ScreenLocator:
             self._atspi_finder = AtspiTargetFinder(auto_enable_bus=False, node_collector=lambda _a: [])
         else:
             self._atspi_finder = AtspiTargetFinder()
+        self._chrome_tab_finder = chrome_tab_finder or ChromeTabFinder(self._atspi_finder)
+
+    def chrome_window(self, *, raise_if_unique: bool = False, resume_from_terminal: str = "") -> Optional[WindowInfo]:
+        """Select the actual focused Chrome window, or focus one unambiguous candidate."""
+        normal = [window for window in self._window_lister() if window.is_normal_window and window.internal_id]
+        windows = [window for window in normal if is_chrome_window(window)]
+        active = next((window for window in windows if window.active and not window.minimized), None)
+        if active:
+            return active
+        if resume_from_terminal:
+            terminal_classes = APP_SIGNATURES["terminal"]["classes"]
+            if not any(
+                window.active and {window.resource_class.casefold(), window.resource_name.casefold()} & terminal_classes
+                for window in normal
+            ):
+                return None
+            candidates = [window for window in windows if window.internal_id == resume_from_terminal]
+        else:
+            candidates = windows if raise_if_unique else []
+        if len(candidates) != 1:
+            return None
+        candidate = candidates[0]
+        if not self._window_raiser(candidate):
+            return None
+        for _ in range(3):
+            time.sleep(0.08)
+            active = self.chrome_window()
+            if active and active.internal_id == candidate.internal_id:
+                return active
+        return None
+
+    def read_chrome_tabs(self, window: WindowInfo) -> Optional[BrowserTabStrip]:
+        """Read the native Chrome strip for a compositor-verified window."""
+        return self._chrome_tab_finder.read(window)
 
     def locate(self, query: str, bring_to_front: bool = True) -> TargetLocation:
         """Locate the target UI element for `query` and return exact coordinates."""
         parsed = parse_screen_query(query)
+        if parsed.action == "close_tab":
+            return TargetLocation(
+                0, 0, "Browser tab close control", self._display_name_for_query(parsed), "close_tab",
+                found=False, reason="tab_lookup_required",
+                speech="Use the X on the tab label. In Chrome, closing the last tab closes the window.",
+            )
+        if parsed.action == "new_tab":
+            return TargetLocation(
+                0, 0, "New Tab control", self._display_name_for_query(parsed), "new_tab",
+                found=False, reason="tab_lookup_required", speech="In Chrome, Control T opens a new tab.",
+            )
         all_windows = self._window_lister()
         windows = [w for w in all_windows if w.is_normal_window]
 
@@ -1181,10 +1228,6 @@ class ScreenLocator:
                 return round(fx + 84), round(fy + 56), "Reload button"
             if action == "back":
                 return round(fx + 22), round(fy + 56), "Back button"
-            if action == "new_tab":
-                return round(fx + min(fw - 140, 290)), csd_y, "New tab button"
-            if action == "close_tab":
-                return round(fx + 215), csd_y, "Close tab button"
         if action == "menu":
             return round(fx + fw - 22), round(fy + 56), "Menu button"
 

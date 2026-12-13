@@ -13,7 +13,7 @@ import time
 from enum import Enum, auto
 from typing import List, Optional, Tuple
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -178,9 +178,9 @@ class ScreenPointerOverlay(QWidget):
         target_window_id: str = "",
     ) -> None:
         """Initialize overlay geometry and begin the EXTENDING -> HOLDING -> RETRACTING sequence."""
-        self._fit_to_screen()
-        self._origin = (float(ox), float(oy))
-        self._target = (float(tx), float(ty))
+        offset = self._fit_to_screen(QPoint(tx, ty))
+        self._origin = (float(ox - offset.x()), float(oy - offset.y()))
+        self._target = (float(tx - offset.x()), float(ty - offset.y()))
         self._label = label
         self._target_window_id = target_window_id
         self._progress = 0.0
@@ -199,15 +199,18 @@ class ScreenPointerOverlay(QWidget):
         self._anim_timer.start(16)
         self.update()
 
-    def _fit_to_screen(self) -> None:
-        """Resize overlay to span the primary display."""
+    def _fit_to_screen(self, target: QPoint) -> QPoint:
+        """Cover the target's display and return its global origin."""
         app = QApplication.instance()
-        screen = app.primaryScreen() if app else None
+        screen = (app.screenAt(target) or app.primaryScreen()) if app else None
         if screen is not None:
             geom = screen.geometry()
+            if self.screen() != screen:
+                self.setScreen(screen)
             self.setGeometry(geom)
-        else:
-            self.setGeometry(0, 0, 1920, 1080)
+            return geom.topLeft()
+        self.setGeometry(0, 0, 1920, 1080)
+        return QPoint()
 
     def _configure_wayland_non_activating(self, target_window_id: str = "") -> None:
         """Keep overlay above panels on Wayland and ensure the intended target window stays in front."""

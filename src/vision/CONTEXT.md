@@ -9,6 +9,7 @@ Resolves screen UI targets `(x, y)` on KDE Plasma Wayland without any cloud or l
 ## Invariants
 - `KWinWindowProvider` binds unique per-process D-Bus service `org.minialexa.ScreenLocator.p{pid}`
 - `ScreenLocator._match_score` ranks exact `resource_class`/`resource_name` above captions and excludes terminal titles for non-terminal targets
+- Chrome tab lookups in [browser_tabs.py](./browser_tabs.py) bind native AT-SPI tab controls to a verified KWin Chrome window. Page content and window geometry are excluded as tab targets.
 
 ## Check
 ```bash

@@ -1,6 +1,7 @@
 """Unit tests for VoiceEngine and TTSFeedback."""
 
 import json
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -32,10 +33,12 @@ def test_tts_speak_execution():
         success = tts.speak("Playing Bohemian Rhapsody", non_blocking=False)
         assert success is True
         mock_popen.assert_called_once_with(
-            ["/usr/bin/espeak-ng", "-v", "en-us", "-s", "150", "-p", "60", "Playing Bohemian Rhapsody"],
+            ["/usr/bin/espeak-ng", "-v", "en-us", "-s", "150", "-p", "60", "--stdin"],
+            stdin=-1,
             stdout=-3,  # subprocess.DEVNULL
             stderr=-3,
         )
+        mock_proc.communicate.assert_called_once_with(b"Playing Bohemian Rhapsody", timeout=15.0)
 
 
 def test_voice_engine_suppression_while_speaking():
@@ -277,10 +280,12 @@ def test_tts_neural_fallback_on_error(tmp_path):
         success = tts.speak("Hello offline", non_blocking=False)
         assert success is True
         mock_popen.assert_called_once_with(
-            ["/usr/bin/espeak-ng", "-v", "en-us", "-s", "160", "-p", "55", "Hello offline"],
+            ["/usr/bin/espeak-ng", "-v", "en-us", "-s", "160", "-p", "55", "--stdin"],
+            stdin=-1,
             stdout=-3,
             stderr=-3,
         )
+        mock_proc.communicate.assert_called_once_with(b"Hello offline", timeout=15.0)
 
 
 def test_voice_engine_language_redecode_on_low_confidence():
@@ -324,9 +329,19 @@ def test_voice_engine_counts_zero_pcm_chunks_and_rebinds_stream():
         engine.process_audio_chunk(zero_chunk)
     assert engine._silent_zero_chunks == 16
 
-    with patch("sounddevice.RawInputStream") as mock_raw:
+    fake_sounddevice = MagicMock()
+    with patch.dict(sys.modules, {"sounddevice": fake_sounddevice}):
         rebound = engine._reopen_audio_stream()
         assert rebound is True
         assert engine._silent_zero_chunks == 0
-        mock_raw.assert_called_once()
+        fake_sounddevice.RawInputStream.assert_called_once()
 
+
+
+def test_private_speech_uses_local_engine_even_with_neural_enabled(tmp_path):
+    tts = TTSFeedback(voice="en-US-AriaNeural", cache_dir=str(tmp_path), tts_binary="/usr/bin/espeak-ng")
+    with patch.object(tts, "_speak_neural") as cloud, patch.object(tts, "_speak_espeak") as local:
+        assert tts.speak("Copied text", non_blocking=False, local_only=True)
+        cloud.assert_not_called()
+        local.assert_called_once_with("Copied text")
+    assert not list(tmp_path.iterdir())

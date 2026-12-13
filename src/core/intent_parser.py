@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from src.core.browser_commands import BrowserTabCommand, parse_browser_tab_command
 from src.core.phrase_matcher import PhraseMatcher, parse_duration_seconds
 
 
@@ -58,6 +59,12 @@ class IntentType(Enum):
     NIGHT_LIGHT_TOGGLE = auto()
     BATTERY_STATUS = auto()
     SYSTEM_STATUS = auto()
+    SYSTEM_VOLUME = auto()
+    MICROPHONE = auto()
+    RADIO_STATUS = auto()
+    RADIO_CONTROL = auto()
+    WIFI_CONNECT = auto()
+    BLUETOOTH_CONNECT = auto()
     SYSTEM_TIME = auto()
     LOCK_SCREEN = auto()
     SCREENSHOT = auto()
@@ -68,6 +75,10 @@ class IntentType(Enum):
     DELETE_ROUTINE = auto()
     LIST_ROUTINES = auto()
     WEB_SEARCH = auto()
+    CLIPBOARD_READ = auto()
+    CLIPBOARD_SEARCH = auto()
+    OPEN_IN_CHROME = auto()
+    BROWSER_TAB = auto()
     POWER_PROFILE = auto()
     UNSUPPORTED_HARDWARE = auto()
     SPLIT_WINDOWS = auto()
@@ -86,6 +97,7 @@ class ParsedIntent:
     raw_text: str
     query: Optional[str] = None
     value: Optional[int] = None
+    browser_tab: Optional[BrowserTabCommand] = None
 
 
 WORD_TO_NUMBER: Dict[str, int] = {
@@ -194,8 +206,8 @@ def parse_spoken_number(text: str) -> Optional[int]:
     # Check for direct digits first (e.g., "50", "50%", "9999" clamped to 100)
     digit_match = re.search(r"\b(\d+)\b", text)
     if digit_match:
-        val = int(digit_match.group(1))
-        return max(0, min(100, val))
+        digits = digit_match.group(1).lstrip("0")
+        return min(100, int(digits or "0")) if len(digits) <= 3 else 100
 
     # Check for spoken words (e.g. "twenty five", "eighty", "hundred")
     words = re.findall(r"[a-z]+", text.lower())
@@ -255,7 +267,10 @@ _WINDOW_ROUTE_ACTIONS: Dict[str, str] = {
 }
 
 _CONFIRM_YES_RE = re.compile(
-    r"^(?:(?:hey|ok|okay)\s+alexa\s+)?(?:yes|yeah|yep|yup|sure|confirm|confirmed|go\s+ahead|do\s+it|proceed|ok|okay|affirmative|हाँ|हां|जी)\b",
+    r"^(?:(?:(?:hey|ok|okay)\s+)?alexa\s+)?"
+    r"(?:(?:ok|okay|yes|yeah)\s+)?"
+    r"(?:yes|yeah|yep|yup|sure|confirm|confirmed|go\s+ahead|do\s+it|proceed|ok|okay|affirmative|हाँ|हां|जी)"
+    r"(?:\s+please)?$",
     re.IGNORECASE,
 )
 _CONFIRM_NO_RE = re.compile(
@@ -267,7 +282,7 @@ _CONFIRM_HARD_NO_RE = re.compile(
     re.IGNORECASE,
 )
 _CONFIRM_SELF_CORRECT_YES_RE = re.compile(
-    r"^(?:no|nah|nope)\s+(?:wait|actually)\s+(?:go\s+ahead|do\s+it|proceed|confirm)\b",
+    r"^no\s+(?:wait|actually)\s+(?:go\s+ahead|do\s+it|proceed|confirm)(?:\s+please)?$",
     re.IGNORECASE,
 )
 
@@ -280,13 +295,30 @@ def parse_confirmation_reply(raw_transcript: str) -> Optional[bool]:
         return None
     if _CONFIRM_HARD_NO_RE.search(cleaned):
         return False
-    if _CONFIRM_SELF_CORRECT_YES_RE.match(cleaned):
+    if _CONFIRM_SELF_CORRECT_YES_RE.fullmatch(cleaned):
         return True
     if _CONFIRM_NO_RE.match(cleaned):
         return False
-    if _CONFIRM_YES_RE.match(cleaned):
+    if _CONFIRM_YES_RE.fullmatch(cleaned):
         return True
     return None
+
+
+_OPEN_IN_CHROME_RE = re.compile(
+    r"^(?:(?:(?:hey|hi|ok|okay)\s+)?alexa[\s,]+|(?:please|can you|could you|would you)\s+)*"
+    r"(?:open|visit|go\s+to)\s+(.+?)\s+in\s+"
+    r"(?:(?:a\s+)?new\s+tab\s+in\s+(?:google\s+)?chrome|(?:a\s+)?new\s+(?:google\s+)?chrome\s+tab|(?:google\s+)?chrome)"
+    r"(?:\s+(?:please|now|right now))?[?!.]*$",
+    re.IGNORECASE,
+)
+
+_NETWORK_CONNECT_RE = re.compile(
+    r"^(?:(?:(?:hey|hi|ok|okay)\s+)?alexa[\s,]+|(?:please|can you|could you|would you)\s+)*"
+    r"(?:connect|join)\s+(?:to\s+)?"
+    r"(?:(wi[\s-]?fi|bluetooth)(?:\s+(?:network|device|profile))?(?:\s+(?:to|named|called))?\s+(.+)"
+    r"|(.+?)\s+(?:over|via|using)\s+(wi[\s-]?fi|bluetooth)[?!.]*)$",
+    re.IGNORECASE,
+)
 
 
 class IntentParser:
@@ -351,6 +383,13 @@ class IntentParser:
         if re.match(r"^(?:remember(?:\s+that)?|save\s+routine|define\s+routine)\s+.+?\s+(?:means|to\s+run|as)\s+.+$", norm_full):
             return [text]
 
+        chrome = _OPEN_IN_CHROME_RE.fullmatch(text)
+        if chrome and not re.search(r"\s", chrome.group(1)):
+            return [text]
+        network = _NETWORK_CONNECT_RE.fullmatch(text)
+        if network and (network.group(2) or network.group(3)).startswith(('"', "'")):
+            return [text]
+
         # Protect confirmation replies like "no, wait, go ahead" from comma splitting
         if parse_confirmation_reply(text) is not None:
             return [text]
@@ -398,6 +437,18 @@ class IntentParser:
         normalized = self.normalize(raw_transcript)
         if not normalized:
             return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
+
+        clipboard = r"(?:what i (?:just )?copied|(?:my |the )?clipboard(?: text)?)"
+        if re.fullmatch(rf"(?:read|read out|read back) {clipboard}", normalized):
+            return ParsedIntent(IntentType.CLIPBOARD_READ, raw_transcript)
+        if re.fullmatch(rf"(?:look up|search for|search online for|google) {clipboard}", normalized):
+            return ParsedIntent(IntentType.CLIPBOARD_SEARCH, raw_transcript)
+        tab = parse_browser_tab_command(normalized)
+        if tab and not (tab.guide and tab.action == "switch" and tab.browser == "firefox"):
+            return ParsedIntent(IntentType.BROWSER_TAB, raw_transcript, browser_tab=tab)
+        chrome = _OPEN_IN_CHROME_RE.fullmatch(raw_transcript.strip())
+        if chrome:
+            return ParsedIntent(IntentType.OPEN_IN_CHROME, raw_transcript, query=chrome.group(1).strip())
 
         # ---------------------------------------------------------------------
         # Song Recognition (Shazam / acoustic fingerprinting / singing)
@@ -562,6 +613,72 @@ class IntentParser:
         )
         if prof_m:
             return ParsedIntent(intent=IntentType.POWER_PROFILE, raw_text=raw_transcript, query=prof_m.group(1).strip())
+
+        volume = r"(?:(?:system|master|speaker|output)\s+volume|volume\s+of\s+the\s+system)"
+        volume_set = re.fullmatch(rf"(?:(?:set|change|adjust)\s+(?:the\s+)?)?{volume}\s+(?:to\s+)?(.+)", normalized)
+        volume_step = re.fullmatch(
+            rf"(increase|raise|turn\s+up|decrease|lower|reduce|turn\s+down)\s+(?:the\s+)?{volume}(?:\s+by\s+(.+))?"
+            rf"|(?:turn\s+(?:the\s+)?)?{volume}\s+(up|down)(?:\s+by\s+(.+))?",
+            normalized,
+        )
+        volume_status = re.fullmatch(rf"(?:(?:check|what\s+is)\s+(?:the\s+)?)?{volume}(?:\s+(?:level|status))?", normalized)
+        output_mute = re.fullmatch(
+            rf"(mute|unmute|toggle(?:\s+mute)?)\s+(?:the\s+)?(?:{volume}|system\s+(?:audio|sound)|speakers?)",
+            normalized,
+        )
+        if output_mute:
+            return ParsedIntent(IntentType.SYSTEM_VOLUME, raw_transcript, query=output_mute.group(1).split()[0])
+        if volume_step:
+            direction = volume_step.group(1) or volume_step.group(3)
+            amount = volume_step.group(2) or volume_step.group(4)
+            step = parse_spoken_number(amount) if amount else 10
+            op = "down" if direction in ("down", "decrease", "lower", "reduce", "turn down") else "up"
+            return ParsedIntent(IntentType.SYSTEM_VOLUME, raw_transcript, query=op, value=step)
+        if volume_status:
+            return ParsedIntent(IntentType.SYSTEM_VOLUME, raw_transcript, query="status")
+        if volume_set:
+            amount = volume_set.group(1)
+            percent = 50 if amount == "half" else 100 if amount in ("max", "maximum") else parse_spoken_number(amount)
+            if re.search(r"\bvolume\s+(?:to\s+)?-\s*\d", raw_transcript, re.IGNORECASE):
+                percent = 0
+            return ParsedIntent(IntentType.SYSTEM_VOLUME, raw_transcript, query="set", value=percent)
+
+        mic = r"(?:mic|microphone)"
+        mic_mute = re.fullmatch(rf"(mute|unmute|toggle(?:\s+mute)?)\s+(?:(?:the|my)\s+)?{mic}", normalized)
+        if mic_mute:
+            verb = mic_mute.group(1).split()[0]
+            return ParsedIntent(IntentType.MICROPHONE, raw_transcript, query=verb)
+        if re.fullmatch(rf"(?:(?:check|what\s+is)\s+(?:(?:the|my)\s+)?)?{mic}\s+(?:status|mute)|is\s+(?:(?:the|my)\s+)?{mic}\s+muted", normalized):
+            return ParsedIntent(IntentType.MICROPHONE, raw_transcript, query="status")
+
+        network = _NETWORK_CONNECT_RE.fullmatch(raw_transcript.strip())
+        if network:
+            kind = (network.group(1) or network.group(4)).casefold()
+            target = (network.group(2) or network.group(3)).strip()
+            if len(target) > 1 and target[0] in {'"', "'"} and target[-1] == target[0]:
+                target = target[1:-1]
+            intent = IntentType.BLUETOOTH_CONNECT if kind == "bluetooth" else IntentType.WIFI_CONNECT
+            return ParsedIntent(intent, raw_transcript, query=target)
+
+        radio = r"(wi\s?fi|bluetooth)"
+        radio_status = re.fullmatch(
+            rf"(?:(?:check|show|what\s+is)\s+(?:the\s+)?)?{radio}(?:\s+status)?"
+            rf"|is\s+{radio}\s+(?:on|off|enabled|disabled)",
+            normalized,
+        )
+        if radio_status:
+            kind = (radio_status.group(1) or radio_status.group(2)).replace(" ", "")
+            return ParsedIntent(IntentType.RADIO_STATUS, raw_transcript, query=kind)
+        radio_change = re.fullmatch(
+            rf"(turn\s+on|turn\s+off|switch\s+on|switch\s+off|enable|disable|toggle)\s+(?:the\s+)?{radio}"
+            rf"|(?:turn\s+|switch\s+)?(?:the\s+)?{radio}\s+(on|off)",
+            normalized,
+        )
+        if radio_change:
+            kind = (radio_change.group(2) or radio_change.group(3)).replace(" ", "")
+            verb = radio_change.group(1) or radio_change.group(4)
+            target = None if verb == "toggle" else int(verb in ("enable", "on", "turn on", "switch on"))
+            return ParsedIntent(IntentType.RADIO_CONTROL, raw_transcript, query=kind, value=target)
 
         if re.search(r"\b(?:fan\s+speed|fans|rpm|wi[\s-]?fi|bluetooth)\b", normalized) and re.search(
             r"\b(?:increase|decrease|raise|lower|turn\s+on|turn\s+off|enable|disable|toggle|set|adjust|boost|slow|speed\s+up)\b",

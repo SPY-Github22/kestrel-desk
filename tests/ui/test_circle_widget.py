@@ -68,3 +68,39 @@ def test_widget_state_updates(qapp):
     widget.update_state(CircleState.PROCESSING)
     qapp.processEvents()
     assert widget.circle.state == CircleState.PROCESSING
+
+
+def test_desktop_ring_tracks_interaction_and_pointer_independently(qapp):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    widget = AlexaLockscreenWidget(auto_hide_idle=True)
+    assert widget.isHidden()
+    assert widget.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
+    assert widget.windowFlags() & Qt.WindowType.WindowTransparentForInput
+
+    widget.update_state(CircleState.LISTENING)
+    assert not widget.isHidden()
+    widget.update_state(CircleState.PROCESSING)
+    widget.start_pointer()
+    widget.finish_pointer()
+    assert widget.circle.state == CircleState.PROCESSING
+    assert not widget.isHidden()
+
+    widget.show_status("Done", duration_sec=0.02)
+    assert widget.circle.state == CircleState.RESPONDING
+    QTest.qWait(50)
+    assert widget.isHidden()
+
+    widget.show_status("Earlier answer", duration_sec=0.02)
+    widget.update_state(CircleState.LISTENING)
+    QTest.qWait(50)
+    assert widget.circle.state == CircleState.LISTENING
+    assert widget.label.isHidden()
+    assert not widget.isHidden()
+
+    widget.set_locked(True)
+    widget.update_state(CircleState.IDLE)
+    assert not widget.isHidden()
+    widget.set_locked(False)
+    assert widget.isHidden()

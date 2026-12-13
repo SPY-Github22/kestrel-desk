@@ -12,6 +12,7 @@ from __future__ import annotations
 import configparser
 import datetime
 import difflib
+import ipaddress
 import json
 import logging
 import os
@@ -20,8 +21,10 @@ import shlex
 import shutil
 import subprocess
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from src.vision.screen_locator import APP_SIGNATURES, KWinWindowProvider, ScreenLocator, ScreenQuery, WindowInfo
 
@@ -37,6 +40,19 @@ class DesktopAppEntry:
     exec_cmd: str
     generic_name: str = ""
     keywords: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SavedNetworkTarget:
+    radio: str
+    identifier: str
+    name: str
+    ssid: str = ""
+
+
+_WIFI_TYPES = ("802-11-wireless", "wifi")
+_UUID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
+_BLUETOOTH_ADDRESS_RE = r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"
 
 
 CURATED_DESKTOP_ALIASES: Dict[str, Tuple[str, ...]] = {
@@ -178,6 +194,52 @@ def _clean_desktop_exec(exec_line: str) -> List[str]:
     return [t for t in tokens if t]
 
 
+_CHROME_SHORTCUTS = {
+    "chatgpt": "chatgpt.com",
+    "chat gpt": "chatgpt.com",
+    "chat g p t": "chatgpt.com",
+    "github": "github.com",
+    "google": "google.com",
+    "reddit": "reddit.com",
+    "wikipedia": "wikipedia.org",
+    "youtube": "youtube.com",
+    "you tube": "youtube.com",
+}
+
+
+def _chrome_url(target: str) -> Optional[str]:
+    target = target.strip()
+    target = _CHROME_SHORTCUTS.get(target.casefold(), target)
+    if "://" not in target and "/" not in target:
+        target = re.sub(r"\s+dot\s+", ".", target, flags=re.IGNORECASE)
+    if not target or len(target) > 2048 or "\\" in target:
+        return None
+    if any(char.isspace() or unicodedata.category(char) in ("Cc", "Cf") for char in target):
+        return None
+    try:
+        address = target if "://" in target else f"https://{target}"
+        parts = urlsplit(address)
+        if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+            return None
+        host = parts.hostname.encode("idna").decode("ascii")
+        port = parts.port
+        if ":" in host:
+            if not re.fullmatch(r"\[[^\]]+\](?::[0-9]+)?", parts.netloc):
+                return None
+            host = f"[{ipaddress.IPv6Address(host)}]"
+        elif host != "localhost":
+            labels = host.rstrip(".").split(".")
+            if len(labels) < 2 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
+                return None
+        if parts.netloc.endswith(":") or port == 0:
+            return None
+    except (ValueError, UnicodeError):
+        return None
+
+    authority = host if port is None else f"{host}:{port}"
+    return urlunsplit((parts.scheme, authority, parts.path, parts.query, parts.fragment))
+
+
 class SystemController:
     """Executes deterministic desktop, app launch, window, and hardware commands."""
 
@@ -304,6 +366,22 @@ class SystemController:
                 logger.debug("PATH launch failed for %s: %s", resolved_bin, exc)
 
         return False, f"I couldn't find an installed app called {app_query}."
+
+    def open_in_chrome(self, target: str) -> Tuple[bool, str]:
+        """Launch a validated browser URL through Google Chrome."""
+        url = _chrome_url(target)
+        if url is None:
+            return False, "Please specify a website name, domain, or HTTP(S) URL."
+
+        chrome = shutil.which("google-chrome-stable") or shutil.which("google-chrome")
+        if not chrome:
+            return False, "Google Chrome is not installed."
+        try:
+            self._popen([chrome, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            return False, "Could not open Google Chrome."
+
+        return True, f"Opening {urlsplit(url).hostname} in Chrome."
 
     def open_app_instances(
         self,
@@ -695,6 +773,191 @@ callDBus("{self._provider.dbus_service}", "{self._provider.DBUS_PATH}", "", "rep
         if rc == 0:
             return True, "Locking your screen."
         return False, "Could not lock the screen."
+
+    @staticmethod
+    def _run_hardware_command(args: List[str], *, timeout: float = 3.0) -> Tuple[bool, str]:
+        """Use fixed argv, normalized output, and a bounded wait for desktop tools."""
+        try:
+            result = subprocess.run(
+                args, env={**os.environ, "LC_ALL": "C"}, stdin=subprocess.DEVNULL, capture_output=True,
+                encoding="utf-8", errors="replace", timeout=timeout, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False, ""
+        return result.returncode == 0, result.stdout.strip()
+
+    def system_volume(self, operation: str, percent: Optional[int] = None) -> Tuple[bool, str]:
+        """Read or adjust the default PipeWire output, independently of the player."""
+        sink = "@DEFAULT_AUDIO_SINK@"
+        mute_arg = {"mute": "1", "unmute": "0", "toggle": "toggle"}.get(operation)
+        if mute_arg is not None:
+            ok, _ = self._run_hardware_command(["wpctl", "set-mute", sink, mute_arg])
+            if not ok:
+                return False, "Could not change system audio mute."
+        elif operation in ("set", "up", "down") and percent is not None:
+            amount = max(0, min(100, percent))
+            suffix = {"set": "", "up": "+", "down": "-"}[operation]
+            ok, _ = self._run_hardware_command(["wpctl", "set-volume", "--limit", "1.0", sink, f"{amount}%{suffix}"])
+            if not ok:
+                return False, "Could not change system volume."
+        elif operation != "status":
+            return False, "Please specify a system volume from 0 to 100 percent."
+
+        ok, output = self._run_hardware_command(["wpctl", "get-volume", sink])
+        volume = re.fullmatch(r"Volume: (\d+(?:\.\d+)?)( \[MUTED\])?", output)
+        if not ok or not volume:
+            return False, "Could not read the system volume."
+        suffix = " and muted" if volume.group(2) else ""
+        return True, f"System volume is {round(float(volume.group(1)) * 100)} percent{suffix}."
+
+    def microphone_mute(self, operation: str) -> Tuple[bool, str]:
+        """Read or change mute on the default PipeWire input."""
+        source = "@DEFAULT_AUDIO_SOURCE@"
+        mute_arg = {"mute": "1", "unmute": "0", "toggle": "toggle"}.get(operation)
+        if mute_arg is not None:
+            ok, _ = self._run_hardware_command(["wpctl", "set-mute", source, mute_arg])
+            if not ok:
+                return False, "Could not change microphone mute."
+        elif operation != "status":
+            return False, "I didn't recognize that microphone command."
+
+        ok, output = self._run_hardware_command(["wpctl", "get-volume", source])
+        if not ok or not re.fullmatch(r"Volume: \d+(?:\.\d+)?(?: \[MUTED\])?", output):
+            return False, "Could not read microphone mute status."
+        muted = output.endswith("[MUTED]")
+        return True, "The microphone is muted." if muted else "The microphone is unmuted."
+
+    def radio_power(self, radio: str) -> Tuple[Optional[bool], str]:
+        """Read NetworkManager Wi-Fi or the default BlueZ adapter's power state."""
+        if radio == "wifi":
+            ok, output = self._run_hardware_command(["nmcli", "radio", "wifi"])
+            state = {"enabled": True, "disabled": False}.get(output) if ok else None
+            label = "Wi-Fi"
+        elif radio == "bluetooth":
+            ok, output = self._run_hardware_command(["bluetoothctl", "show"])
+            powered = re.search(r"^\s*Powered:\s*(yes|no)\s*$", output, re.MULTILINE)
+            state = powered.group(1) == "yes" if ok and powered else None
+            label = "Bluetooth"
+        else:
+            return None, "Unknown radio."
+
+        if state is None:
+            return None, f"Could not read {label} status."
+        return state, f"{label} is {'on' if state else 'off'}."
+
+    def set_radio_power(self, radio: str, enable: bool) -> Tuple[bool, str]:
+        """Apply an explicitly confirmed power setting and verify the result."""
+        mode = "on" if enable else "off"
+        if radio == "wifi":
+            ok, _ = self._run_hardware_command(["nmcli", "radio", "wifi", mode])
+            label = "Wi-Fi"
+        elif radio == "bluetooth":
+            ok, _ = self._run_hardware_command(["bluetoothctl", "power", mode])
+            label = "Bluetooth"
+        else:
+            return False, "Unknown radio."
+        if not ok:
+            return False, f"Could not turn {label} {mode}."
+        state, message = self.radio_power(radio)
+        if state is enable:
+            return True, message
+        return False, f"Could not verify that {label} turned {mode}."
+
+    def _wifi_profile(self, identifier: str) -> Optional[SavedNetworkTarget]:
+        if not _UUID_RE.fullmatch(identifier):
+            return None
+        ok, output = self._run_hardware_command([
+            "nmcli", "--escape", "no", "--get-values",
+            "connection.type,connection.id,802-11-wireless.ssid", "connection", "show", "uuid", identifier,
+        ])
+        fields = output.splitlines()
+        if not ok or len(fields) != 3 or fields[0] not in _WIFI_TYPES:
+            return None
+        _, name, ssid = fields
+        if not name or not name.isprintable() or not ssid or not ssid.isprintable():
+            return None
+        return SavedNetworkTarget("wifi", identifier, name, ssid)
+
+    def find_saved_network(self, radio: str, query: str) -> Tuple[Optional[SavedNetworkTarget], str]:
+        """Resolve a saved profile or paired device to an unambiguous identifier."""
+        candidates = []
+        if radio == "wifi":
+            label = "saved Wi-Fi profile"
+            ok, output = self._run_hardware_command([
+                "nmcli", "--terse", "--escape", "yes", "--fields", "UUID,TYPE,NAME", "connection", "show",
+            ])
+            for line in output.splitlines():
+                fields = line.split(":", 2)
+                if len(fields) == 3 and _UUID_RE.fullmatch(fields[0]) and fields[1] in _WIFI_TYPES:
+                    name = re.sub(r"\\([:\\])", r"\1", fields[2])
+                    candidates.append(SavedNetworkTarget(radio, fields[0], name))
+        elif radio == "bluetooth":
+            label = "paired Bluetooth device"
+            ok, output = self._run_hardware_command(["bluetoothctl", "devices", "Paired"])
+            for line in output.splitlines():
+                match = re.fullmatch(rf"Device ({_BLUETOOTH_ADDRESS_RE}) (.+)", line)
+                if match:
+                    candidates.append(SavedNetworkTarget(radio, match.group(1).upper(), match.group(2)))
+        else:
+            return None, "Unknown connection type."
+
+        if not ok:
+            return None, f"Could not list {label}s."
+        candidates = [target for target in candidates if target.name and target.name.isprintable()]
+        query = query.strip()
+        exact = [target for target in candidates if query in (target.name, target.identifier)]
+        normalized = re.sub(r"[\W_]+", " ", query.casefold()).strip()
+        matches = exact or [
+            target for target in candidates if normalized and (
+                normalized == re.sub(r"[\W_]+", " ", target.name.casefold()).strip()
+                or query.casefold() == target.identifier.casefold()
+            )
+        ]
+        if not matches:
+            return None, f"I couldn't find a {label} with that name."
+        if len(matches) > 1:
+            return None, f"More than one {label} matches. Specify a unique name or identifier."
+
+        target = matches[0]
+        if radio == "wifi":
+            profile = self._wifi_profile(target.identifier)
+            if profile is None or profile.name != target.name:
+                return None, "The saved Wi-Fi profile changed or became unavailable."
+            target = profile
+        return target, ""
+
+    def connect_saved_network(self, target: SavedNetworkTarget) -> Tuple[bool, str]:
+        """Activate a previously resolved target and verify its connection state."""
+        if target.radio == "wifi":
+            if self._wifi_profile(target.identifier) != target:
+                return False, "The saved Wi-Fi profile changed or became unavailable. Request the connection again."
+            ok, _ = self._run_hardware_command([
+                "nmcli", "--wait", "10", "connection", "up", "uuid", target.identifier,
+            ], timeout=11)
+            verified, active = self._run_hardware_command([
+                "nmcli", "--terse", "--fields", "UUID,STATE", "connection", "show", "--active",
+            ])
+            if verified and f"{target.identifier}:activated" in active.splitlines():
+                return True, f"Connected to Wi-Fi profile {target.name}."
+            label = f"Wi-Fi profile {target.name}"
+        elif target.radio == "bluetooth" and re.fullmatch(_BLUETOOTH_ADDRESS_RE, target.identifier):
+            info = ["bluetoothctl", "info", target.identifier]
+            readable, output = self._run_hardware_command(info)
+            if not readable or not re.search(r"^\s*Paired:\s*yes\s*$", output, re.MULTILINE):
+                return False, "The Bluetooth device is no longer paired or available."
+            ok, _ = self._run_hardware_command([
+                "bluetoothctl", "--timeout", "10", "connect", target.identifier,
+            ], timeout=11)
+            verified, output = self._run_hardware_command(info)
+            if verified and re.search(r"^\s*Connected:\s*yes\s*$", output, re.MULTILINE):
+                return True, f"Connected to Bluetooth device {target.name}."
+            label = f"Bluetooth device {target.name}"
+        else:
+            return False, "Unknown connection type."
+
+        if ok:
+            return False, f"Could not verify the connection to {label}."
+        return False, f"Could not connect to {label}."
 
     def set_power_profile(self, profile: str) -> Tuple[bool, str]:
         """Switch system power/thermal profile via `powerprofilesctl`."""

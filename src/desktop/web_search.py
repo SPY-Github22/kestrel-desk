@@ -40,6 +40,14 @@ _PRIVATE_IP_RE = re.compile(
 _CONTROL_OR_BIDI_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e]")
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 
+_CLIPBOARD_PRIVATE_RE = re.compile(
+    r"[@/\\#=]|\b(?:localhost|\d{1,3}(?:\.\d{1,3}){3})\b|"
+    r"\b(?:gh[pousr]_\w+|github_pat_\w+|sk-\S+|xox[baprs]-\S+|AKIA[A-Z0-9]{16})\b|"
+    r"\b[a-z0-9_-]{24,}\b|(?:\+?\d[\s().-]*){7,}\d",
+    re.IGNORECASE,
+)
+_PUBLIC_URL_ROOT_RE = re.compile(r"https?://([a-z0-9-]+(?:\.[a-z0-9-]+)+)/?", re.IGNORECASE)
+
 
 def is_sensitive_query(query: str) -> bool:
     """Return True if `query` looks like credentials, private paths, or sensitive PII."""
@@ -132,22 +140,42 @@ class WebSearchClient:
                 allow_redirects=False,
                 stream=True,
             )
-            if resp.status_code != 200:
-                return None
-            chunks: List[bytes] = []
-            total = 0
-            for chunk in resp.iter_content(chunk_size=16384):
-                if not chunk:
-                    continue
-                total += len(chunk)
-                if total > self.max_bytes:
-                    chunks.append(chunk[: max(0, self.max_bytes - (total - len(chunk)))])
-                    break
-                chunks.append(chunk)
-            return b"".join(chunks).decode("utf-8", errors="replace")
+            try:
+                if resp.status_code != 200:
+                    return None
+                chunks: List[bytes] = []
+                total = 0
+                for chunk in resp.iter_content(chunk_size=16384):
+                    if not chunk:
+                        continue
+                    available = self.max_bytes - total
+                    chunks.append(chunk[:available])
+                    total += len(chunk)
+                    if total >= self.max_bytes:
+                        break
+                return b"".join(chunks).decode("utf-8", errors="replace")
+            finally:
+                resp.close()
         except Exception as exc:
-            logger.debug("Read-only web fetch failed (%s): %s", url, exc)
+            logger.debug("Read-only web fetch failed (%s): %s", url, type(exc).__name__)
             return None
+
+    def answer_clipboard_query(self, text: str) -> Tuple[bool, str]:
+        """Search short copied text after checking the entire clipboard payload."""
+        query = text.strip()
+        public_url = _PUBLIC_URL_ROOT_RE.fullmatch(query)
+        if public_url:
+            query = public_url.group(1)
+        if (
+            len(query) > 240
+            or _CONTROL_OR_BIDI_RE.search(query)
+            or _CLIPBOARD_PRIVATE_RE.search(query)
+            or re.search(r"(?i)\.(?:local|localhost|internal)(?:\s|$)", query)
+            or is_sensitive_query(query)
+        ):
+            return False, "I blocked the clipboard lookup. Copy a short search phrase without private data."
+        ok, answer = self.answer_query(query)
+        return (True, answer) if ok else (False, "I couldn't find an answer for the clipboard text.")
 
     def answer_query(self, query: str) -> Tuple[bool, str]:
         """Search DuckDuckGo safely for `query` and return `(found, spoken_answer)`."""

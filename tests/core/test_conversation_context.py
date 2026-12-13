@@ -70,6 +70,20 @@ def test_topic_shift_followup_preserves_prior_action():
     assert ctx.resolve_text("same for chrome please") == "where to close chrome"
 
 
+def test_chrome_followups_reuse_a_recent_site_independently_of_the_active_app():
+    clock = _FakeClock()
+    ctx = ConversationContext(ttl_sec=90.0, clock=clock)
+    site = "https://example.com/Case?Topic=that"
+    ctx.record_turn("open site", "OPEN_IN_CHROME", app="chrome", target_action="open", query=site)
+    assert ctx.resolve_text("what about GitHub?") == "open GitHub in chrome"
+    assert ctx.resolve_text("what about battery?") == "what about battery?"
+    clock.advance(45.0)
+    ctx.record_turn("open firefox", "OPEN_APP", app="firefox", target_action="open")
+    assert ctx.resolve_text("Alexa, open it in Chrome") == f"open {site} in chrome"
+    clock.advance(46.0)
+    assert ctx.resolve_text("open it in Chrome") == "open it in Chrome"
+
+
 def test_click_there_uses_last_target_point():
     clock = _FakeClock()
     ctx = ConversationContext(ttl_sec=90.0, clock=clock)
