@@ -64,6 +64,8 @@ Browser tab operations use Chrome or Chromium's native accessibility tree. For a
 - “Open Gmail”, “Open Google Calendar”, and “Open Google Meet” launch their websites in Chrome. Direct shortcuts also cover Drive, Docs, Sheets, LinkedIn, Notion, WhatsApp Web, Discord, Amazon, and Stack Overflow.
 - Copy a Meet code or link, then say “Open Google Meet, paste copied code and join the meeting after turning off mic and cam”. Alexa checks the active Meet page, opens the lobby, and verifies both devices are off before joining. “Join the meeting” on its own asks for confirmation. [Google Meet screen-reader controls](https://support.google.com/meet/answer/15738543)
 
+Alexa reads back a target before acting on requests such as “click it”, “open that link”, or “join it”. Say “yes” or “cancel”, or use `alexa yes` or `alexa cancel`. If several reminders, Chrome tabs, or windows match, reply with the title, the time, or “the first one”. Giving the exact number of a reminder cancels it immediately.
+
 ### Owner-only voice commands
 
 Save the [WeSpeaker ResNet34 ONNX model](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34/blob/main/voxceleb_resnet34.onnx) as `models/speaker_embed.onnx`. Its SHA-256 is `9fea6516d7ad6bf0a76c7689f5a49b65d330fad6dde96c91bb4435ffbfe056a1`. The speaker feature uses `onnxruntime`, `numpy`, `scipy`, and `sounddevice` from the Alexa virtual environment.

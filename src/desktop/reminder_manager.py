@@ -6,12 +6,13 @@ from datetime import date, datetime, timedelta, tzinfo
 import logging
 import os
 import re
+from difflib import SequenceMatcher
 import threading
 import time
 from typing import Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from src.core.memory_store import MemoryStore
+from src.core.memory_store import MemoryStore, ReminderEntry
 from src.core.phrase_matcher import parse_duration_seconds
 
 logger = logging.getLogger(__name__)
@@ -105,7 +106,7 @@ class ReminderManager:
     def _format(self, stamp: float) -> str:
         return datetime.fromtimestamp(stamp, self._timezone).strftime("%A, %B %-d at %-I:%M %p %Z").strip()
 
-    def schedule(self, request: str) -> tuple[bool, str]:
+    def schedule(self, request: str, *, on_added: Callable[[int], None] | None = None) -> tuple[bool, str]:
         match = re.fullmatch(r"(.+?)\s+to\s+(.+)", request.strip(), re.DOTALL | re.IGNORECASE)
         if not match:
             return False, "Say when and what to remember, for example remind me in 20 minutes to check the build."
@@ -121,6 +122,8 @@ class ReminderManager:
         entry = self._store.add_reminder(label, due, created_at=now)
         if entry is None:
             return False, "You have 50 pending reminders. Cancel one before adding another."
+        if on_added:
+            on_added(entry.id)
         return True, f"Reminder {entry.id} set for {self._format(due)} to {entry.label}."
 
     def list_pending(self) -> tuple[bool, str]:
@@ -131,6 +134,56 @@ class ReminderManager:
 
     def cancel(self, target: str) -> tuple[bool, str]:
         return self._store.cancel_reminder(target)
+
+    def cancellation_matches(self, target: str) -> tuple[bool, tuple[ReminderEntry, ...]]:
+        """Prefer exact matches and offer nearby labels for confirmation."""
+        query = " ".join(target.casefold().split()).rstrip(".?!")
+        if not query:
+            return False, ()
+        entries = self._store.list_pending_reminders()
+        if re.fullmatch(r"#?[0-9]+", query):
+            key = query.lstrip("#").lstrip("0")
+            return True, tuple(entry for entry in entries if str(entry.id) == key)
+        exact = tuple(entry for entry in entries if entry.label.casefold().rstrip(".?!") == query)
+        if exact:
+            return True, exact
+
+        words = set(re.findall(r"\w+", query))
+        if len(query) < 2:
+            return False, ()
+        approximate = []
+        for entry in entries:
+            label = " ".join(re.findall(r"\w+", entry.label.casefold()))
+            if words and (words <= set(label.split()) or SequenceMatcher(None, query, label).ratio() >= 0.72):
+                approximate.append(entry)
+        return False, tuple(approximate)
+
+    def cancellation_label(self, entry: ReminderEntry) -> str:
+        due = datetime.fromtimestamp(entry.due_at, self._timezone)
+        today = datetime.fromtimestamp(self._clock(), self._timezone).date()
+        if due.date() == today:
+            day = "today's"
+        elif due.date() == today + timedelta(days=1):
+            day = "tomorrow's"
+        else:
+            day = due.strftime("%A, %B %-d") + "'s"
+        return f"{day} {due.strftime('%-I:%M %p')} reminder to {entry.label}"
+
+    def cancellation_choices(self, entries: tuple[ReminderEntry, ...]) -> list[tuple[str, tuple[str, ...]]]:
+        dates = [datetime.fromtimestamp(entry.due_at, self._timezone) for entry in entries]
+        same_day = len({due.date() for due in dates}) == 1
+        same_label = len({entry.label.casefold() for entry in entries}) == 1
+        labels = []
+        for entry, due in zip(entries, dates):
+            clock = due.strftime("%-I:%M %p")
+            display = f"{clock} reminder" if same_day else due.strftime("%A, %B %-d at %-I:%M %p") + " reminder"
+            if not same_label:
+                display += f" to {entry.label}"
+            labels.append((display, (display, clock, f"{clock} reminder", f"reminder {entry.id}", entry.label)))
+        return [
+            (f"{display}, number {entry.id}" if sum(other == display for other, _ in labels) > 1 else display, aliases)
+            for entry, (display, aliases) in zip(entries, labels)
+        ]
 
     def check_due(self, *, startup: bool = False) -> None:
         now = self._clock()

@@ -31,7 +31,8 @@ from PyQt6.QtWidgets import QApplication
 from src.ui.circle_widget import AlexaLockscreenWidget, CircleState
 from src.core.command_router import CommandRouter
 from src.core.conversation_context import ConversationContext
-from src.desktop.browser_controller import BrowserTabController
+from src.core.browser_commands import BrowserTabCommand
+from src.desktop.browser_controller import BrowserResult, BrowserTabController
 from src.desktop.desktop_controller import DesktopController, format_clipboard_readout
 from src.desktop.linux_platform_adapter import LinuxPlatformAdapter
 from src.desktop.meet_controller import MeetController, MeetSequence
@@ -48,8 +49,9 @@ from src.core.ipc_server import AlexaIPCServer
 from src.core.memory_store import MemoryStore
 from src.core.note_formatter import note_command
 from src.core.phrase_matcher import parse_duration_seconds
+from src.core.readback import choice_index, format_choices, format_readback, looks_like_choice
 from src.core.web_targets import assess_url_safety, chrome_url, context_web_url, extract_first_url, peek_url_redirects
-from src.vision.screen_locator import ScreenLocator, is_risky_target
+from src.vision.screen_locator import ScreenLocator, WindowInfo, is_risky_target, window_at_point
 from src.vision.screen_reader import ScreenContextMonitor, ScreenReader, ScreenSnapshot
 from src.ui.screen_pointer_overlay import ScreenPointerOverlay
 from src.voice.song_recognizer import SongRecognizer
@@ -78,6 +80,13 @@ class PendingConfirmation:
 
 
 @dataclass
+class ClarificationChoice:
+    label: str
+    aliases: Tuple[str, ...]
+    callback: Callable[[], Tuple[bool, str]]
+
+
+@dataclass
 class PendingClarification:
     """Rare missing-slot question asked by Alexa (12s TTL)."""
 
@@ -86,6 +95,7 @@ class PendingClarification:
     template: str
     expires_at: float
     screen_snapshot: Optional[ScreenSnapshot] = None
+    choices: Tuple[ClarificationChoice, ...] = ()
 
 
 class MiniAlexaDaemon:
@@ -364,7 +374,7 @@ class MiniAlexaDaemon:
         conf_res = self._try_consume_confirmation(raw_transcript, speak=True)
         if conf_res is not None:
             return conf_res[0]
-        clar_res = self._try_consume_clarification(raw_transcript, speak=True)
+        clar_res = self._try_consume_clarification(raw_transcript, speak=True, arm_voice=True)
         if clar_res is not None:
             return clar_res[0]
 
@@ -384,11 +394,11 @@ class MiniAlexaDaemon:
                 logger.info("Expanding saved routine '%s' -> '%s'", routine.trigger, routine.command_chain)
                 return self.process_command(routine.command_chain, _routine_depth=_routine_depth + 1)
 
-        resolved_full = self.context.resolve_text(raw_transcript)
+        resolved_full = self._resolve_command_text(raw_transcript)
         clar_early = self._maybe_ask_clarification(resolved_full, speak=True, arm_voice=True)
         if clar_early is not None:
             return True
-        clauses = self.parser.split_chained_commands(resolved_full)
+        clauses = self._command_clauses(raw_transcript, resolved_full)
         if len(clauses) > 1:
             self._run_chained_voice_commands(clauses, _routine_depth=_routine_depth)
             return True
@@ -597,7 +607,7 @@ class MiniAlexaDaemon:
         else:
             handled = self._dispatch_desktop_and_system_intent(
                 parsed,
-                resolved_full,
+                raw_transcript,
                 speak_default=True,
                 arm_voice_confirm=True,
             )
@@ -616,6 +626,7 @@ class MiniAlexaDaemon:
             IntentType.OPEN_NOTEPAD,
             IntentType.OPEN_APP,
             IntentType.OPEN_IN_CHROME,
+            IntentType.OPEN_CONTEXT_LINK,
             IntentType.BROWSER_TAB,
             IntentType.WINDOW_ACTION,
             IntentType.FIND_ON_SCREEN,
@@ -645,7 +656,10 @@ class MiniAlexaDaemon:
         ctx_click = self.context.resolve_click_target(raw_command)
         if ctx_click is not None:
             ok_click, status_msg = self._execute_context_click(ctx_click, speak=True, arm_voice_confirm=False)
-            return {"status": "ok", "ok": ok_click, "message": status_msg, "intent": "CLICK_ON_SCREEN", "track": None}
+            return {
+                "status": "ok", "ok": ok_click, "message": status_msg, "intent": "CLICK_ON_SCREEN", "track": None,
+                "confirmation_required": self._pending_confirmation is not None,
+            }
         if self.context.is_anaphoric_click(raw_command):
             msg = "I don't have an active screen target highlighted right now. Ask me to find it first."
             self._notify(msg, CircleState.IDLE, speak=True)
@@ -657,18 +671,18 @@ class MiniAlexaDaemon:
                 logger.info("Expanding saved routine '%s' -> '%s'", routine.trigger, routine.command_chain)
                 return self.execute_terminal_command(routine.command_chain, _routine_depth=_routine_depth + 1)
 
-        resolved_full = self.context.resolve_text(raw_command)
+        resolved_full = self._resolve_command_text(raw_command)
         clar_early = self._maybe_ask_clarification(resolved_full, speak=True, arm_voice=False)
         if clar_early is not None:
             return {"status": "ok", "ok": True, "message": clar_early, "intent": "CLARIFICATION", "track": None}
-        clauses = self.parser.split_chained_commands(resolved_full)
+        clauses = self._command_clauses(raw_command, resolved_full)
         if len(clauses) > 1:
             with self._chain_scope(clauses):
                 last_msg = ""
                 last_intent = "MULTI_STEP"
                 for idx, clause in enumerate(clauses):
-                    clause_resolved = self.context.resolve_text(clause) if idx > 0 else clause
-                    res = self.execute_terminal_command(clause_resolved, _routine_depth=_routine_depth)
+                    clause_resolved = self._resolve_command_text(clause)
+                    res = self.execute_terminal_command(clause, _routine_depth=_routine_depth)
                     last_msg = res.get("message", last_msg)
                     last_intent = res.get("intent", last_intent)
                     if self._pending_confirmation is not None or self._pending_clarification is not None:
@@ -845,7 +859,7 @@ class MiniAlexaDaemon:
         else:
             handled = self._dispatch_desktop_and_system_intent(
                 parsed,
-                resolved_full,
+                raw_command,
                 speak_default=True,
                 arm_voice_confirm=False,
             )
@@ -864,6 +878,7 @@ class MiniAlexaDaemon:
             IntentType.OPEN_NOTEPAD,
             IntentType.OPEN_APP,
             IntentType.OPEN_IN_CHROME,
+            IntentType.OPEN_CONTEXT_LINK,
             IntentType.BROWSER_TAB,
             IntentType.WINDOW_ACTION,
             IntentType.FIND_ON_SCREEN,
@@ -1030,6 +1045,17 @@ class MiniAlexaDaemon:
         url = chrome_url(query or "")
         return bool(url and urlsplit(url).hostname == "meet.google.com")
 
+    def _resolve_command_text(self, text: str) -> str:
+        if self.context.is_chrome_reference(text):
+            return text.strip()
+        return self.context.resolve_text(text)
+
+    def _command_clauses(self, raw: str, resolved: str) -> List[str]:
+        clauses = self.parser.split_chained_commands(raw)
+        if len(clauses) > 1 or raw.strip() == resolved:
+            return clauses
+        return self.parser.split_chained_commands(resolved)
+
     @contextmanager
     def _chain_scope(self, clauses: list[str]):
         """Keep a meeting sequence local to the voice or IPC command that started it."""
@@ -1052,8 +1078,8 @@ class MiniAlexaDaemon:
         """Execute multi-clause spoken instructions sequentially, pausing on confirmation or failure."""
         with self._chain_scope(clauses):
             for idx, clause in enumerate(clauses):
-                clause_resolved = self.context.resolve_text(clause) if idx > 0 else clause
-                ok = self.process_command(clause_resolved, _routine_depth=_routine_depth)
+                clause_resolved = self._resolve_command_text(clause)
+                ok = self.process_command(clause, _routine_depth=_routine_depth)
                 if not ok or self._pending_confirmation is not None or self._pending_clarification is not None:
                     break
                 if idx + 1 < len(clauses):
@@ -1069,10 +1095,16 @@ class MiniAlexaDaemon:
         with self._confirmation_lock:
             pending = self._pending_confirmation
             self._pending_confirmation = None
-        if pending is None or time.monotonic() > pending.expires_at:
+        if pending is None:
             return None
 
         verdict = parse_confirmation_reply(raw_text)
+        if time.monotonic() > pending.expires_at:
+            if verdict is None and self.parser.normalize(raw_text) != pending.affirmative:
+                return None
+            msg = "That confirmation expired. Ask me again."
+            self._notify(msg, CircleState.IDLE, speak=speak, local_only=pending.local_only)
+            return False, msg
         if pending.affirmative and verdict is not False:
             if self.parser.normalize(raw_text) == pending.affirmative:
                 verdict = True
@@ -1093,6 +1125,7 @@ class MiniAlexaDaemon:
     def _arm_clarification(
         self, kind: str, prompt_msg: str, template: str, speak: bool, arm_voice: bool, *,
         screen_snapshot: Optional[ScreenSnapshot] = None,
+        choices: Tuple[ClarificationChoice, ...] = (),
     ) -> str:
         """Store a rare missing-slot clarification question for 12s and optionally re-arm mic."""
         pending = PendingClarification(
@@ -1101,10 +1134,12 @@ class MiniAlexaDaemon:
             template=template,
             expires_at=time.monotonic() + 12.0,
             screen_snapshot=screen_snapshot,
+            choices=choices,
         )
-        self._pending_clarification = pending
-        local_only = screen_snapshot is not None
-        self._notify(prompt_msg, CircleState.RESPONDING, speak=speak, local_only=local_only)
+        with self._confirmation_lock:
+            self._pending_clarification = pending
+        local_only = screen_snapshot is not None or bool(choices)
+        self._notify(prompt_msg, CircleState.RESPONDING, speak=speak, local_only=local_only, duration=12.0)
         if arm_voice:
             def _rearm() -> None:
                 time.sleep(1.1)
@@ -1117,6 +1152,10 @@ class MiniAlexaDaemon:
             threading.Thread(target=_rearm, daemon=True).start()
         return prompt_msg
 
+    def _ask_choices(self, question: str, choices: Tuple[ClarificationChoice, ...], speak: bool, arm_voice: bool) -> str:
+        prompt = format_choices(question, [choice.label for choice in choices])
+        return self._arm_clarification("choice", prompt, "", speak, arm_voice, choices=choices)
+
     def _maybe_ask_clarification(self, raw_text: str, speak: bool, arm_voice: bool) -> Optional[str]:
         """Ask a concise follow-up question in rare cases where a single required slot is missing."""
         norm = self.parser.normalize(raw_text)
@@ -1126,23 +1165,46 @@ class MiniAlexaDaemon:
             return self._arm_clarification("timer_duration", "For how long?", "set timer for {slot}", speak, arm_voice)
         return None
 
-    def _try_consume_clarification(self, raw_text: str, speak: bool = True) -> Optional[Tuple[bool, str]]:
+    def _try_consume_clarification(
+        self, raw_text: str, speak: bool = True, arm_voice: bool = False,
+    ) -> Optional[Tuple[bool, str]]:
         """Consume user reply to a pending clarification question, or clear if unrelated."""
-        pending = self._pending_clarification
+        with self._confirmation_lock:
+            pending = self._pending_clarification
+            self._pending_clarification = None
         if pending is None:
             return None
+        verdict = parse_confirmation_reply(raw_text)
+        reply = self.parser.normalize(raw_text)
+        aliases = [choice.aliases for choice in pending.choices]
+        index = choice_index(reply, aliases)
+        is_choice_reply = bool(aliases) and looks_like_choice(reply, aliases)
         if time.monotonic() > pending.expires_at:
-            self._pending_clarification = None
+            if pending.choices and (is_choice_reply or verdict is not None):
+                msg = "That choice expired. Ask me again."
+                self._notify(msg, CircleState.IDLE, speak=speak, local_only=True)
+                return False, msg
             return None
 
-        if parse_confirmation_reply(raw_text) is False:
-            self._pending_clarification = None
+        if verdict is False:
             msg = "Cancelled."
             self._notify(msg, CircleState.IDLE, speak=speak)
             return False, msg
 
+        if pending.choices:
+            if index is None:
+                if verdict is True or is_choice_reply:
+                    with self._confirmation_lock:
+                        if self._pending_clarification is None:
+                            self._pending_clarification = pending
+                    self._notify(pending.prompt, CircleState.RESPONDING, speak=speak, local_only=True)
+                    return True, pending.prompt
+                return None
+            ok, msg = pending.choices[index].callback()
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
+            return ok, msg
+
         if pending.screen_snapshot is not None:
-            self._pending_clarification = None
             if self._is_screen_locked():
                 return False, "Unlock the screen first to continue reading it."
             normalized = self.parser.normalize(raw_text)
@@ -1167,7 +1229,6 @@ class MiniAlexaDaemon:
         if pending.kind == "timer_duration":
             secs = parse_duration_seconds(raw_text)
             if secs:
-                self._pending_clarification = None
                 ok, msg, _ = self.timers.set_timer(secs)
                 self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak)
                 return ok, msg
@@ -1175,12 +1236,8 @@ class MiniAlexaDaemon:
         if pending.kind == "window_app":
             clean_app = self.parser.normalize(raw_text)
             if clean_app and len(clean_app.split()) <= 3 and self.parser.parse(raw_text, allow_song_fallback=False).intent == IntentType.UNKNOWN:
-                self._pending_clarification = None
-                ok, msg = self.system.window_action(pending.template, clean_app)
-                self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak)
-                return ok, msg
+                return self._handle_window_action(pending.template, clean_app, raw_text, speak, arm_voice)
 
-        self._pending_clarification = None
         return None
 
     def _arm_confirmation(
@@ -1203,7 +1260,7 @@ class MiniAlexaDaemon:
         )
         with self._confirmation_lock:
             self._pending_confirmation = pending
-        self._notify(prompt_msg, CircleState.RESPONDING, speak=speak, local_only=local_only)
+        self._notify(prompt_msg, CircleState.RESPONDING, speak=speak, local_only=local_only, duration=10.0)
         if arm_voice:
             def _rearm() -> None:
                 time.sleep(1.3)
@@ -1222,7 +1279,7 @@ class MiniAlexaDaemon:
         speak: bool,
         arm_voice_confirm: bool,
     ) -> Tuple[bool, str]:
-        """Click the previously highlighted point after checking destructive risk."""
+        """Read back a contextual click and bind it to the highlighted control."""
         tx, ty = ctx_click["point"]
         label = ctx_click["label"]
         action = ctx_click["action"]
@@ -1235,23 +1292,178 @@ class MiniAlexaDaemon:
                 target_window_id=ctx_click.get("window_id") or "",
             )
 
-        if is_risky_target(action, label=label, raw_query=label):
-            msg = self._arm_confirmation(
-                f"Confirm clicking {label}?",
-                lambda: self._perform_click_action(tx, ty, label),
-                speak=speak,
-                arm_voice=arm_voice_confirm,
-            )
-            return True, msg
+        return True, self._arm_confirmation(
+            format_readback(f"click {label}"),
+            lambda: self._click_verified_target(
+                ctx_click["query"], tx, ty, label, action, ctx_click.get("window_id") or "",
+            ),
+            speak=speak,
+            arm_voice=arm_voice_confirm,
+            local_only=True,
+        )
 
-        time.sleep(0.32)
-        ok, msg = self._perform_click_action(tx, ty, label)
-        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak)
-        return ok, msg
+    def _click_verified_target(
+        self, query: str, x: int, y: int, label: str, action: str, window_id: str,
+    ) -> Tuple[bool, str]:
+        if self._is_screen_locked():
+            return False, "Unlock the screen to click the control."
+        location = self.screen_locator.locate(query, bring_to_front=False)
+        current_id = location.window.internal_id if location.window else ""
+        if (
+            not location.found or current_id != window_id
+            or (location.x, location.y, location.description, location.action) != (x, y, label, action)
+        ):
+            return False, "That screen control changed. Ask me to find it again."
+        if window_id:
+            front = window_at_point(x, y, self.screen_locator._window_lister())
+            if front is None or front.internal_id != window_id:
+                return False, "That screen control is covered or its window moved."
+        return self._perform_click_action(x, y, label)
 
     def _perform_click_action(self, x: int, y: int, label: str) -> Tuple[bool, str]:
         ok = self.desktop.click_at(x, y, button="left", clicks=1)
         return ok, f"Clicked {label}." if ok else f"Could not click {label}."
+
+    def _apply_browser_result(self, command: BrowserTabCommand, result: BrowserResult, raw_text: str) -> Tuple[bool, str]:
+        if result.location is not None and self.pointer_overlay is not None:
+            location = result.location
+            self.pointer_overlay.point_to(
+                self._get_alexa_emblem_origin(), (location.x, location.y),
+                label=location.description, target_window_id=location.window.internal_id if location.window else "",
+            )
+        if result.ok and command.action in ("switch", "current", "new"):
+            self.context.record_turn(raw_text, IntentType.BROWSER_TAB.name, app="chrome", target_action="chrome_tab")
+        return result.ok, result.message
+
+    def _handle_browser_tab(
+        self, command: BrowserTabCommand, raw_text: str, speak: bool, arm_voice: bool,
+    ) -> Tuple[bool, str]:
+        self.context.clear_screen_target()
+        result = self.browser_tabs.execute(command)
+        if result.close_request is not None:
+            request = result.close_request
+            return True, self._arm_confirmation(
+                result.message,
+                lambda: self.browser_tabs.confirm_close(request, from_terminal=not arm_voice),
+                speak, arm_voice, local_only=True,
+            )
+        if result.choices:
+            def choose(choice) -> Tuple[bool, str]:
+                selected = self.browser_tabs.choose(command, choice, from_terminal=not arm_voice)
+                return self._apply_browser_result(command, selected, raw_text)
+
+            choices = tuple(
+                ClarificationChoice(
+                    f"{choice.title or 'untitled'} tab"
+                    + (f", tab number {choice.position}" if sum(item.title == choice.title for item in result.choices) > 1 else ""),
+                    (choice.title, f"{choice.title} tab", f"tab number {choice.position}"),
+                    lambda choice=choice: choose(choice),
+                )
+                for choice in result.choices
+            )
+            question = "Which tab should I point out?" if command.guide else (
+                "Which Chrome tab should I close?" if command.action == "close" else "Which Chrome tab should I switch to?"
+            )
+            return True, self._ask_choices(question, choices, speak, arm_voice)
+        ok, msg = self._apply_browser_result(command, result, raw_text)
+        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
+        return ok, msg
+
+    def _handle_window_action(self, action: str, app: str, raw_text: str, speak: bool, arm_voice: bool) -> Tuple[bool, str]:
+        snapshot = self.context.get_snapshot()
+        target_app = app or snapshot.get("active_app")
+        window_id = None
+        normalized = self.parser.normalize(raw_text)
+        if app == "previous window":
+            target_app = None
+            self.screen_reader.record_window_change()
+            ids = list(dict.fromkeys(snap.window_id for snap in reversed(self.screen_reader.recent_snapshots()) if snap.window_id))
+            if len(ids) < 2:
+                msg = "I couldn't verify the previous window."
+                self._notify(msg, CircleState.IDLE, speak=speak)
+                return False, msg
+            window_id = ids[1]
+        elif action == "close" and re.fullmatch(r"(?:close|shut|exit) (?:it|that(?: window)?|the same window)", normalized):
+            window_id = snapshot.get("active_window_id")
+            target_app = snapshot.get("active_app")
+            if not window_id and not target_app:
+                msg = "Which window should I close?"
+                return True, self._arm_clarification("window_app", msg, action, speak, arm_voice)
+        elif action == "close" and normalized in ("close this window", "close the current window"):
+            target_app = None
+        if not target_app and action in ("minimize", "maximize", "restore", "focus", "snap_left", "snap_right"):
+            return True, self._arm_clarification("window_app", "Which app or window?", action, speak, arm_voice)
+
+        candidates = tuple(self.system.window_candidates(target_app, window_id=window_id))
+        verb = "switch to" if action == "focus" else action.replace("_", " ")
+
+        def title(window: WindowInfo) -> str:
+            return window.caption[:100] or window.resource_class or target_app or "untitled window"
+
+        def apply(window: WindowInfo) -> Tuple[bool, str]:
+            if self._is_screen_locked():
+                return False, "Unlock the screen first to control that window."
+            ok, msg = self.system.act_on_window(action, window)
+            if ok:
+                self.context.record_turn(
+                    raw_text, IntentType.WINDOW_ACTION.name, app=target_app or window.resource_class,
+                    window_id=window.internal_id, target_action=action,
+                )
+            return ok, msg
+
+        if len(candidates) > 1:
+            choices = tuple(
+                ClarificationChoice(
+                    title(window) + (f", window {i}" if sum(title(w) == title(window) for w in candidates) > 1 else ""),
+                    (title(window), f"{title(window)} window", f"window {i}"),
+                    lambda window=window: apply(window),
+                )
+                for i, window in enumerate(candidates, 1)
+            )
+            return True, self._ask_choices(f"Which window should I {verb}?", choices, speak, arm_voice)
+        if action == "close":
+            if candidates:
+                window = candidates[0]
+                return True, self._arm_confirmation(
+                    format_readback(f"close the window {title(window)}"), lambda: apply(window),
+                    speak, arm_voice, local_only=True,
+                )
+            ok, msg = False, f"I couldn't verify the {target_app or 'selected'} window to close."
+        else:
+            ok, msg = self.system.window_action(action, target_app)
+            if ok:
+                self.context.record_turn(
+                    raw_text, IntentType.WINDOW_ACTION.name, app=target_app or msg.split()[-1].rstrip(".").lower(),
+                    window_id=candidates[0].internal_id if candidates else None, target_action=action,
+                )
+        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak)
+        return ok, msg
+
+    def _handle_reminder_cancel(self, target: str, speak: bool, arm_voice: bool) -> Tuple[bool, str]:
+        inferred = target in ("that reminder", "previous reminder")
+        if inferred:
+            reminder_id = self.context.recent_reminder(previous=target == "previous reminder")
+            target = str(reminder_id) if reminder_id is not None else ""
+        exact, matches = self.reminders.cancellation_matches(target)
+        if len(matches) > 1:
+            labels = self.reminders.cancellation_choices(matches)
+            choices = tuple(
+                ClarificationChoice(label, aliases, lambda entry=entry: self.reminders.cancel(str(entry.id)))
+                for entry, (label, aliases) in zip(matches, labels)
+            )
+            return True, self._ask_choices("Which reminder should I cancel?", choices, speak, arm_voice)
+        if not matches:
+            ok, msg = False, "I couldn't find that pending reminder. Give me its label or number."
+        else:
+            entry = matches[0]
+            if inferred or not exact:
+                return True, self._arm_confirmation(
+                    format_readback(f"cancel {self.reminders.cancellation_label(entry)}"),
+                    lambda: self.reminders.cancel(str(entry.id)), speak, arm_voice, local_only=True,
+                )
+            ok, msg = self.reminders.cancel(str(entry.id))
+        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
+        return ok, msg
 
     def _handle_click_on_screen(self, query: str, speak: bool, arm_voice_confirm: bool) -> Tuple[bool, str]:
         """Locate UI target, show shaky ray first, and click or request confirmation if risky."""
@@ -1284,8 +1496,10 @@ class MiniAlexaDaemon:
 
         if is_risky_target(location.action, label=location.description, raw_query=query):
             msg = self._arm_confirmation(
-                f"Confirm clicking {location.description}?",
-                lambda: self._perform_click_action(location.x, location.y, location.description),
+                format_readback(f"click {location.description}"),
+                lambda: self._click_verified_target(
+                    query, location.x, location.y, location.description, location.action, target_win_id,
+                ),
                 speak=speak,
                 arm_voice=arm_voice_confirm,
             )
@@ -1350,28 +1564,7 @@ class MiniAlexaDaemon:
             )
 
         if parsed.intent == IntentType.BROWSER_TAB and parsed.browser_tab:
-            self.context.clear_screen_target()
-            result = self.browser_tabs.execute(parsed.browser_tab)
-            if result.close_request is not None:
-                request = result.close_request
-                prompt = self._arm_confirmation(
-                    result.message,
-                    lambda: self.browser_tabs.confirm_close(request, from_terminal=not arm_voice_confirm),
-                    speak=speak_default,
-                    arm_voice=arm_voice_confirm,
-                    local_only=True,
-                )
-                return True, prompt
-            if result.location is not None and self.pointer_overlay is not None:
-                location = result.location
-                self.pointer_overlay.point_to(
-                    self._get_alexa_emblem_origin(), (location.x, location.y),
-                    label=location.description, target_window_id=location.window.internal_id if location.window else "",
-                )
-            if result.ok and parsed.browser_tab.action in ("switch", "current", "new"):
-                self.context.record_turn(raw_text, parsed.intent.name, app="chrome", target_action="chrome_tab")
-            self._notify(result.message, CircleState.RESPONDING if result.ok else CircleState.IDLE, speak=speak_default, local_only=True)
-            return result.ok, result.message
+            return self._handle_browser_tab(parsed.browser_tab, raw_text, speak_default, arm_voice_confirm)
 
         if parsed.intent == IntentType.OPEN_APP and parsed.query:
             count = parsed.value or 1
@@ -1428,45 +1621,7 @@ class MiniAlexaDaemon:
 
         if parsed.intent == IntentType.WINDOW_ACTION and parsed.query:
             action, _, app_part = parsed.query.partition(":")
-            target_app = app_part or self.context.get_snapshot().get("active_app")
-            if not target_app and action in ("minimize", "maximize", "restore", "focus", "snap_left", "snap_right"):
-                msg = self._arm_clarification(
-                    "window_app",
-                    "Which app or window?",
-                    action,
-                    speak=speak_default,
-                    arm_voice=arm_voice_confirm,
-                )
-                return True, msg
-            if action == "close":
-                # Point out the close button visually and gate destructive close behind confirmation
-                loc = self.screen_locator.locate(f"close {target_app or 'this window'}", bring_to_front=True)
-                if loc.found and self.pointer_overlay is not None:
-                    self.pointer_overlay.point_to(
-                        self._get_alexa_emblem_origin(),
-                        (loc.x, loc.y),
-                        label=loc.description,
-                        target_window_id=loc.window.internal_id if loc.window else "",
-                    )
-                label = target_app or (loc.target_app if loc.found else "this window")
-                msg = self._arm_confirmation(
-                    f"Confirm closing {label}?",
-                    lambda: self.system.window_action("close", target_app),
-                    speak=speak_default,
-                    arm_voice=arm_voice_confirm,
-                )
-                return True, msg
-
-            ok, msg = self.system.window_action(action, target_app)
-            if ok:
-                self.context.record_turn(
-                    raw_text,
-                    parsed.intent.name,
-                    app=target_app or msg.split()[-1].rstrip(".").lower(),
-                    target_action=action,
-                )
-            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
-            return ok, msg
+            return self._handle_window_action(action, app_part, raw_text, speak_default, arm_voice_confirm)
 
         if parsed.intent == IntentType.BRIGHTNESS_SET and parsed.value is not None:
             ok, msg = self.system.set_brightness_percent(parsed.value)
@@ -1580,11 +1735,11 @@ class MiniAlexaDaemon:
 
         if parsed.intent in (IntentType.REMINDER_SET, IntentType.REMINDER_LIST, IntentType.REMINDER_CANCEL):
             if parsed.intent == IntentType.REMINDER_SET:
-                ok, msg = self.reminders.schedule(parsed.query or "")
+                ok, msg = self.reminders.schedule(parsed.query or "", on_added=self.context.remember_reminder)
             elif parsed.intent == IntentType.REMINDER_LIST:
                 ok, msg = self.reminders.list_pending()
             else:
-                ok, msg = self.reminders.cancel(parsed.query or "")
+                return self._handle_reminder_cancel(parsed.query or "", speak_default, arm_voice_confirm)
             self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default, local_only=True)
             return ok, msg
 
@@ -1802,17 +1957,23 @@ class MiniAlexaDaemon:
                 readable, _ = self.desktop.read_clipboard_text()
                 ok = readable and not self._is_screen_locked() and self.desktop.paste()
                 msg = "Pasted the clipboard into the focused field." if ok else "I couldn't paste the clipboard."
-        elif parsed.query == "join":
+        elif parsed.query in ("join", "join_reference"):
             lobby = self.meet.get_lobby(sequence)
             if lobby is None:
                 ok, msg = False, "Open the Google Meet lobby in the active Chrome tab first."
-            elif sequence is not None and sequence.both_off:
+            elif parsed.query == "join" and sequence is not None and sequence.both_off:
                 ok, msg = self.meet.join(lobby)
             else:
-                return True, self._arm_confirmation(
-                    "Join the current Google Meet? Say yes to confirm.",
-                    lambda: self.meet.join(lobby), speak, arm_voice, local_only=True,
-                )
+                media = self.meet.media_states(lobby)
+                if media is None:
+                    ok, msg = False, "I couldn't verify the microphone and camera in the Google Meet lobby."
+                else:
+                    mic = "on" if media[0] else "off"
+                    camera = "on" if media[1] else "off"
+                    return True, self._arm_confirmation(
+                        format_readback(f"join the current Google Meet with your mic {mic} and camera {camera}"),
+                        lambda: self.meet.join(lobby, expected_media=media), speak, arm_voice, local_only=True,
+                    )
         else:
             ok, msg = self.meet.turn_off(parsed.query or "both_off", sequence)
         self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
@@ -1880,14 +2041,7 @@ class MiniAlexaDaemon:
         if self._is_screen_locked():
             return False, "Unlock the screen first to open a screen or QR link."
 
-        source = "either"
-        if "link on " in query:
-            source = "screen"
-        elif re.search(r"\bqr\b", query):
-            source = "qr"
-        target = self.context.recent_screen_link(qr_only=source == "qr") if source != "screen" else None
-        if not target:
-            target, _, _ = self.screen_reader.find_link(source=source)
+        target, recheck = self._context_link_target(query)
         if not target:
             msg = "I couldn't find a link or QR code to open."
             self._notify(msg, CircleState.IDLE, speak=speak, local_only=True)
@@ -1903,21 +2057,54 @@ class MiniAlexaDaemon:
         def open_link() -> Tuple[bool, str]:
             if self._is_screen_locked():
                 return False, "Unlock the screen first to open the link."
-            return self.system.open_in_chrome(url)
+            if recheck() != target:
+                return False, "That link changed or is no longer available. Ask me to find it again."
+            ok, message = self.system.open_in_chrome(url)
+            if ok:
+                self.context.record_turn(query, IntentType.OPEN_IN_CHROME.name, app="chrome", target_action="open_site", query=url)
+            return ok, message
 
         domain = urlsplit(url).hostname
+        action = f"open the {domain} link in Chrome"
         if report.verdict == "unsafe":
-            msg = f"Blocked {domain}. {report.summary()} To override, say or type ‘open unsafe link’."
+            msg = (
+                f"Blocked {domain}. {report.summary()} "
+                f"{format_readback(f'override the warning and {action}')} Say or type ‘open unsafe link’ to override."
+            )
             return False, self._arm_confirmation(
                 msg, open_link, speak, arm_voice, local_only=True, affirmative="open unsafe link",
             )
         if report.verdict == "caution":
-            msg = f"Open {domain} in Chrome? {report.summary()}"
-            return True, self._arm_confirmation(msg, open_link, speak, arm_voice, local_only=True)
+            reason = ". ".join(report.reasons) + "."
+        else:
+            reason = ""
+        return True, self._arm_confirmation(
+            format_readback(action, reason), open_link, speak, arm_voice, local_only=True,
+        )
 
-        ok, msg = open_link()
-        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
-        return ok, msg
+    def _context_link_target(self, query: str) -> Tuple[Optional[str], Callable[[], Optional[str]]]:
+        if self.context.is_chrome_reference(query):
+            def history_site():
+                site = self.context.recent_chrome_site()
+                return chrome_url(site) if site else None
+
+            return history_site(), history_site
+
+        previous = "before that" in query or "previous link" in query
+        source = "screen" if "link on " in query else "qr" if re.search(r"\bqr\b", query) else "either"
+
+        def cached():
+            return self.context.recent_screen_link(qr_only=source == "qr", previous=previous)
+
+        if source != "screen":
+            target = cached()
+            if target or previous:
+                return target, cached
+
+        def visible():
+            return self.screen_reader.find_link(source=source)[0]
+
+        return visible(), visible
 
     def _on_telemetry_alert(self, message: str) -> None:
         """Emit background telemetry alerts only while wake-word listening is active."""
@@ -1928,10 +2115,13 @@ class MiniAlexaDaemon:
             return
         self._notify(message, CircleState.RESPONDING, speak=True)
 
-    def _notify(self, message: str, state: CircleState, speak: bool = True, *, local_only: bool = False) -> None:
+    def _notify(
+        self, message: str, state: CircleState, speak: bool = True, *,
+        local_only: bool = False, duration: float = 4.0,
+    ) -> None:
         """Display transient feedback and optionally speak it."""
         logger.info("Notification: %s", message)
-        self._update_interaction(state, message, duration=4.0)
+        self._update_interaction(state, message, duration=duration)
 
         if speak and self.enable_tts and self._notes_session is None:
             self.voice_engine.mute_for(1.2)

@@ -317,7 +317,7 @@ _CONFIRM_SELF_CORRECT_YES_RE = re.compile(
 _SCREEN_MODES = {
     "pointer": r"(?:what(?:s| is) under (?:(?:my|the) )?(?:mouse(?: pointer)?|cursor|pointer)|where is (?:my|the) (?:mouse(?: pointer)?|cursor|pointer)|what am i pointing at)",
     "motion": r"(?:am i moving (?:my|the) mouse|is (?:my|the) (?:mouse|cursor|pointer) moving)",
-    "history": r"(?:what did i have open before this|what was i just looking at|what was (?:open|on my screen) before this)",
+    "history": r"(?:what did i have open before (?:this|that)|what was i just looking at|what was (?:open|on my screen) before (?:this|that))",
     "summary": r"(?:summarize (?:(?:whats|what is) on )?(?:my|the|this) screen|give me (?:a )?(?:quick )?summary of (?:my|the|this) screen)",
     "full": r"read(?: out)? (?:everything|all(?: the)? text)(?: (?:on|from))? (?:my|the|this) screen",
     "recognize": r"(?:scan (?:the )?(?:qr|barcode)(?: code)?(?: on (?:my|the) screen)?|open google lens)",
@@ -334,7 +334,8 @@ _SCREEN_MODES = {
 
 _CONTEXT_LINK_RE = re.compile(
     r"open (?:(?:this|that) link|(?:the |that )qr(?: (?:code|link))?"
-    r"|(?:the |a )link on (?:my|the|this) screen)(?: in chrome)?"
+    r"|(?:the |a )link on (?:my|the|this) screen|(?:the )?previous link|the link before that)(?: in chrome)?"
+    r"|(?:open|reopen|visit|go to) (?:it|that (?:site|page)|the same (?:site|page|link)) in (?:google )?chrome"
 )
 
 _REDIRECT_CHECK_RE = re.compile(r"(?:check|inspect|peek at|show(?: me)?) (?:the )?redirects? (?:for|of) .+")
@@ -530,12 +531,18 @@ class IntentParser:
             return ParsedIntent(IntentType.REMINDER_SET, raw_transcript, query=original[1].strip() if original else "")
         if re.fullmatch(r"(?:what are my|list(?: my)?|show(?: me)?(?: my)?) reminders", normalized):
             return ParsedIntent(IntentType.REMINDER_LIST, raw_transcript)
+        if re.fullmatch(r"(?:cancel|delete|remove) (?:it|that reminder|this reminder|(?:the )?previous reminder|the reminder before that)", normalized):
+            reference = "previous reminder" if "previous" in normalized or "before that" in normalized else "that reminder"
+            return ParsedIntent(IntentType.REMINDER_CANCEL, raw_transcript, query=reference)
         reminder = re.fullmatch(r"(?:cancel|delete|remove) (?:my |the )?reminder(?: (?:number |for |to |about )?(.+))?", normalized)
         if reminder:
             target = re.search(
                 r"\breminder(?:\s+(?:number|for|to|about))?\s+(.+?)[?!]*$", raw_transcript.strip(), re.IGNORECASE,
             )
             return ParsedIntent(IntentType.REMINDER_CANCEL, raw_transcript, query=target[1] if target else reminder[1])
+        named_reminder = re.fullmatch(r"(?:cancel|delete|remove) (?:(?:my|the) )?(.+) reminder", normalized)
+        if named_reminder:
+            return ParsedIntent(IntentType.REMINDER_CANCEL, raw_transcript, query=named_reminder[1])
 
         clipboard = r"(?:what i (?:just )?copied|(?:my |the )?clipboard(?: text)?)"
         if re.fullmatch(rf"(?:read|read out|read back) {clipboard}", normalized):
@@ -551,6 +558,8 @@ class IntentParser:
             return ParsedIntent(IntentType.MEET_CONTROL, raw_transcript, query="both_off" if " and " in media[1] else "camera_off")
         if re.fullmatch(r"(?:join|enter) (?:the |this |my )?(?:google meet(?: meeting)?|meeting|meet call)", normalized):
             return ParsedIntent(IntentType.MEET_CONTROL, raw_transcript, query="join")
+        if re.fullmatch(r"(?:join|enter) (?:it|that|that meeting|the call)", normalized):
+            return ParsedIntent(IntentType.MEET_CONTROL, raw_transcript, query="join_reference")
         if _CONTEXT_LINK_RE.fullmatch(normalized):
             return ParsedIntent(IntentType.OPEN_CONTEXT_LINK, raw_transcript, query=normalized)
         if _REDIRECT_CHECK_RE.fullmatch(normalized):
@@ -570,6 +579,8 @@ class IntentParser:
         tab = parse_browser_tab_command(normalized)
         if tab and not (tab.guide and tab.action == "switch" and tab.browser == "firefox"):
             return ParsedIntent(IntentType.BROWSER_TAB, raw_transcript, browser_tab=tab)
+        if re.fullmatch(r"close (?:the previous window|the window before that)", normalized):
+            return ParsedIntent(IntentType.WINDOW_ACTION, raw_transcript, query="close:previous window")
         chrome = _OPEN_IN_CHROME_RE.fullmatch(raw_transcript.strip())
         if chrome:
             return ParsedIntent(IntentType.OPEN_IN_CHROME, raw_transcript, query=chrome.group(1).strip())

@@ -64,7 +64,10 @@ class MeetController:
             labels, accept_page=lambda window, page: self._matches(window, page, target), roles=roles,
         )
 
-    def _act(self, target: MeetSequence, control: PageControl, *, focus: bool = False) -> bool:
+    def _act(
+        self, target: MeetSequence, control: PageControl, *, focus: bool = False,
+        expected_media: tuple[bool, bool] | None = None,
+    ) -> bool:
         page = self._current(target)
         if page is None:
             return False
@@ -75,12 +78,8 @@ class MeetController:
             if len(matches) != 1:
                 return False
             control = matches[0]
-        if target.both_off and not focus:
-            if any(
-                (state := self._media_control(page, device)) is None or state[0]
-                for device in ("microphone", "camera")
-            ):
-                return False
+        if expected_media is not None and self._media_states(page) != expected_media:
+            return False
         if focus:
             if control.focus():
                 return True
@@ -177,6 +176,15 @@ class MeetController:
             time.sleep(0.15)
         return None
 
+    def _media_states(self, page: ChromePage) -> tuple[bool, bool] | None:
+        mic = self._media_control(page, "microphone")
+        camera = self._media_control(page, "camera")
+        return (mic[0], camera[0]) if mic is not None and camera is not None else None
+
+    def media_states(self, lobby: MeetSequence) -> tuple[bool, bool] | None:
+        page = self._current(lobby)
+        return self._media_states(page) if page is not None else None
+
     def turn_off(self, operation: str, sequence: MeetSequence | None = None) -> tuple[bool, str]:
         lobby = self.get_lobby(sequence)
         if lobby is None:
@@ -198,18 +206,17 @@ class MeetController:
             sequence.both_off = operation == "both_off"
         return True, "The microphone and camera are off." if operation == "both_off" else "The camera is off."
 
-    def join(self, lobby: MeetSequence) -> tuple[bool, str]:
+    def join(self, lobby: MeetSequence, *, expected_media: tuple[bool, bool] | None = None) -> tuple[bool, str]:
         found = self._wait(_JOIN_LABELS, _BUTTON_ROLES, lobby)
         if found is None:
             return False, "I couldn't find a join control in the same Google Meet lobby."
         page = self._current(lobby)
         if page is None:
             return False, "The verified Google Meet lobby lost focus."
-        if lobby.both_off:
-            states = [self._media_control(page, device) for device in ("microphone", "camera")]
-            if any(state is None or state[0] for state in states):
-                return False, "I couldn't verify that both the microphone and camera are still off."
+        expected_media = (False, False) if lobby.both_off else expected_media
+        if expected_media is not None and self._media_states(page) != expected_media:
+            return False, "The microphone or camera state changed. Ask me to join again."
         control = found[2]
-        if not self._act(lobby, control):
-            return False, "I couldn't activate the Google Meet join control."
+        if not self._act(lobby, control, expected_media=expected_media):
+            return False, "I couldn't recheck or activate the Google Meet join control."
         return True, "Asked to join the Google Meet." if control.label.casefold() == "ask to join" else "Activated Join now in Google Meet."

@@ -41,6 +41,23 @@ def test_dst_gap_and_ambiguous_hour():
     assert parse_reminder_time("at 1:30", now) == datetime(2026, 11, 1, 1, 30, tzinfo=zone, fold=1).timestamp()
 
 
+def test_reminder_match_prefers_exact_label_then_returns_fuzzy_candidates():
+    store = MemoryStore(":memory:")
+    try:
+        manager = ReminderManager(store, clock=NOW.timestamp, timezone=ZONE)
+        assert manager.schedule("tomorrow at 9 am to call Mom")[0]
+        exact, matches = manager.cancellation_matches("call")
+        assert not exact and len(matches) == 1
+        assert manager.cancellation_label(matches[0]) == "tomorrow's 9:00 AM reminder to call Mom"
+        assert manager.schedule("tomorrow at 5 pm to call Mom")[0]
+        exact, matches = manager.cancellation_matches("call Mom")
+        assert exact and len(matches) == 2
+        assert [label for label, _ in manager.cancellation_choices(matches)] == ["9:00 AM reminder", "5:00 PM reminder"]
+        assert manager.cancellation_matches("#2")[1] == (matches[1],)
+    finally:
+        store.close()
+
+
 def test_reminder_restart_catch_up_and_cancel(tmp_path):
     db = str(tmp_path / "memory.db")
     store = MemoryStore(db)

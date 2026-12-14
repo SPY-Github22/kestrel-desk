@@ -53,16 +53,17 @@ _ORDINAL_ONE_RE = re.compile(
 # Standalone anaphoric references in desktop/window commands
 _APP_PRONOUN_RE = re.compile(
     r"(?<!\S)(?:the\s+same\s+(?:app|window|one)|that\s+(?:app|window|one)|"
-    r"this\s+(?:app|window|one)|the\s+(?:app|window)|it|that(?!\s+(?:link|qr|url|error)\b))(?=[.,?!]*(?:\s|$))",
+    r"this\s+(?:app|window|one)|the\s+(?:app|window)|it|that(?!\s+(?:link|qr|url|error|tab|reminder)\b))(?=[.,?!]*(?:\s|$))",
     re.IGNORECASE,
 )
 
 # Commands explicitly referring to previously pointed UI location ("click it", "click there")
 _POINT_CLICK_RE = re.compile(
-    r"^(?:(?:ok|okay|now|yes|yeah|please)\s+)*"
+    r"^(?:(?:(?:hey|ok|okay)\s+)?alexa[\s,]+)?(?:(?:ok|okay|now|yes|yeah|please)\s+)*"
     r"(?:click|press|tap|hit)(?:\s+on)?\s+"
-    r"(?:it|there|that|that\s+(?:button|one|icon|tab|spot|place)|here)"
-    r"(?:\s+(?:please|now))?$",
+    r"(?:it|there|that|that\s+(?:button|one|icon|tab|spot|place)|here|"
+    r"(?:the\s+)?(?:one|button|icon|spot)\s+before\s+that)"
+    r"(?:\s+(?:please|now))?[?!.]*$",
     re.IGNORECASE,
 )
 
@@ -121,8 +122,8 @@ class ConversationContext:
         self._last_action: Optional[str] = None
         self._last_target_point: Optional[Tuple[int, int]] = None
         self._last_target_label: Optional[str] = None
-        self._last_seen_url: Optional[Tuple[str, float]] = None
-        self._last_qr_payload: Optional[Tuple[str, float]] = None
+        self._screen_links: Deque[Tuple[str, str, float]] = deque(maxlen=max_turns)
+        self._reminders: Deque[Tuple[int, float]] = deque(maxlen=max_turns)
         self._last_updated: float = 0.0
         self._history_cursor: Optional[int] = None
 
@@ -139,8 +140,8 @@ class ConversationContext:
             self._last_action = None
             self._last_target_point = None
             self._last_target_label = None
-            self._last_seen_url = None
-            self._last_qr_payload = None
+            self._screen_links.clear()
+            self._reminders.clear()
             self._last_updated = 0.0
             self._history_cursor = None
 
@@ -149,20 +150,36 @@ class ConversationContext:
         now = self._clock()
         with self._lock:
             if url:
-                self._last_seen_url = (url, now)
+                self._screen_links.append(("url", url, now))
             if qr_payload:
-                self._last_qr_payload = (qr_payload, now)
+                self._screen_links.append(("qr", qr_payload, now))
 
-    def recent_screen_link(self, *, qr_only: bool = False) -> Optional[str]:
+    def recent_screen_link(self, *, qr_only: bool = False, previous: bool = False) -> Optional[str]:
         cutoff = self._clock() - self.ttl_sec
         with self._lock:
-            entries = (self._last_qr_payload,) if qr_only else (self._last_qr_payload, self._last_seen_url)
-            latest = max(
-                (entry for entry in entries if entry and entry[1] >= cutoff),
-                key=lambda entry: entry[1],
-                default=None,
-            )
-            return latest[0] if latest else None
+            links = dict.fromkeys(link for kind, link, stamp in reversed(self._screen_links)
+                                  if stamp >= cutoff and (not qr_only or kind == "qr"))
+            return next(iter(list(links)[int(previous):]), None)
+
+    def remember_reminder(self, reminder_id: int) -> None:
+        with self._lock:
+            self._reminders.append((reminder_id, self._clock()))
+
+    def recent_reminder(self, *, previous: bool = False) -> Optional[int]:
+        cutoff = self._clock() - self.ttl_sec
+        with self._lock:
+            ids = dict.fromkeys(reminder_id for reminder_id, stamp in reversed(self._reminders) if stamp >= cutoff)
+            return next(iter(list(ids)[int(previous):]), None)
+
+    def recent_chrome_site(self) -> Optional[str]:
+        cutoff = self._clock() - self.ttl_sec
+        with self._lock:
+            return next((turn.query for turn in reversed(self._turns)
+                         if turn.timestamp >= cutoff and turn.intent_name == "OPEN_IN_CHROME" and turn.query), None)
+
+    @staticmethod
+    def is_chrome_reference(text: str) -> bool:
+        return bool(_CHROME_REFERENCE_RE.fullmatch(text.strip()))
 
     def record_turn(
         self,
@@ -209,6 +226,7 @@ class ConversationContext:
                     self._last_target_point = None
                     self._last_target_label = None
                     self._active_count = 1
+                    self._active_window_id = None
                 self._active_app = app
                 if app_count is not None:
                     self._active_count = max(1, int(app_count))
@@ -293,16 +311,32 @@ class ConversationContext:
         """Return prior pointer coordinates when user says 'click it' / 'click there'."""
         if not self.is_anaphoric_click(text):
             return None
-        snap = self.get_snapshot()
-        if snap["last_target_point"] is None:
-            return None
-        return {
-            "point": snap["last_target_point"],
-            "label": snap["last_target_label"] or snap["active_app"] or "target",
-            "app": snap["active_app"],
-            "window_id": snap["active_window_id"],
-            "action": snap["last_action"] or "click",
-        }
+        now = self._clock()
+        with self._lock:
+            if self._is_expired_unlocked(now) or self._last_target_point is None:
+                return None
+            targets = {}
+            for turn in reversed(self._turns):
+                if turn.target_point and turn.timestamp >= now - self.ttl_sec:
+                    key = (turn.window_id, turn.target_point, turn.target_label)
+                    targets.setdefault(key, turn)
+            match = next((turn for turn in targets.values()
+                          if turn.target_point == self._last_target_point and turn.target_label == self._last_target_label), None)
+            if match and "before that" in text.casefold():
+                turns = list(targets.values())
+                match = next(iter(turns[turns.index(match) + 1:]), None)
+            if match is None:
+                return None
+            if "that tab" in text.casefold() and match.target_action not in ("tab", "close_tab"):
+                return None
+            return {
+                "point": match.target_point,
+                "label": match.target_label or match.app or "target",
+                "app": match.app,
+                "window_id": match.window_id,
+                "action": match.target_action or "click",
+                "query": match.raw_text,
+            }
 
     def resolve_text(self, text: str, fallback_active_app: Optional[str] = None) -> str:
         """Expand contextual pronouns and follow-up phrasing using recent turns."""
@@ -311,13 +345,10 @@ class ConversationContext:
             return raw
 
         if _CHROME_REFERENCE_RE.fullmatch(raw):
-            cutoff = self._clock() - self.ttl_sec
-            with self._lock:
-                for turn in reversed(self._turns):
-                    if turn.timestamp < cutoff:
-                        break
-                    if turn.intent_name == "OPEN_IN_CHROME" and turn.query:
-                        return f"open {turn.query} in chrome"
+            site = self.recent_chrome_site()
+            return f"open {site} in chrome" if site else raw
+
+        if re.search(r"\bbefore that[?.!]*$", raw, re.IGNORECASE):
             return raw
 
         snap = self.get_snapshot()

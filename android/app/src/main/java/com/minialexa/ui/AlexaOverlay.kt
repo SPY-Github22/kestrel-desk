@@ -11,9 +11,17 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class AlexaOverlay(private val context: Context) {
@@ -55,20 +63,23 @@ class AlexaOverlay(private val context: Context) {
             "ERROR" -> statusText.ifBlank { "Could not complete that." }
             else -> statusText
         }
+        val dm = context.resources.displayMetrics
+        val yOffset = (28 * dm.density).roundToInt()
+        val view = ring ?: Ring(context)
+        view.color = color
+        val (width, height) = view.measureStatus(label, dm.widthPixels, dm.heightPixels - yOffset)
         if (ring == null) {
-            val dm = context.resources.displayMetrics
-            val width = (minOf(dm.widthPixels, (340 * dm.density).toInt())).coerceAtLeast((220 * dm.density).toInt())
-            val height = (98 * dm.density).toInt()
-            val yOffset = (28 * dm.density).toInt()
-            val view = Ring(context)
-            if (runCatching { manager.addView(view, params(width, height, Gravity.TOP or Gravity.CENTER_HORIZONTAL, yOffset)) }.isSuccess) {
-                ring = view
+            val lp = params(width, height, Gravity.TOP or Gravity.CENTER_HORIZONTAL, yOffset)
+            if (runCatching { manager.addView(view, lp) }.isSuccess) ring = view
+        } else {
+            val lp = view.layoutParams as WindowManager.LayoutParams
+            if (lp.width != width || lp.height != height || lp.y != yOffset) {
+                lp.width = width
+                lp.height = height
+                lp.y = yOffset
+                runCatching { manager.updateViewLayout(view, lp) }
             }
-        }
-        ring?.let {
-            it.color = color
-            it.statusText = label
-            it.invalidate()
+            view.invalidate()
         }
         if (phase in setOf("RESPONDING", "ERROR")) handler.postDelayed(hideRing, 2800)
     }
@@ -105,13 +116,39 @@ class AlexaOverlay(private val context: Context) {
             style = Paint.Style.STROKE
             strokeWidth = 1.5f * dp
         }
-        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(228, 242, 250)
-            textSize = 13f * dp
-            textAlign = Paint.Align.CENTER
+            textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, resources.displayMetrics)
         }
+        private val pillTop = 54f * dp
+        private val pillPadding = 7f * dp
+        private var statusLayout: StaticLayout? = null
         var color = Color.CYAN
-        var statusText = ""
+
+        fun measureStatus(text: String, screenWidth: Int, screenHeight: Int): Pair<Int, Int> {
+            val maxWidth = minOf((480 * dp).roundToInt(), screenWidth - (16 * dp).roundToInt()).coerceAtLeast(1)
+            val maxHeight = minOf((260 * dp).roundToInt(), screenHeight).coerceAtLeast(1)
+            if (text.isBlank()) {
+                statusLayout = null
+                return minOf(maxWidth, (96 * dp).roundToInt()) to minOf(maxHeight, (56 * dp).roundToInt())
+            }
+            val horizontalSpace = (44 * dp).roundToInt()
+            val minWidth = minOf(maxWidth, (220 * dp).roundToInt())
+            val panelWidth = (ceil(Layout.getDesiredWidth(text, textPaint)).toInt() + horizontalSpace)
+                .coerceIn(minWidth, maxWidth)
+            val contentWidth = (panelWidth - horizontalSpace).coerceAtLeast(1)
+            val lineBudget = floor((maxHeight - pillTop - pillPadding * 2 - 6 * dp) / textPaint.fontSpacing)
+                .toInt().coerceIn(1, 4)
+            val layout = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, contentWidth)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setIncludePad(false)
+                .setMaxLines(lineBudget)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+            statusLayout = layout
+            val panelHeight = ceil(pillTop + layout.height + pillPadding * 2 + 6 * dp).toInt()
+            return panelWidth to minOf(maxHeight, panelHeight)
+        }
 
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
@@ -128,17 +165,16 @@ class AlexaOverlay(private val context: Context) {
             ringPaint.strokeWidth = 3.2f * dp
             canvas.drawCircle(cx, cy, r, ringPaint)
 
-            if (statusText.isNotBlank()) {
-                val clipped = if (statusText.length > 52) statusText.take(49) + "..." else statusText
-                val textW = textPaint.measureText(clipped)
-                val pillW = (textW + 28f * dp).coerceIn(90f * dp, width - 16f * dp)
-                val top = 54f * dp
-                val bottom = top + 32f * dp
-                val rect = RectF(cx - pillW / 2f, top, cx + pillW / 2f, bottom)
+            statusLayout?.let { layout ->
+                val halfWidth = (layout.width / 2f + 14f * dp).coerceAtMost(width / 2f)
+                val rect = RectF(cx - halfWidth, pillTop, cx + halfWidth, pillTop + layout.height + 2 * pillPadding)
                 canvas.drawRoundRect(rect, 16f * dp, 16f * dp, pillPaint)
                 borderPaint.color = color
                 canvas.drawRoundRect(rect, 16f * dp, 16f * dp, borderPaint)
-                canvas.drawText(clipped, cx, top + 21f * dp, textPaint)
+                canvas.save()
+                canvas.translate(cx - layout.width / 2f, pillTop + pillPadding)
+                layout.draw(canvas)
+                canvas.restore()
             }
             postInvalidateOnAnimation()
         }

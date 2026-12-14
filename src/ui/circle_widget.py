@@ -7,6 +7,7 @@ animated state pulses (Idle, Listening, Processing, Responding) and playback bad
 from __future__ import annotations
 
 import math
+import threading
 from enum import Enum, auto
 from typing import Optional
 
@@ -14,12 +15,15 @@ from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import (
     QBrush,
     QColor,
+    QFontMetrics,
     QPainter,
     QPainterPath,
     QPen,
     QRadialGradient,
+    QTextLayout,
+    QTextOption,
 )
-from PyQt6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 
 class CircleState(Enum):
@@ -190,6 +194,11 @@ class AlexaLockscreenWidget(QWidget):
         self.auto_hide_idle = auto_hide_idle
         self._interaction_state = CircleState.IDLE
         self._pointer_active = False
+        self._status_text = ""
+        self._screen = None
+        self._kwin_lock = threading.Lock()
+        self._kwin_position = None
+        self._kwin_worker = None
 
         self.setObjectName("MiniAlexaOverlay")
         self.setWindowTitle("MiniAlexaOverlay")
@@ -212,6 +221,7 @@ class AlexaLockscreenWidget(QWidget):
         self.label = QLabel("", self)
         self.label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.label.setWordWrap(True)
+        self.label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.label.setStyleSheet(
             """
@@ -230,7 +240,7 @@ class AlexaLockscreenWidget(QWidget):
         self.label.hide()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 4, 0, 4)
+        layout.setContentsMargins(0, 3, 0, 3)
         layout.setSpacing(4)
         layout.addWidget(self.circle, alignment=Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.label, alignment=Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
@@ -249,17 +259,95 @@ class AlexaLockscreenWidget(QWidget):
         self.center_on_screen()
         self._refresh_visibility()
 
-    def center_on_screen(self) -> None:
-        """Position the overlay at the top center of the primary screen."""
-        self.setFixedSize(260, 95)
+    def center_on_screen(self, *_args) -> None:
+        """Track the primary screen and its geometry."""
         screen = QApplication.primaryScreen()
+        if screen is not self._screen:
+            if self._screen is not None:
+                try:
+                    self._screen.geometryChanged.disconnect(self._resize_and_recenter)
+                except (TypeError, RuntimeError):
+                    pass
+            self._screen = screen
+            if screen is not None:
+                screen.geometryChanged.connect(self._resize_and_recenter)
+        self._resize_and_recenter()
+
+    def _resize_and_recenter(self, *_args) -> None:
+        screen = self._screen
+        screen_width = screen.geometry().width() if screen else 640
+        compact_width = min(screen_width, max(260, self.circle.width()))
+        base_height = self.circle.height() + 6
+        width, height = compact_width, max(72, base_height)
+        if self._status_text:
+            self.label.ensurePolished()
+            metrics = QFontMetrics(self.label.font())
+            # Account for the label's horizontal padding, border, and rounding.
+            padding = 28
+            max_width = min(540, screen_width, max(320, screen_width - 80))
+            min_width = min(220, max_width)
+            widest = max((metrics.horizontalAdvance(line) for line in self._status_text.splitlines()), default=0)
+            label_width = min(max_width, max(min_width, widest + padding))
+            max_lines = min(5, max(1, (260 - base_height - 18) // max(1, metrics.lineSpacing())))
+            self.label.setFixedWidth(label_width)
+            self.label.setText(self._wrapped_status(self._status_text, max(1, label_width - padding), max_lines))
+            width = min(screen_width, max(compact_width, label_width + 20))
+            height = min(260, max(95, base_height + self.layout().spacing() + self.label.heightForWidth(label_width)))
+        self.setFixedSize(width, height)
         if screen:
             geom = screen.geometry()
             x = geom.x() + (geom.width() - self.width()) // 2
             y = geom.y() + 40
-            self.move(x, y)
+            if self.x() != x or self.y() != y:
+                self.move(x, y)
             if QApplication.platformName().startswith("wayland"):
-                self._ensure_kwin_wayland_rule(x, y)
+                self._queue_kwin_position(x, y)
+
+    def _wrapped_status(self, text: str, width: int, max_lines: int) -> str:
+        text = "\u2028".join(text.splitlines())
+        encoded = text.encode("utf-16-le")
+        layout = QTextLayout(text, self.label.font())
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        layout.setTextOption(option)
+        lines = []
+        layout.beginLayout()
+        for index in range(max_lines):
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(width)
+            start = line.textStart() * 2
+            end = start + line.textLength() * 2
+            visible = encoded[start:end].decode("utf-16-le").rstrip()
+            if index == max_lines - 1 and end < len(encoded):
+                visible = QFontMetrics(self.label.font()).elidedText(
+                    visible + "\u2026", Qt.TextElideMode.ElideRight, width,
+                )
+            lines.append(visible)
+        layout.endLayout()
+        return "\n".join(lines)
+
+    def _queue_kwin_position(self, x: int, y: int) -> None:
+        """Keep configuration I/O off the GUI thread and apply the latest position."""
+        with self._kwin_lock:
+            if self._kwin_position == (x, y):
+                return
+            self._kwin_position = (x, y)
+            if self._kwin_worker is not None:
+                return
+            self._kwin_worker = threading.Thread(target=self._apply_kwin_position, daemon=True)
+            self._kwin_worker.start()
+
+    def _apply_kwin_position(self) -> None:
+        while True:
+            with self._kwin_lock:
+                target = self._kwin_position
+            self._ensure_kwin_wayland_rule(*target)
+            with self._kwin_lock:
+                if self._kwin_position == target:
+                    self._kwin_worker = None
+                    return
 
     def _ensure_kwin_wayland_rule(self, x: int, y: int) -> None:
         """Update the named overlay rule while preserving other KWin rules."""
@@ -319,10 +407,12 @@ class AlexaLockscreenWidget(QWidget):
                 config(write, "General", group_list_key, ",".join([*groups, group]))
             if not changed:
                 return
-            subprocess.run(
-                ["qdbus", "org.kde.KWin", "/KWin", "reconfigure"],
-                capture_output=True, timeout=1.0, check=False,
-            )
+            qdbus = shutil.which("qdbus6") or shutil.which("qdbus")
+            if qdbus:
+                subprocess.run(
+                    [qdbus, "org.kde.KWin", "/KWin", "reconfigure"],
+                    capture_output=True, timeout=1.0, check=False,
+                )
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
 
@@ -341,16 +431,19 @@ class AlexaLockscreenWidget(QWidget):
     @pyqtSlot(object)
     def _handle_state_changed(self, state: CircleState) -> None:
         self._text_timer.stop()
+        self._status_text = ""
         self.label.hide()
         self._interaction_state = state
+        self._resize_and_recenter()
         self._refresh_visibility()
 
     @pyqtSlot(str, object, int)
     def _handle_status_text(self, text: str, state: CircleState, duration_ms: int) -> None:
         self._text_timer.stop()
-        self.label.setText(text)
-        self.label.setVisible(bool(text))
+        self._status_text = text if text.strip() else ""
+        self.label.setVisible(bool(self._status_text))
         self._interaction_state = state
+        self._resize_and_recenter()
         self._refresh_visibility()
         if duration_ms > 0:
             self._text_timer.start(duration_ms)

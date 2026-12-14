@@ -466,10 +466,43 @@ class SystemController:
         if win is None:
             label = app_query or "that window"
             return False, f"I couldn't find an open {label}."
+        return self._apply_window_action(action, parsed, win)
 
+    def window_candidates(self, app_query: Optional[str], *, window_id: Optional[str] = None) -> list[WindowInfo]:
+        """Resolve equally good live targets before asking for permission to act."""
+        windows = [w for w in self._locator._window_lister()
+                   if w.internal_id and w.is_normal_window and w.on_current_desktop]
+        if window_id:
+            return [w for w in windows if w.internal_id == window_id]
+        if not app_query:
+            return [w for w in windows if w.active and not w.minimized]
+        parsed = self._build_window_query("focus", app_query)
+        scored = []
+        for window in windows:
+            score = self._locator._match_score(window, parsed.app, parsed.target_hint)
+            if score and window.caption.casefold() == app_query.casefold():
+                score += 3
+            if score:
+                scored.append((score, window))
+        best = max((score for score, _ in scored), default=0)
+        matches = [w for score, w in scored if score == best]
+        return sorted(matches, key=lambda w: (not w.active, w.minimized, -w.stacking_order, w.internal_id))
+
+    def act_on_window(self, action: str, target: WindowInfo) -> Tuple[bool, str]:
+        """Execute against the selected compositor ID and title, skipping fallback matching."""
+        if not target.internal_id:
+            return False, "I couldn't verify the window's identity."
+        parsed = self._build_window_query(action, None)
+        return self._apply_window_action(action, parsed, target, strict=True)
+
+    def _apply_window_action(
+        self, action: str, parsed: ScreenQuery, win: WindowInfo, *, strict: bool = False,
+    ) -> Tuple[bool, str]:
         display_name = self._locator._display_name_for_window(parsed, win)
-        ok = self._execute_kwin_window_op(win, action)
+        ok = self._execute_kwin_window_op(win, action, strict=strict)
         if not ok:
+            if strict:
+                return False, "The selected window changed or closed. Ask me about it again."
             return False, f"Could not {action.replace('_', ' ')} {display_name}."
 
         verb_msgs = {
@@ -535,7 +568,7 @@ class SystemController:
             return True, f"Tiled {display_name} on the {side_norm} side."
         return False, f"Could not tile {display_name} windows."
 
-    def _execute_kwin_window_op(self, window: WindowInfo, action: str) -> bool:
+    def _execute_kwin_window_op(self, window: WindowInfo, action: str, *, strict: bool = False) -> bool:
         """Apply a KWin compositor script operation on a resolved WindowInfo."""
         if not window.internal_id and not window.pid:
             return False
@@ -545,14 +578,16 @@ class SystemController:
         op_js = self._kwin_op_snippet(action)
         if not op_js:
             return False
+        by_id = f'({target_id_json} !== "" && String(w.internalId) === {target_id_json})'
+        by_process = f'(w.pid === {int(window.pid)} && String(w.caption) === {target_cap_json})'
+        match = f"{by_id} && {by_process}" if strict else f"{by_id} || {by_process}"
 
         js_code = f"""
 var wins = workspace.windowList();
 var found = false;
 for (var i = 0; i < wins.length; i++) {{
     var w = wins[i];
-    if (({target_id_json} !== "" && String(w.internalId) === {target_id_json})
-        || (w.pid === {int(window.pid)} && String(w.caption) === {target_cap_json})) {{
+    if ({match}) {{
         {op_js}
         found = true;
         break;

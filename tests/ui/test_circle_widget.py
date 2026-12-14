@@ -70,6 +70,29 @@ def test_widget_state_updates(qapp):
     assert widget.circle.state == CircleState.PROCESSING
 
 
+def test_long_status_wraps_and_ellipsizes_then_returns_to_compact_size(qapp):
+    widget = AlexaLockscreenWidget()
+    bounds = qapp.primaryScreen().geometry()
+    assert (widget.width(), widget.height()) == (260, 72)
+    text = "The 🔔 call begins shortly. " + "Alexa will show only the visible part of this answer. " * 25
+    widget.show_status(text)
+    qapp.processEvents()
+
+    lines = widget.label.text().splitlines()
+    assert len(lines) == 5
+    assert lines[0].startswith("The 🔔 call")
+    assert lines[-1].endswith("…")
+    assert widget._status_text == text
+    assert 260 < widget.width() <= 560
+    assert 95 < widget.height() <= 260
+    assert widget.x() == bounds.x() + (bounds.width() - widget.width()) // 2
+    assert widget.label.heightForWidth(widget.label.width()) + widget.circle.height() <= widget.height()
+
+    widget.update_state(CircleState.IDLE)
+    assert widget.label.isHidden()
+    assert (widget.width(), widget.height()) == (260, 72)
+
+
 def test_desktop_ring_tracks_interaction_and_pointer_independently(qapp):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest

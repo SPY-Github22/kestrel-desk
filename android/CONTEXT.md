@@ -33,6 +33,7 @@ Use `-PwhisperSource=/path/to/whisper.cpp` for a local v1.7.6 checkout. Use `-Pa
 - Recent Android releases use the visible Wi-Fi panel and Bluetooth settings for protected power changes and connections. Named Bluetooth requests still resolve and recheck an already paired device. [Android Settings panels](https://developer.android.com/reference/android/provider/Settings.Panel)
 - Clipboard access requires a focused Mini Alexa window. Only an explicit lookup may send a checked clipboard query to DuckDuckGo.
 - Chrome tab actions use the accessible tab switcher for the foreground Chrome window. Tabs and close buttons must be identifiable on that screen. OCR is available for visual guidance on API 30+.
+- The floating status panel sizes to its wrapped reply, up to four lines. Speech and the dashboard use the original reply.
 - Timers persist and notify through Android alarms. Exact timing is available with the system's exact-alarm permission.
 - Android manages other apps' windows. Multiple-window, close-window, and desktop geometry parity is unavailable. Adjacent launch depends on Android's split-screen support. Night Light and power profile requests open Settings. Linux hardware telemetry and Spotify-specific playlist operations have limited Android equivalents.
 - Screen actions, Chrome tab controls, third-party media, offline voices, OEM-specific settings and live capture require device testing.

@@ -159,6 +159,20 @@ def test_window_action_snap_and_minimize():
     assert "w.minimized = true" in executed_js[-1]
 
 
+def test_bound_window_action_requires_original_id_and_title():
+    target = WindowInfo("Report — Firefox", "firefox", "firefox", 0, 0, 800, 600, 0, 0, 800, 600,
+                        pid=123, internal_id="{original}")
+    provider = MagicMock(dbus_service="org.minialexa.Test", DBUS_PATH="/ScreenLocator")
+    provider._run_kwin_query.return_value = '{"ok":false}'
+    system = SystemController(kwin_provider=provider, screen_locator=MagicMock(), app_dirs=[])
+    ok, message = system.act_on_window("close", target)
+    assert not ok and "changed or closed" in message
+    script = provider._run_kwin_query.call_args.args[0]
+    assert 'String(w.internalId) === "{original}") && (w.pid === 123' in script
+    assert "String(w.caption) ===" in script
+    assert " || " not in script
+
+
 def test_wait_for_window_succeeds_on_focus_and_fails_on_missing():
     # Sequence: no window -> unfocused window -> raised active window
     unfocused = WindowInfo(

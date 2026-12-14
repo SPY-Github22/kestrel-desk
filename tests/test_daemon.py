@@ -3,6 +3,7 @@
 import subprocess
 import time
 from unittest.mock import MagicMock, call, patch
+from datetime import datetime, timezone
 
 import pytest
 from PyQt6.QtWidgets import QApplication
@@ -11,7 +12,7 @@ from src.daemon import MiniAlexaDaemon
 from src.core.intent_parser import IntentParser, SASSY_HOW_ARE_YOU_EN, SASSY_HOW_ARE_YOU_HI
 from src.core.memory_store import MemoryStore
 from src.vision.screen_locator import TargetLocation, WindowInfo
-from src.vision.browser_tabs import ChromePage, PageControl, TabControl
+from src.vision.browser_tabs import BrowserTab, BrowserTabStrip, ChromePage, PageControl, TabControl
 from src.vision.screen_reader import ScreenSnapshot
 from src.voice.song_recognizer import RecognizedSong
 from src.voice.speaker_verifier import SpeakerVerificationError
@@ -680,7 +681,7 @@ def test_daemon_explicit_click_and_confirmation_safety_gate(mock_components):
         speech="Here is Delete in Files.",
     )
     res_risky = daemon.execute_terminal_command("click Delete")
-    assert "Confirm clicking" in res_risky["message"]
+    assert res_risky["message"].startswith("So you want me to click")
     daemon.desktop.click_at.assert_not_called()
 
     # Cancel aborts cleanly
@@ -720,12 +721,14 @@ def test_daemon_chain_aborts_on_failure_and_pauses_on_confirmation(mock_componen
 
     # 2. Mid-chain destructive close arms confirmation and pauses instead of wiping it on clause 1
     daemon.system.open_app.reset_mock()
+    daemon.system.window_candidates.return_value = [MagicMock(caption="Firefox", internal_id="{firefox}")]
     res_conf = daemon.execute_terminal_command("close firefox and open notepad")
-    assert "Confirm closing firefox" in res_conf["message"]
+    assert "So you want me to close the window Firefox?" in res_conf["message"]
     assert daemon._pending_confirmation is not None
     daemon.desktop.launch_notepad.assert_not_called()
     daemon.execute_terminal_command("ok cancel")
     assert daemon._pending_confirmation is None
+    daemon.system.window_candidates.return_value = []
 
     # 3. Minimizing invalidates pointer so "click there" fails cleanly without OCR fallback
     daemon.screen_locator.locate.return_value = TargetLocation(
@@ -969,7 +972,10 @@ def test_clipboard_search_and_chrome_use_existing_daemon_services(mock_component
     daemon.system.open_in_chrome.assert_called_once_with("https://example.com/it/Case?Topic=that")
 
     result = daemon.execute_terminal_command("open that page in Chrome")
-    assert result["intent"] == "OPEN_IN_CHROME"
+    assert result["intent"] == "OPEN_CONTEXT_LINK"
+    assert result["confirmation_required"]
+    daemon.system.open_in_chrome.assert_called_once()
+    assert daemon.execute_terminal_command("yes")["ok"]
     daemon.system.open_in_chrome.assert_called_with("https://example.com/it/Case?Topic=that")
     result = daemon.execute_terminal_command("what about ChatGPT?")
     assert result["intent"] == "OPEN_IN_CHROME"
@@ -1215,9 +1221,149 @@ def test_daemon_context_link_checks_and_binds_confirmations(mock_components, mon
 
     scan = MagicMock(return_value=("https://example.com/read", "Link", "Firefox"))
     monkeypatch.setattr(daemon.screen_reader, "find_link", scan)
-    assert daemon.execute_terminal_command("open the link on my screen")["ok"] is True
+    assert daemon.execute_terminal_command("open the link on my screen")["confirmation_required"]
     scan.assert_called_once_with(source="screen")
+    open_chrome.assert_not_called()
+    assert daemon.execute_terminal_command("yes")["ok"]
     open_chrome.assert_called_once_with("https://example.com/read")
+
+
+def test_reminder_fuzzy_readback_and_exact_time_choice(mock_components):
+    daemon, _, _, _ = mock_components
+    now = datetime(2026, 12, 14, 18, tzinfo=timezone.utc).timestamp()
+    daemon.reminders._clock = lambda: now
+    daemon.reminders._timezone = timezone.utc
+    assert daemon.execute_terminal_command("remind me tomorrow at 9 am to call Mom")["ok"]
+
+    prompt = daemon.execute_terminal_command("cancel my call reminder")
+    assert prompt["message"] == "So you want me to cancel tomorrow's 9:00 AM reminder to call Mom?"
+    assert prompt["confirmation_required"]
+    assert len(daemon.memory.list_pending_reminders()) == 1
+    assert daemon.execute_terminal_command("no")["message"] == "Cancelled."
+
+    assert daemon.execute_terminal_command("remind me tomorrow at 5 pm to call Mom")["ok"]
+    prompt = daemon.execute_terminal_command("cancel reminder for call Mom")
+    assert "The 9:00 AM reminder or the 5:00 PM one?" in prompt["message"]
+    assert daemon.execute_terminal_command("the 9 AM one")["message"] == "Cancelled reminder 1 for call Mom."
+    listed = daemon.execute_terminal_command("what are my reminders")
+    assert listed["intent"] == "REMINDER_LIST" and not listed["confirmation_required"]
+    assert "5:00 PM" in listed["message"] and "9:00 AM" not in listed["message"]
+    assert daemon.execute_terminal_command("cancel reminder #2")["message"] == "Cancelled reminder 2 for call Mom."
+
+
+def test_reminder_confirmation_expires_and_cannot_retarget(mock_components):
+    daemon, _, _, _ = mock_components
+    assert daemon.execute_terminal_command("remind me in 1 hour to call Mom")["ok"]
+    assert daemon.execute_terminal_command("cancel that reminder")["confirmation_required"]
+    daemon._pending_confirmation.expires_at = 0
+    assert "expired" in daemon.execute_terminal_command("yes")["message"]
+    assert len(daemon.memory.list_pending_reminders()) == 1
+    assert daemon.execute_terminal_command("cancel my call reminder")["confirmation_required"]
+    assert daemon.reminders.cancel("1")[0]
+    assert daemon.reminders.schedule("in 2 hours to call Mom")[0]
+    assert not daemon.execute_terminal_command("yes")["ok"]
+    assert [entry.id for entry in daemon.memory.list_pending_reminders()] == [2]
+
+
+def test_link_readback_aborts_after_same_context_slot_changes(mock_components):
+    daemon, _, _, _ = mock_components
+    daemon.context.remember_screen_link("https://bit.ly/original")
+    result = daemon.execute_terminal_command("open that link")
+    assert result["message"].startswith("So you want me to open the bit.ly link in Chrome?")
+    daemon.context.remember_screen_link("https://bit.ly/different")
+    assert "changed" in daemon.execute_terminal_command("yes")["message"]
+    daemon.system.open_in_chrome.assert_not_called()
+    daemon.system.open_in_chrome.return_value = (True, "Opened bit.ly.")
+    assert daemon.execute_terminal_command("open the link before that")["confirmation_required"]
+    assert daemon.execute_terminal_command("yes")["ok"]
+    daemon.system.open_in_chrome.assert_called_once_with("https://bit.ly/original")
+
+
+def test_join_it_reads_back_real_meet_state_and_rechecks_after_yes(mock_components):
+    daemon, _, _, _ = mock_components
+    room = "https://meet.google.com/abc-defg-hij"
+    chrome = MagicMock(internal_id="window-a")
+    node = MagicMock()
+    iface = node.get_action_iface.return_value
+    iface.get_n_actions.return_value = 1
+    iface.get_action_name.return_value = "click"
+    iface.do_action.return_value = True
+    join = PageControl("Join now", "push button", TabControl(node, None), True)
+    camera = PageControl("Turn on camera", "push button", TabControl(None, None), True)
+    mic_on = PageControl("Turn off microphone", "push button", TabControl(None, None), True)
+    mic_off = PageControl("Turn on microphone", "push button", TabControl(None, None), True)
+    daemon.screen_locator.active_chrome_page.return_value = chrome, ChromePage(room, (mic_on, camera, join))
+    daemon.screen_locator.wait_for_ui_target.return_value = chrome, ChromePage(room, (mic_on, camera, join)), join
+
+    result = daemon.execute_terminal_command("join it")
+    assert result["message"] == "So you want me to join the current Google Meet with your mic on and camera off?"
+    assert result["confirmation_required"]
+    iface.do_action.assert_not_called()
+    daemon.screen_locator.active_chrome_page.return_value = chrome, ChromePage(room, (mic_off, camera, join))
+    assert "state changed" in daemon.execute_terminal_command("yes")["message"]
+    iface.do_action.assert_not_called()
+    assert "mic off and camera off" in daemon.execute_terminal_command("join the meeting")["message"]
+    assert daemon.execute_terminal_command("yes")["ok"]
+    iface.do_action.assert_called_once_with(0)
+
+
+def test_ambiguous_tab_choice_keeps_its_id_after_tab_order_changes(mock_components):
+    daemon, _, _, _ = mock_components
+    window = MagicMock(internal_id="chrome-1", caption="GitHub Project")
+    daemon.screen_locator.chrome_window.return_value = window
+
+    def make_tab(title, identity, selected):
+        node = MagicMock()
+        iface = node.get_action_iface.return_value
+        iface.get_n_actions.return_value = 1
+        iface.get_action_name.return_value = "click"
+        iface.do_action.return_value = True
+        return BrowserTab(identity, title, selected, TabControl(node, None), TabControl(node, None)), iface
+
+    github, gh = make_tab("GitHub Project", "gh", True)
+    docs, doc = make_tab("Docs Project", "docs", False)
+    daemon.screen_locator.read_chrome_tabs.side_effect = [
+        BrowserTabStrip((github, docs)), BrowserTabStrip((docs, github)), BrowserTabStrip((docs,)),
+    ]
+    result = daemon.execute_terminal_command("close the project tab")
+    assert "The GitHub Project tab or the Docs Project tab?" in result["message"]
+    gh.do_action.assert_not_called()
+    assert daemon.execute_terminal_command("the first one")["ok"]
+    gh.do_action.assert_called_once_with(0)
+    doc.do_action.assert_not_called()
+
+
+def test_ambiguous_windows_and_pronoun_close_bind_the_verified_window(mock_components):
+    daemon, _, _, _ = mock_components
+    one = MagicMock(internal_id="{one}", caption="Report — Firefox")
+    two = MagicMock(internal_id="{two}", caption="Docs — Firefox")
+    daemon.system.window_candidates.return_value = [one, two]
+    daemon.system.act_on_window.return_value = (True, "Closed the selected Firefox window.")
+    result = daemon.execute_terminal_command("close firefox")
+    assert "Report — Firefox" in result["message"] and "Docs — Firefox" in result["message"]
+    assert daemon.execute_terminal_command("the second one")["ok"]
+    daemon.system.act_on_window.assert_called_once_with("close", two)
+    daemon.system.act_on_window.reset_mock()
+    daemon.context.record_turn("find the report", "FIND_ON_SCREEN", app="firefox", window_id="{one}")
+    daemon.system.window_candidates.return_value = [one]
+    result = daemon.execute_terminal_command("close it")
+    assert result["message"] == "So you want me to close the window Report — Firefox?"
+    daemon.system.window_candidates.assert_called_with("firefox", window_id="{one}")
+    daemon.system.act_on_window.assert_not_called()
+    assert daemon.execute_terminal_command("yes")["ok"]
+    daemon.system.act_on_window.assert_called_once_with("close", one)
+
+
+def test_click_it_reads_back_and_rejects_a_moved_control(mock_components):
+    daemon, _, _, _ = mock_components
+    daemon.screen_locator.locate.return_value = TargetLocation(80, 32, "Save", "Editor", "a11y_widget")
+    assert daemon._handle_find_on_screen("where is the Save button", speak=False)[0]
+    result = daemon.execute_terminal_command("click it")
+    assert result["message"] == "So you want me to click Save?"
+    assert result["confirmation_required"]
+    daemon.screen_locator.locate.return_value = TargetLocation(95, 32, "Save", "Editor", "a11y_widget")
+    assert "changed" in daemon.execute_terminal_command("yes")["message"]
+    daemon.desktop.click_at.assert_not_called()
 
 
 def test_daemon_static_safety_remembers_target_and_opt_in_redirect_check(mock_components, monkeypatch):
