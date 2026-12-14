@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sys
 from pathlib import Path
@@ -264,6 +265,52 @@ def _execute_offline(
             msg = f"{loc.speech} ({loc.x}, {loc.y})"
         else:
             msg = loc.speech
+
+    elif parsed.intent == IntentType.OPEN_CONTEXT_LINK or (
+        parsed.intent == IntentType.READ_SCREEN and parsed.screen_mode in ("history", "motion")
+    ):
+        success = False
+        msg = "Screen history, motion tracking, and link opening require the Mini Alexa daemon."
+
+    elif parsed.intent in (IntentType.READ_SCREEN, IntentType.CHECK_LINK_SAFETY):
+        from functools import partial
+
+        from PyQt6.QtCore import QCoreApplication
+        from src.desktop.system_controller import SystemController
+        from src.vision.atspi_locator import AtspiTargetFinder
+        from src.vision.screen_locator import KWinWindowProvider
+        from src.vision.screen_reader import ScreenReader
+
+        _app = QCoreApplication.instance() or QCoreApplication(["mini-alexa-cli"])
+        provider = KWinWindowProvider()
+        reader = ScreenReader(
+            provider.list_windows,
+            partial(AtspiTargetFinder()._collect_live_nodes, include_link_urls=True),
+            context_sampler=provider.get_screen_context,
+            desktop_size_provider=provider.get_desktop_size,
+        )
+        query = parsed.query or command_text
+        if parsed.intent == IntentType.CHECK_LINK_SAFETY:
+            if re.search(r"\b(?:clipboard|copied)\b", query, re.IGNORECASE):
+                from src.core.web_targets import assess_url_safety, extract_first_url, peek_url_redirects
+                from src.desktop.desktop_controller import DesktopController
+
+                success, msg = DesktopController().read_clipboard_text()
+                if success:
+                    target = extract_first_url(msg) or msg
+                    msg = assess_url_safety(target).summary()
+                    if parsed.screen_mode == "redirects":
+                        msg = f"{msg} {peek_url_redirects(target)}"
+            else:
+                success, msg = reader.check_link_safety(query, inspect_redirects=parsed.screen_mode == "redirects")
+        elif parsed.screen_mode == "pointer":
+            success, msg = reader.inspect_under_pointer(position_only=parser.normalize(query).startswith("where is "))
+        elif parser.normalize(query) == "open google lens":
+            success, msg = SystemController().open_in_chrome("https://lens.google.com/")
+        else:
+            from src.desktop.web_search import WebSearchClient
+
+            success, msg = reader.answer_question(query, mode=parsed.screen_mode or "generic", web_search=WebSearchClient())
 
     elif parsed.intent == IntentType.OPEN_APP and parsed.query:
         from src.desktop.system_controller import SystemController
@@ -554,6 +601,11 @@ Control Spotify playback and search songs directly from the terminal.
   alexa start taking notes
   alexa stop taking notes
   alexa open example.com in chrome
+  alexa "where is my mouse"
+  alexa "summarize my screen"
+  alexa "what did I have open before this"
+  alexa "open that link"
+  alexa "check redirects for https://bit.ly/example"
   alexa switch to the YouTube tab in chrome
   alexa where can I close my current Chrome tab
   alexa list my tabs in chrome

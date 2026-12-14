@@ -193,7 +193,10 @@ class TTSFeedback:
             self._current_process = process
 
         try:
-            process.communicate(text.encode("utf-8"), timeout=15.0)
+            # Full-screen readouts can be longer than a typical spoken reply.
+            words_per_second = max(1, self.speed) / 60
+            timeout = max(15.0, len(text.split()) / words_per_second * 2 + 5)
+            process.communicate(text.encode("utf-8"), timeout=timeout)
             return process.returncode == 0
         except subprocess.TimeoutExpired:
             logger.warning("espeak playback timed out; terminating.")

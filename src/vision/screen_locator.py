@@ -12,6 +12,7 @@ import configparser
 import difflib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -53,6 +54,8 @@ class WindowInfo:
     stacking_order: int = 0
     pid: int = 0
     internal_id: str = ""
+    normal_window: bool = True
+    on_current_desktop: bool = True
 
     @property
     def titlebar_height(self) -> float:
@@ -73,6 +76,19 @@ class WindowInfo:
             return False
         # Filter tiny popups/tooltips (e.g. 43x26 badges) while keeping small app windows
         return self.width >= 60 and self.height >= 45
+
+
+def window_at_point(x: int, y: int, windows: Sequence[WindowInfo]) -> Optional[WindowInfo]:
+    """Find the topmost visible application window at a compositor coordinate."""
+    return max(
+        (
+            w for w in windows
+            if w.is_normal_window and w.normal_window and not w.minimized and w.on_current_desktop
+            and w.x <= x < w.x + w.width and w.y <= y < w.y + w.height
+        ),
+        key=lambda w: (w.stacking_order, w.active),
+        default=None,
+    )
 
 
 @dataclass
@@ -678,15 +694,16 @@ class KWinWindowProvider:
             return None
 
         service_name = self.dbus_service
+        timeout_ms = max(1, int(self.bus_timeout_sec * 1000))
 
         class _KWinScriptBridge(QObject):
-            _trigger_query = pyqtSignal(str)
-            _trigger_raise = pyqtSignal(str)
+            _trigger_query = pyqtSignal(str, str)
 
             def __init__(self) -> None:
                 super().__init__()
                 self.event = threading.Event()
                 self.payload: Optional[str] = None
+                self.request_id = ""
                 self.bus = QDBusConnection.sessionBus()
                 self.bus.registerService(service_name)
                 self.bus.registerObject(
@@ -695,18 +712,19 @@ class KWinWindowProvider:
                     QDBusConnection.RegisterOption.ExportAllSlots,
                 )
                 self._trigger_query.connect(self._run_script_on_qt_thread, Qt.ConnectionType.QueuedConnection)
-                self._trigger_raise.connect(self._run_script_on_qt_thread, Qt.ConnectionType.QueuedConnection)
 
-            @pyqtSlot(str)
-            def report(self, json_payload: str) -> None:
-                self.payload = json_payload
-                self.event.set()
+            @pyqtSlot(str, str)
+            def report(self, request_id: str, json_payload: str) -> None:
+                if request_id == self.request_id:
+                    self.payload = json_payload
+                    self.event.set()
 
-            @pyqtSlot(str)
-            def _run_script_on_qt_thread(self, script_source: str) -> None:
-                self._exec_kwin_js(script_source)
+            @pyqtSlot(str, str)
+            def _run_script_on_qt_thread(self, request_id: str, script_source: str) -> None:
+                if request_id == self.request_id:
+                    self._exec_kwin_js(request_id, script_source)
 
-            def _exec_kwin_js(self, script_source: str) -> None:
+            def _exec_kwin_js(self, request_id: str, script_source: str) -> None:
                 fd, path = tempfile.mkstemp(prefix="minialexa_kwin_", suffix=".js")
                 try:
                     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -717,13 +735,14 @@ class KWinWindowProvider:
                         "org.kde.kwin.Scripting",
                         self.bus,
                     )
+                    scripting.setTimeout(timeout_ms)
                     if not scripting.isValid():
-                        self.event.set()
+                        self.report(request_id, "")
                         return
                     reply = scripting.call("loadScript", path, "minialexa_locator")
                     args = reply.arguments()
                     if not args:
-                        self.event.set()
+                        self.report(request_id, "")
                         return
                     sid = args[0]
                     script_obj = QDBusInterface(
@@ -732,11 +751,12 @@ class KWinWindowProvider:
                         "org.kde.kwin.Script",
                         self.bus,
                     )
+                    script_obj.setTimeout(timeout_ms)
                     script_obj.call("run")
                     script_obj.call("stop")
                 except Exception as exc:
                     logger.debug("KWin scripting DBus error: %s", exc)
-                    self.event.set()
+                    self.report(request_id, "")
                 finally:
                     try:
                         os.unlink(path)
@@ -750,14 +770,20 @@ class KWinWindowProvider:
         self._bridge = bridge
         return bridge
 
-    def list_windows(self) -> List[WindowInfo]:
-        """Return all open windows from KWin with exact compositor geometries."""
-        js_code = f"""
-var wins = workspace.windowList();
-var out = [];
-for (var i = 0; i < wins.length; i++) {{
-    var w = wins[i];
-    out.push({{
+    _WINDOW_JSON_JS = """
+function describeWindow(w) {
+    if (!w) return null;
+    var desktops = w.desktops || [];
+    var onCurrentDesktop = desktops.length === 0 || Boolean(w.onAllDesktops);
+    for (var i = 0; i < desktops.length; i++) {
+        if (desktops[i] === workspace.currentDesktop) onCurrentDesktop = true;
+    }
+    var activities = w.activities || [];
+    var onCurrentActivity = activities.length === 0 || !workspace.currentActivity;
+    for (var j = 0; j < activities.length; j++) {
+        if (activities[j] === workspace.currentActivity) onCurrentActivity = true;
+    }
+    return {
         caption: String(w.caption || ""),
         resourceClass: String(w.resourceClass || ""),
         resourceName: String(w.resourceName || ""),
@@ -776,47 +802,103 @@ for (var i = 0; i < wins.length; i++) {{
         noBorder: Boolean(w.noBorder),
         stackingOrder: Number(w.stackingOrder || 0),
         pid: Number(w.pid || 0),
-        internalId: String(w.internalId || "")
-    }});
-}}
-callDBus("{self.dbus_service}", "{self.DBUS_PATH}", "", "report", JSON.stringify(out));
+        internalId: String(w.internalId || ""),
+        normalWindow: w.normalWindow !== false,
+        onCurrentDesktop: onCurrentDesktop && onCurrentActivity
+    };
+}
 """
-        raw_json = self._run_kwin_query(js_code)
-        if not raw_json:
-            return []
 
+    @staticmethod
+    def _window_from_json(item: dict) -> WindowInfo:
+        return WindowInfo(
+            caption=item.get("caption", ""),
+            resource_class=item.get("resourceClass", ""),
+            resource_name=item.get("resourceName", ""),
+            x=float(item.get("x", 0.0)),
+            y=float(item.get("y", 0.0)),
+            width=float(item.get("width", 0.0)),
+            height=float(item.get("height", 0.0)),
+            client_x=float(item.get("client_x", item.get("x", 0.0))),
+            client_y=float(item.get("client_y", item.get("y", 0.0))),
+            client_width=float(item.get("client_width", item.get("width", 0.0))),
+            client_height=float(item.get("client_height", item.get("height", 0.0))),
+            minimized=bool(item.get("minimized", False)),
+            active=bool(item.get("active", False)),
+            dock=bool(item.get("dock", False)),
+            desktop_window=bool(item.get("desktopWindow", False)),
+            no_border=bool(item.get("noBorder", False)),
+            stacking_order=int(item.get("stackingOrder", 0)),
+            pid=int(item.get("pid", 0)),
+            internal_id=str(item.get("internalId", "")),
+            normal_window=bool(item.get("normalWindow", True)),
+            on_current_desktop=bool(item.get("onCurrentDesktop", True)),
+        )
+
+    def _query_json(self, script: str, expression: str, default: Any) -> Any:
+        report = (
+            f'callDBus("{self.dbus_service}", "{self.DBUS_PATH}", "", '
+            f'"report", JSON.stringify({expression}));'
+        )
+        raw = self._run_kwin_query(f"{script}\n{report}")
         try:
-            items = json.loads(raw_json)
+            return json.loads(raw) if raw else default
         except json.JSONDecodeError as exc:
-            logger.debug("Failed to parse KWin window JSON: %s", exc)
-            return []
+            logger.debug("Failed to parse KWin JSON: %s", exc)
+            return default
 
-        windows: List[WindowInfo] = []
-        for item in items:
-            windows.append(
-                WindowInfo(
-                    caption=item.get("caption", ""),
-                    resource_class=item.get("resourceClass", ""),
-                    resource_name=item.get("resourceName", ""),
-                    x=float(item.get("x", 0.0)),
-                    y=float(item.get("y", 0.0)),
-                    width=float(item.get("width", 0.0)),
-                    height=float(item.get("height", 0.0)),
-                    client_x=float(item.get("client_x", item.get("x", 0.0))),
-                    client_y=float(item.get("client_y", item.get("y", 0.0))),
-                    client_width=float(item.get("client_width", item.get("width", 0.0))),
-                    client_height=float(item.get("client_height", item.get("height", 0.0))),
-                    minimized=bool(item.get("minimized", False)),
-                    active=bool(item.get("active", False)),
-                    dock=bool(item.get("dock", False)),
-                    desktop_window=bool(item.get("desktopWindow", False)),
-                    no_border=bool(item.get("noBorder", False)),
-                    stacking_order=int(item.get("stackingOrder", 0)),
-                    pid=int(item.get("pid", 0)),
-                    internal_id=str(item.get("internalId", "")),
-                )
-            )
-        return windows
+    def list_windows(self) -> List[WindowInfo]:
+        """Return all open windows from KWin with exact compositor geometries."""
+        script = self._WINDOW_JSON_JS + """
+var wins = workspace.windowList();
+var out = [];
+for (var i = 0; i < wins.length; i++) out.push(describeWindow(wins[i]));
+"""
+        return [self._window_from_json(item) for item in self._query_json(script, "out", [])]
+
+    @staticmethod
+    def _cursor_from_json(point: Any) -> Optional[Tuple[int, int]]:
+        if isinstance(point, list) and len(point) == 2 and all(
+            type(value) in (int, float) and math.isfinite(value) for value in point
+        ):
+            return int(point[0]), int(point[1])
+        return None
+
+    def get_cursor_pos(self) -> Optional[Tuple[int, int]]:
+        """Return the current global Wayland cursor coordinates."""
+        point = self._query_json("", "[workspace.cursorPos.x, workspace.cursorPos.y]", None)
+        return self._cursor_from_json(point)
+
+    def get_desktop_size(self) -> Optional[Tuple[int, int]]:
+        """Return the logical size of the whole output layout."""
+        size = self._query_json("var size = workspace.virtualScreenSize;", "[size.width, size.height]", None)
+        dimensions = self._cursor_from_json(size)
+        return dimensions if dimensions and min(dimensions) > 0 else None
+
+    def get_screen_context(self) -> Tuple[Optional[WindowInfo], Optional[Tuple[int, int]], List[WindowInfo]]:
+        """Sample cursor, active window and windows at the cursor in one KWin query."""
+        script = self._WINDOW_JSON_JS + """
+var p = workspace.cursorPos;
+var wins = workspace.stackingOrder || workspace.windowList();
+var under = [];
+for (var i = 0; i < wins.length; i++) {
+    var w = wins[i];
+    if (w.minimized || w.dock || w.desktopWindow || w.normalWindow === false) continue;
+    var g = w.frameGeometry;
+    if (g.x <= p.x && p.x < g.x + g.width && g.y <= p.y && p.y < g.y + g.height) {
+        under.push(describeWindow(w));
+    }
+}
+"""
+        data = self._query_json(script, "[describeWindow(workspace.activeWindow), [p.x, p.y], under]", None)
+        if not data:
+            return None, None, []
+        active, point, windows = data
+        return (
+            self._window_from_json(active) if active else None,
+            self._cursor_from_json(point),
+            [self._window_from_json(item) for item in windows],
+        )
 
     def raise_window(self, window: WindowInfo) -> bool:
         """Unminimize and activate target window in KWin so its controls are visible."""
@@ -852,6 +934,9 @@ callDBus("{self.dbus_service}", "{self.DBUS_PATH}", "", "report", JSON.stringify
 
             bridge.payload = None
             bridge.event.clear()
+            request_id = str(time.monotonic_ns())
+            bridge.request_id = request_id
+            script_source = script_source.replace('"report",', f'"report", "{request_id}",', 1)
 
             from PyQt6.QtCore import QCoreApplication, QEventLoop, QTimer
 
@@ -859,7 +944,7 @@ callDBus("{self.dbus_service}", "{self.DBUS_PATH}", "", "report", JSON.stringify
             is_main = threading.current_thread() is threading.main_thread()
 
             if is_main and app is not None:
-                bridge._exec_kwin_js(script_source)
+                bridge._exec_kwin_js(request_id, script_source)
                 if not bridge.event.is_set():
                     loop = QEventLoop()
                     deadline = time.monotonic() + self.bus_timeout_sec
@@ -874,9 +959,10 @@ callDBus("{self.dbus_service}", "{self.DBUS_PATH}", "", "report", JSON.stringify
                     loop.exec()
                     timer.stop()
             else:
-                bridge._trigger_query.emit(script_source)
+                bridge._trigger_query.emit(request_id, script_source)
                 bridge.event.wait(timeout=self.bus_timeout_sec)
 
+            bridge.request_id = ""
             return bridge.payload
 
 

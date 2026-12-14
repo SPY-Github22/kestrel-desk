@@ -14,9 +14,11 @@ import signal
 import subprocess
 import sys
 from dataclasses import dataclass
+from functools import partial
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 # Ensure project root is in sys.path
 _PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
@@ -44,8 +46,9 @@ from src.core.ipc_server import AlexaIPCServer
 from src.core.memory_store import MemoryStore
 from src.core.note_formatter import note_command
 from src.core.phrase_matcher import parse_duration_seconds
+from src.core.web_targets import assess_url_safety, context_web_url, extract_first_url, peek_url_redirects
 from src.vision.screen_locator import ScreenLocator, is_risky_target
-from src.vision.screen_reader import ScreenReader
+from src.vision.screen_reader import ScreenContextMonitor, ScreenReader, ScreenSnapshot
 from src.ui.screen_pointer_overlay import ScreenPointerOverlay
 from src.voice.song_recognizer import SongRecognizer
 from src.media.spotify_controller import SpotifyController
@@ -67,16 +70,18 @@ class PendingConfirmation:
     callback: Callable[[], Tuple[bool, str]]
     expires_at: float
     local_only: bool = False
+    affirmative: Optional[str] = None
 
 
 @dataclass
 class PendingClarification:
     """Rare missing-slot question asked by Alexa (12s TTL)."""
 
-    kind: str  # 'timer_duration' | 'window_app'
+    kind: str
     prompt: str
     template: str
     expires_at: float
+    screen_snapshot: Optional[ScreenSnapshot] = None
 
 
 class MiniAlexaDaemon:
@@ -106,16 +111,24 @@ class MiniAlexaDaemon:
         self.spotify = spotify_controller or SpotifyController()
         self.desktop = desktop_controller or DesktopController()
         self.screen_locator = screen_locator or ScreenLocator()
+        self.context = conversation_context or ConversationContext()
+        self.lockscreen_monitor = lockscreen_monitor
         atspi = getattr(self.screen_locator, "_atspi_finder", None)
+        collect_nodes = getattr(atspi, "_collect_live_nodes", None)
+        provider = getattr(self.screen_locator, "_provider", None)
         self.screen_reader = ScreenReader(
             window_lister=self.screen_locator._window_lister,
-            atspi_collector=getattr(atspi, "_collect_live_nodes", None),
+            atspi_collector=partial(collect_nodes, include_link_urls=True) if collect_nodes else None,
+            cursor_provider=getattr(provider, "get_cursor_pos", None),
+            context_sampler=getattr(provider, "get_screen_context", None),
+            desktop_size_provider=getattr(provider, "get_desktop_size", None),
+            remember_link=self.context.remember_screen_link,
         )
+        self.screen_context_monitor = ScreenContextMonitor(self.screen_reader, is_locked=self._is_screen_locked)
         self.browser_tabs = BrowserTabController(self.screen_locator, self.desktop)
         self.pointer_overlay = pointer_overlay
-        self.system = system_controller or SystemController(screen_locator=self.screen_locator)
+        self.system = system_controller or SystemController(screen_locator=self.screen_locator, kwin_provider=provider)
         self.timers = timer_manager or TimerManager(on_timer_expired=self._on_timer_expired)
-        self.context = conversation_context or ConversationContext()
         self.memory = memory_store or MemoryStore()
         self.telemetry = telemetry_monitor or SystemTelemetryMonitor(
             on_alert=self._on_telemetry_alert
@@ -128,7 +141,6 @@ class MiniAlexaDaemon:
         self.tts = tts or TTSFeedback()
         self.widget = widget
         self.tray = tray_icon
-        self.lockscreen_monitor = lockscreen_monitor
         self.enable_tts = enable_tts
         self._was_playing_before_wake = False
         self._interaction_lock = threading.Lock()
@@ -638,7 +650,7 @@ class MiniAlexaDaemon:
                 res = self.execute_terminal_command(clause_resolved, _routine_depth=_routine_depth)
                 last_msg = res.get("message", last_msg)
                 last_intent = res.get("intent", last_intent)
-                if self._pending_confirmation is not None:
+                if self._pending_confirmation is not None or self._pending_clarification is not None:
                     return res
                 if res.get("status") != "ok" or res.get("ok") is False:
                     return res
@@ -992,7 +1004,7 @@ class MiniAlexaDaemon:
         for idx, clause in enumerate(clauses):
             clause_resolved = self.context.resolve_text(clause) if idx > 0 else clause
             ok = self.process_command(clause_resolved, _routine_depth=_routine_depth)
-            if not ok or self._pending_confirmation is not None:
+            if not ok or self._pending_confirmation is not None or self._pending_clarification is not None:
                 break
             if idx + 1 < len(clauses):
                 p = self.parser.parse(clause_resolved)
@@ -1011,6 +1023,15 @@ class MiniAlexaDaemon:
             return None
 
         verdict = parse_confirmation_reply(raw_text)
+        if pending.affirmative and verdict is not False:
+            if self.parser.normalize(raw_text) == pending.affirmative:
+                verdict = True
+            elif verdict is True:
+                with self._confirmation_lock:
+                    if self._pending_confirmation is None:
+                        self._pending_confirmation = pending
+                self._notify(pending.description, CircleState.RESPONDING, speak=speak, local_only=pending.local_only)
+                return False, pending.description
         if verdict is None:
             return None
         ok, msg = pending.callback() if verdict else (False, "Cancelled.")
@@ -1019,19 +1040,29 @@ class MiniAlexaDaemon:
         )
         return ok, msg
 
-    def _arm_clarification(self, kind: str, prompt_msg: str, template: str, speak: bool, arm_voice: bool) -> str:
+    def _arm_clarification(
+        self, kind: str, prompt_msg: str, template: str, speak: bool, arm_voice: bool, *,
+        screen_snapshot: Optional[ScreenSnapshot] = None,
+    ) -> str:
         """Store a rare missing-slot clarification question for 12s and optionally re-arm mic."""
-        self._pending_clarification = PendingClarification(
+        pending = PendingClarification(
             kind=kind,
             prompt=prompt_msg,
             template=template,
             expires_at=time.monotonic() + 12.0,
+            screen_snapshot=screen_snapshot,
         )
-        self._notify(prompt_msg, CircleState.RESPONDING, speak=speak)
+        self._pending_clarification = pending
+        local_only = screen_snapshot is not None
+        self._notify(prompt_msg, CircleState.RESPONDING, speak=speak, local_only=local_only)
         if arm_voice:
             def _rearm() -> None:
                 time.sleep(1.1)
-                if self._pending_clarification is not None:
+                if local_only:
+                    while self._pending_clarification is pending and self.tts.is_speaking() is True:
+                        time.sleep(0.1)
+                    pending.expires_at = time.monotonic() + 12.0
+                if self._pending_clarification is pending:
                     self.voice_engine._trigger_wake()
             threading.Thread(target=_rearm, daemon=True).start()
         return prompt_msg
@@ -1060,6 +1091,29 @@ class MiniAlexaDaemon:
             self._notify(msg, CircleState.IDLE, speak=speak)
             return False, msg
 
+        if pending.screen_snapshot is not None:
+            self._pending_clarification = None
+            if self._is_screen_locked():
+                return False, "Unlock the screen first to continue reading it."
+            normalized = self.parser.normalize(raw_text)
+            parsed = self.parser.parse(raw_text, allow_song_fallback=False)
+            mode = None
+            if re.fullmatch(r"(?:a )?(?:quick )?summary|summari[sz]e(?: it)?", normalized):
+                mode = "summary"
+            elif re.fullmatch(r"(?:read(?: out)? )?(?:everything|all(?: of it| the text)?)(?: read out)?", normalized):
+                mode = "full"
+            elif parsed.intent == IntentType.READ_SCREEN and parsed.screen_mode in ("summary", "full", "targeted"):
+                mode = parsed.screen_mode
+            elif parsed.intent in (IntentType.UNKNOWN, IntentType.WEB_SEARCH) or re.fullmatch(
+                r"(?:(?:just|only|show(?: me)?|read|find) )*(?:the |any )?(?:errors?|links?|warnings?|urls?)", normalized,
+            ):
+                mode = "targeted"
+            if mode:
+                ok, msg = self.screen_reader.answer_question(raw_text, mode=mode, snapshot=pending.screen_snapshot)
+                self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
+                return ok, msg
+            return None
+
         if pending.kind == "timer_duration":
             secs = parse_duration_seconds(raw_text)
             if secs:
@@ -1087,6 +1141,7 @@ class MiniAlexaDaemon:
         arm_voice: bool,
         *,
         local_only: bool = False,
+        affirmative: Optional[str] = None,
     ) -> str:
         """Store a deferred action for ten seconds and optionally re-arm voice."""
         pending = PendingConfirmation(
@@ -1094,6 +1149,7 @@ class MiniAlexaDaemon:
             callback=callback,
             expires_at=time.monotonic() + 10.0,
             local_only=local_only,
+            affirmative=affirmative,
         )
         with self._confirmation_lock:
             self._pending_confirmation = pending
@@ -1101,6 +1157,10 @@ class MiniAlexaDaemon:
         if arm_voice:
             def _rearm() -> None:
                 time.sleep(1.3)
+                if local_only:
+                    while self._pending_confirmation is pending and self.tts.is_speaking() is True:
+                        time.sleep(0.1)
+                    pending.expires_at = time.monotonic() + 10.0
                 if self._pending_confirmation is pending:
                     self.voice_engine._trigger_wake()
             threading.Thread(target=_rearm, daemon=True).start()
@@ -1217,10 +1277,17 @@ class MiniAlexaDaemon:
             return self._handle_find_on_screen(parsed.query or raw_text, speak=True)
 
         if parsed.intent == IntentType.READ_SCREEN:
-            return self._handle_read_screen(parsed.query or raw_text, speak=speak_default)
+            return self._handle_read_screen(
+                parsed.query or raw_text, parsed.screen_mode or "generic", speak=speak_default, arm_voice=arm_voice_confirm,
+            )
 
         if parsed.intent == IntentType.CHECK_LINK_SAFETY:
-            return self._handle_check_link_safety(parsed.query or raw_text, speak=speak_default)
+            return self._handle_check_link_safety(
+                parsed.query or raw_text, speak=speak_default, inspect_redirects=parsed.screen_mode == "redirects",
+            )
+
+        if parsed.intent == IntentType.OPEN_CONTEXT_LINK:
+            return self._handle_open_context_link(parsed.query or raw_text, speak=speak_default, arm_voice=arm_voice_confirm)
 
         if parsed.intent == IntentType.CLICK_ON_SCREEN:
             return self._handle_click_on_screen(
@@ -1636,34 +1703,108 @@ class MiniAlexaDaemon:
             except Exception:
                 pass
 
-    def _handle_read_screen(self, query: str, speak: bool) -> Tuple[bool, str]:
+    def _is_screen_locked(self) -> bool:
+        return bool(self.lockscreen_monitor and self.lockscreen_monitor.is_locked)
+
+    def _handle_read_screen(self, query: str, mode: str, speak: bool, arm_voice: bool) -> Tuple[bool, str]:
         self.context.clear_screen_target()
-        if "google lens" in (query or "").casefold():
+        if self._is_screen_locked():
+            ok, msg = False, "Unlock the screen first to use screen vision."
+        elif mode == "pointer":
+            position_only = self.parser.normalize(query).startswith("where is ")
+            ok, msg = self.screen_reader.inspect_under_pointer(position_only=position_only)
+        elif mode == "motion":
+            ok, msg = self.screen_reader.describe_pointer_motion()
+        elif mode == "history":
+            ok, msg = self.screen_reader.describe_history()
+        elif mode == "recognize" and self.parser.normalize(query) == "open google lens":
             ok, msg = self.system.open_in_chrome("https://lens.google.com/")
-            self._notify(msg, CircleState.RESPONDING if ok else CircleState.ERROR, speak=speak)
-            return ok, msg
-        ok, msg = self.screen_reader.answer_question(query, web_search=self.web_search)
-        self._notify(msg, CircleState.RESPONDING if ok else CircleState.ERROR, speak=speak)
+        else:
+            snapshot = self.screen_reader.capture_snapshot() if mode == "generic" else None
+            if snapshot and len(snapshot.visible_lines) >= 12:
+                prompt = (
+                    f"You're in {snapshot.app_name} ({snapshot.window_title}) with {len(snapshot.visible_lines)} lines of text. "
+                    "Want a quick summary, everything read out, or something specific like errors or links?"
+                )
+                return True, self._arm_clarification(
+                    "screen_read", prompt, "", speak, arm_voice, screen_snapshot=snapshot,
+                )
+            ok, msg = self.screen_reader.answer_question(
+                query, web_search=self.web_search, mode=mode, snapshot=snapshot,
+            )
+        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
         return ok, msg
 
-    def _handle_check_link_safety(self, query: str, speak: bool) -> Tuple[bool, str]:
-        from src.core.web_targets import assess_url_safety, extract_first_url
-
+    def _handle_check_link_safety(self, query: str, speak: bool, inspect_redirects: bool = False) -> Tuple[bool, str]:
         self.context.clear_screen_target()
         q_low = (query or "").casefold()
-        if "copied" in q_low or "clipboard" in q_low:
-            if self.lockscreen_monitor and self.lockscreen_monitor.is_locked:
-                return False, "Unlock the screen first to inspect your clipboard."
-            ok_clip, clip_text = self.desktop.read_clipboard_text()
-            if not ok_clip:
-                self._notify(clip_text, CircleState.ERROR, speak=speak)
-                return False, clip_text
-            target = extract_first_url(clip_text) or clip_text.strip()
-            msg = assess_url_safety(target).summary()
-            self._notify(msg, CircleState.RESPONDING, speak=speak, local_only=True)
-            return True, msg
-        ok, msg = self.screen_reader.check_link_safety(query)
-        self._notify(msg, CircleState.RESPONDING if ok else CircleState.ERROR, speak=speak, local_only=True)
+        direct = extract_first_url(query)
+        if self._is_screen_locked() and not direct:
+            ok, msg = False, "Unlock the screen first to inspect a screen or clipboard link."
+        elif not direct and re.search(r"\b(?:copied|clipboard)\b", q_low):
+            ok, clip_text = self.desktop.read_clipboard_text()
+            if ok:
+                found = extract_first_url(clip_text)
+                target = found or clip_text
+                if found or context_web_url(target):
+                    self.context.remember_screen_link(target)
+                msg = assess_url_safety(target).summary()
+                if inspect_redirects:
+                    msg = f"{msg} {peek_url_redirects(target)}"
+            else:
+                msg = clip_text
+        else:
+            named_context = bool(re.search(r"\b(?:that|it)\b", q_low)) and "on my screen" not in q_low
+            target = self.context.recent_screen_link(qr_only="qr" in q_low) if named_context else None
+            if inspect_redirects or target:
+                ok, msg = self.screen_reader.check_link_safety(query, inspect_redirects=inspect_redirects, context_target=target)
+            else:
+                ok, msg = self.screen_reader.check_link_safety(query)
+        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
+        return ok, msg
+
+    def _handle_open_context_link(self, query: str, speak: bool, arm_voice: bool) -> Tuple[bool, str]:
+        self.context.clear_screen_target()
+        if self._is_screen_locked():
+            return False, "Unlock the screen first to open a screen or QR link."
+
+        source = "either"
+        if "link on " in query:
+            source = "screen"
+        elif re.search(r"\bqr\b", query):
+            source = "qr"
+        target = self.context.recent_screen_link(qr_only=source == "qr") if source != "screen" else None
+        if not target:
+            target, _, _ = self.screen_reader.find_link(source=source)
+        if not target:
+            msg = "I couldn't find a link or QR code to open."
+            self._notify(msg, CircleState.IDLE, speak=speak, local_only=True)
+            return False, msg
+
+        report = assess_url_safety(target)
+        url = context_web_url(target)
+        if url is None:
+            msg = f"{report.summary()} Opening in Chrome requires a valid HTTP or HTTPS address."
+            self._notify(msg, CircleState.IDLE, speak=speak, local_only=True)
+            return False, msg
+
+        def open_link() -> Tuple[bool, str]:
+            if self._is_screen_locked():
+                return False, "Unlock the screen first to open the link."
+            return self.system.open_in_chrome(url)
+
+        domain = urlsplit(url).hostname
+        if report.verdict == "unsafe":
+            msg = f"Blocked {domain}. {report.summary()} To override, say or type ‘open unsafe link’."
+            return False, self._arm_confirmation(
+                msg, open_link, speak, arm_voice, local_only=True, affirmative="open unsafe link",
+            )
+        if report.verdict == "caution":
+            msg = f"Open {domain} in Chrome? {report.summary()}"
+            return True, self._arm_confirmation(msg, open_link, speak, arm_voice, local_only=True)
+
+        ok, msg = open_link()
+        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
         return ok, msg
 
     def _on_telemetry_alert(self, message: str) -> None:
@@ -1693,6 +1834,7 @@ class MiniAlexaDaemon:
         self.ipc.start()
         self.spotify.start_playback_watcher()
         self.telemetry.start()
+        self.screen_context_monitor.start()
         self.voice_engine.start_listening()
 
     def stop(self) -> None:
@@ -1704,6 +1846,7 @@ class MiniAlexaDaemon:
         self.ipc.stop()
         self.timers.stop()
         self.telemetry.stop()
+        self.screen_context_monitor.stop()
         self.memory.close()
         with self._confirmation_lock:
             self._pending_confirmation = None

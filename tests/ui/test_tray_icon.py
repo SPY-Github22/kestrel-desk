@@ -19,7 +19,8 @@ def qapp():
 
 def test_lockscreen_monitor_signals(qapp):
     with patch("src.ui.tray_icon.QDBusConnection.sessionBus") as mock_bus_func, \
-         patch("src.ui.tray_icon.QDBusInterface") as mock_iface_class:
+         patch("src.ui.tray_icon.QDBusInterface") as mock_iface_class, \
+         patch.object(LockscreenMonitor, "_is_quickshell_running", return_value=False):
         mock_bus = MagicMock()
         mock_bus_func.return_value = mock_bus
 

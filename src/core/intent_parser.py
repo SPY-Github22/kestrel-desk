@@ -55,6 +55,7 @@ class IntentType(Enum):
     FIND_ON_SCREEN = auto()
     READ_SCREEN = auto()
     CHECK_LINK_SAFETY = auto()
+    OPEN_CONTEXT_LINK = auto()
     CLICK_ON_SCREEN = auto()
     SCROLL = auto()
     WINDOW_ACTION = auto()
@@ -104,6 +105,7 @@ class ParsedIntent:
     query: Optional[str] = None
     value: Optional[int] = None
     browser_tab: Optional[BrowserTabCommand] = None
+    screen_mode: Optional[str] = None
 
 
 WORD_TO_NUMBER: Dict[str, int] = {
@@ -304,6 +306,31 @@ _CONFIRM_SELF_CORRECT_YES_RE = re.compile(
     re.IGNORECASE,
 )
 
+_SCREEN_MODES = {
+    "pointer": r"(?:what(?:s| is) under (?:(?:my|the) )?(?:mouse(?: pointer)?|cursor|pointer)|where is (?:my|the) (?:mouse(?: pointer)?|cursor|pointer)|what am i pointing at)",
+    "motion": r"(?:am i moving (?:my|the) mouse|is (?:my|the) (?:mouse|cursor|pointer) moving)",
+    "history": r"(?:what did i have open before this|what was i just looking at|what was (?:open|on my screen) before this)",
+    "summary": r"(?:summarize (?:(?:whats|what is) on )?(?:my|the|this) screen|give me (?:a )?(?:quick )?summary of (?:my|the|this) screen)",
+    "full": r"read(?: out)? (?:everything|all(?: the)? text)(?: (?:on|from))? (?:my|the|this) screen",
+    "recognize": r"(?:scan (?:the )?(?:qr|barcode)(?: code)?(?: on (?:my|the) screen)?|open google lens)",
+    "generic": (
+        r"(?:describe|read(?: (?:whats|what is) on)?|scan|check|see|whats(?: on)?|what is(?: on)?)"
+        r" (?:my|the|this) screen"
+    ),
+    "targeted": (
+        r"(?:(?:whats|what is|what does) (?:that|this) error(?: say)?|read (?:that|this) error"
+        r"|(?:look up|search(?: for)?) (?:(?:whats|what is) on )?(?:my|the) screen"
+        r"|(?:read|find|show(?: me)?|check) (?:the |any )?.+ on (?:my|the|this) screen)"
+    ),
+}
+
+_CONTEXT_LINK_RE = re.compile(
+    r"open (?:(?:this|that) link|(?:the |that )qr(?: (?:code|link))?"
+    r"|(?:the |a )link on (?:my|the|this) screen)(?: in chrome)?"
+)
+
+_REDIRECT_CHECK_RE = re.compile(r"(?:check|inspect|peek at|show(?: me)?) (?:the )?redirects? (?:for|of) .+")
+
 
 def parse_confirmation_reply(raw_transcript: str) -> Optional[bool]:
     """Return True for confirmation, False for cancellation, None if unclear."""
@@ -361,7 +388,7 @@ class IntentParser:
 
     def normalize(self, text: str) -> str:
         """Clean and normalize transcript text for deterministic matching."""
-        cleaned = text.strip().lower()
+        cleaned = text.strip().lower().replace("’", "'")
         # Handle contractions before stripping punctuation
         cleaned = re.sub(r"\bwhat's\b", "what is", cleaned)
         cleaned = re.sub(r"\bit's\b", "it is", cleaned)
@@ -466,27 +493,22 @@ class IntentParser:
             return ParsedIntent(IntentType.CLIPBOARD_READ, raw_transcript)
         if re.fullmatch(rf"(?:look up|search for|search online for|google) {clipboard}", normalized):
             return ParsedIntent(IntentType.CLIPBOARD_SEARCH, raw_transcript)
+        if _CONTEXT_LINK_RE.fullmatch(normalized):
+            return ParsedIntent(IntentType.OPEN_CONTEXT_LINK, raw_transcript, query=normalized)
+        if _REDIRECT_CHECK_RE.fullmatch(normalized):
+            return ParsedIntent(IntentType.CHECK_LINK_SAFETY, raw_transcript, query=raw_transcript.strip(), screen_mode="redirects")
         if re.fullmatch(
             r"(?:is\s+(?:this|that|the)\s+(?:link|url|website|site|qr(?:\s+code)?)\s+safe(?:\s+or\s+not)?|"
             r"is\s+it\s+safe(?:\s+or\s+not)?|"
             r"is\s+(?:what\s+i\s+(?:just\s+)?copied|my\s+clipboard)\s+safe(?:\s+or\s+not)?|"
             r"(?:check|verify)\s+(?:if\s+)?(?:(?:this|that|the)\s+)?(?:link|url|qr(?:\s+code)?)\s*(?:is\s+safe(?:\s+or\s+not)?)?|"
-            r"(?:check|verify)\s+(?:if\s+)?.+\s+is\s+safe(?:\s+or\s+not)?|"
-            r"is\s+\S+\.\S+\s+safe(?:\s+or\s+not)?)",
+            r"(?:check|verify)\s+(?:if\s+)?.+\s+is\s+safe(?:\s+or\s+not)?)",
             normalized,
-        ):
+        ) or re.search(r"\bis\s+(?:https?://\S+|\S+\.\S+)\s+safe(?:\s+or\s+not)?[?.!]*$", raw_transcript, re.IGNORECASE):
             return ParsedIntent(IntentType.CHECK_LINK_SAFETY, raw_transcript, query=raw_transcript.strip())
-        if re.fullmatch(
-            r"(?:(?:what(?:'?s| is)|describe|read|scan|summarize|check|see)\s+(?:on\s+)?(?:my|the|this)\s+screen"
-            r"|can\s+you\s+(?:see|read)\s+(?:my|the)\s+screen"
-            r"|(?:look\s+up|search(?:\s+for)?)\s+(?:what(?:'?s| is)\s+on\s+)?(?:my|the)\s+screen"
-            r"|scan\s+(?:the\s+)?(?:qr|barcode)(?:\s+code)?(?:\s+on\s+(?:my|the)\s+screen)?"
-            r"|what(?:'?s| is| does)\s+(?:that|this)\s+error(?:\s+say)?"
-            r"|read\s+(?:that|this)\s+error"
-            r"|open\s+google\s+lens)",
-            normalized,
-        ):
-            return ParsedIntent(IntentType.READ_SCREEN, raw_transcript, query=raw_transcript.strip())
+        for mode, pattern in _SCREEN_MODES.items():
+            if re.fullmatch(pattern, normalized):
+                return ParsedIntent(IntentType.READ_SCREEN, raw_transcript, query=raw_transcript.strip(), screen_mode=mode)
         tab = parse_browser_tab_command(normalized)
         if tab and not (tab.guide and tab.action == "switch" and tab.browser == "firefox"):
             return ParsedIntent(IntentType.BROWSER_TAB, raw_transcript, browser_tab=tab)

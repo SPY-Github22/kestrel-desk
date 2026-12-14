@@ -10,6 +10,7 @@ from src.daemon import MiniAlexaDaemon
 from src.core.intent_parser import IntentParser, SASSY_HOW_ARE_YOU_EN, SASSY_HOW_ARE_YOU_HI
 from src.core.memory_store import MemoryStore
 from src.vision.screen_locator import TargetLocation, WindowInfo
+from src.vision.screen_reader import ScreenSnapshot
 from src.voice.song_recognizer import RecognizedSong
 from src.media.spotify_controller import TrackInfo
 
@@ -1114,8 +1115,8 @@ def test_read_screen_reads_active_window_and_supports_google_lens(mock_component
     daemon, _, _, _ = mock_components
     monkeypatch.setattr(
         daemon.screen_reader,
-        "answer_question",
-        lambda q, web_search=None: (True, "You're in Konsole (Build Log)."),
+        "capture_snapshot",
+        lambda **kwargs: ScreenSnapshot("Konsole", "Build Log"),
     )
     res = daemon.execute_terminal_command("what's on my screen")
     assert res["ok"] is True
@@ -1142,4 +1143,88 @@ def test_check_link_safety_on_clipboard_and_screen_stays_offline(mock_components
     res2 = daemon.execute_terminal_command("is this link safe")
     assert res2["ok"] is True
     assert "Caution" in res2["message"]
+    daemon.system.open_in_chrome.assert_not_called()
+
+
+def test_daemon_opens_firefox_then_caches_dense_screen_for_clarification(mock_components, monkeypatch):
+    daemon, _, _, _ = mock_components
+    lines = [f"Build output row {i}" for i in range(12)]
+    capture = MagicMock(return_value=ScreenSnapshot("Firefox", "Build output", visible_lines=lines))
+    monkeypatch.setattr(daemon.screen_reader, "capture_snapshot", capture)
+    result = daemon.execute_terminal_command("open firefox and read what's on my screen")
+    assert result["ok"] and result["intent"] == "READ_SCREEN"
+    daemon.system.open_app.assert_called_once_with("firefox")
+    daemon.system.wait_for_window.assert_called_once_with("firefox", timeout_sec=2.0, require_active=True)
+    assert "12 lines of text" in result["message"]
+    assert "quick summary" in result["message"]
+    result = daemon.execute_terminal_command("everything")
+    assert result["ok"] and result["intent"] == "CLARIFICATION"
+    assert result["message"].splitlines()[1:] == lines
+    capture.assert_called_once()
+
+
+def test_daemon_pointer_and_history_stay_local(mock_components, monkeypatch):
+    daemon, _, _, _ = mock_components
+    inspect = MagicMock(return_value=(True, "Your mouse is at (123, 456)."))
+    monkeypatch.setattr(daemon.screen_reader, "inspect_under_pointer", inspect)
+    monkeypatch.setattr(daemon.screen_reader, "describe_pointer_motion", lambda: (True, "Your mouse is moving."))
+    monkeypatch.setattr(daemon.screen_reader, "describe_history", lambda: (True, "Before this, you were in Konsole."))
+    assert "(123, 456)" in daemon.execute_terminal_command("where is my mouse")["message"]
+    inspect.assert_called_once_with(position_only=True)
+    assert daemon.process_command("what's under my mouse") is True
+    inspect.assert_called_with(position_only=False)
+    assert "moving" in daemon.execute_terminal_command("am I moving my mouse")["message"]
+    assert "Konsole" in daemon.execute_terminal_command("what did I have open before this")["message"]
+    daemon.web_search.answer_query.assert_not_called()
+
+
+def test_daemon_context_link_checks_and_binds_confirmations(mock_components, monkeypatch):
+    daemon, _, _, _ = mock_components
+    open_chrome = daemon.system.open_in_chrome
+    open_chrome.return_value = (True, "Opening in Chrome.")
+    daemon.context.record_turn("open Firefox", "OPEN_APP", app="firefox")
+
+    daemon.context.remember_screen_link(None, "https://bit.ly/example")
+    result = daemon.execute_terminal_command("open the qr link")
+    assert result["confirmation_required"] and "bit.ly" in result["message"]
+    assert "shortener" in result["message"]
+    open_chrome.assert_not_called()
+
+    # Bind the confirmation to the URL the user heard.
+    daemon.context.remember_screen_link("https://other.example/new")
+    assert daemon.process_command("yes") is True
+    open_chrome.assert_called_once_with("https://bit.ly/example")
+    open_chrome.reset_mock()
+
+    daemon.context.remember_screen_link("https://example.com/download.exe")
+    result = daemon.execute_terminal_command("open that link in chrome")
+    assert result["ok"] is False and "Blocked example.com" in result["message"]
+    assert daemon.execute_terminal_command("yes")["ok"] is False
+    open_chrome.assert_not_called()
+    assert daemon.execute_terminal_command("open unsafe link")["ok"] is True
+    open_chrome.assert_called_once_with("https://example.com/download.exe")
+    open_chrome.reset_mock()
+
+    daemon.context.remember_screen_link("https://example.com@other.example/")
+    result = daemon.execute_terminal_command("open that link")
+    assert not result["ok"] and not result["confirmation_required"] and "userinfo" in result["message"]
+
+    scan = MagicMock(return_value=("https://example.com/read", "Link", "Firefox"))
+    monkeypatch.setattr(daemon.screen_reader, "find_link", scan)
+    assert daemon.execute_terminal_command("open the link on my screen")["ok"] is True
+    scan.assert_called_once_with(source="screen")
+    open_chrome.assert_called_once_with("https://example.com/read")
+
+
+def test_daemon_static_safety_remembers_target_and_opt_in_redirect_check(mock_components, monkeypatch):
+    daemon, _, _, _ = mock_components
+    peek = MagicMock(return_value="Preview reached example.com.")
+    monkeypatch.setattr("src.vision.screen_reader.peek_url_redirects", peek)
+    result = daemon.execute_terminal_command("is https://bit.ly/test safe")
+    assert "Caution" in result["message"]
+    peek.assert_not_called()
+    assert daemon.context.recent_screen_link() == "https://bit.ly/test"
+    result = daemon.execute_terminal_command("check redirects for that link")
+    assert "Preview reached example.com" in result["message"]
+    peek.assert_called_once_with("https://bit.ly/test")
     daemon.system.open_in_chrome.assert_not_called()

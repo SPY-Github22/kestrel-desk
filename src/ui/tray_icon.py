@@ -50,7 +50,7 @@ class LockscreenMonitor(QObject):
         """Check if Quickshell lockscreen process is currently running."""
         try:
             res = subprocess.run(
-                ["pgrep", "-f", "quickshell.*lock"],
+                ["pgrep", "-f", r"^(?:.*/)?quickshell\b.*lock"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )

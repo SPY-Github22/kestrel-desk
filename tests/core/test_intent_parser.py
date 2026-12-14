@@ -1129,3 +1129,37 @@ def test_read_screen_intent(parser, phrase):
 )
 def test_check_link_safety_intent(parser, phrase):
     assert parser.parse(phrase).intent == IntentType.CHECK_LINK_SAFETY
+
+
+@pytest.mark.parametrize(("phrase", "mode"), [
+    ("read what's on my screen", "generic"),
+    ("read what’s on my screen", "generic"),
+    ("summarize my screen", "summary"),
+    ("read everything on my screen", "full"),
+    ("where is my mouse", "pointer"),
+    ("what's under my mouse", "pointer"),
+    ("what am I pointing at", "pointer"),
+    ("am I moving my mouse?", "motion"),
+    ("what did I have open before this?", "history"),
+    ("what was I just looking at?", "history"),
+    ("read the errors on my screen", "targeted"),
+    ("scan the QR code", "recognize"),
+])
+def test_screen_modes_and_compound_routing(parser, phrase, mode):
+    result = parser.parse(phrase)
+    assert result.intent == IntentType.READ_SCREEN
+    assert result.screen_mode == mode
+    clauses = parser.split_chained_commands(f"open firefox and {phrase}")
+    assert clauses == ["open firefox", phrase]
+
+
+@pytest.mark.parametrize("phrase", ["open that link", "open the qr link", "open the link on my screen", "open that link in Chrome"])
+def test_open_context_link_precedes_generic_navigation(parser, phrase):
+    assert parser.parse(phrase).intent == IntentType.OPEN_CONTEXT_LINK
+
+
+def test_redirect_preview_requires_explicit_subcommand(parser):
+    assert parser.parse("check if https://bit.ly/test is safe").screen_mode is None
+    result = parser.parse("check redirects for https://bit.ly/test")
+    assert result.intent == IntentType.CHECK_LINK_SAFETY
+    assert result.screen_mode == "redirects"

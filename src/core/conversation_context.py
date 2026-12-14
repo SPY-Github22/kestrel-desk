@@ -53,7 +53,7 @@ _ORDINAL_ONE_RE = re.compile(
 # Standalone anaphoric references in desktop/window commands
 _APP_PRONOUN_RE = re.compile(
     r"(?<!\S)(?:the\s+same\s+(?:app|window|one)|that\s+(?:app|window|one)|"
-    r"this\s+(?:app|window|one)|the\s+(?:app|window)|it|that)(?=[.,?!]*(?:\s|$))",
+    r"this\s+(?:app|window|one)|the\s+(?:app|window)|it|that(?!\s+(?:link|qr|url|error)\b))(?=[.,?!]*(?:\s|$))",
     re.IGNORECASE,
 )
 
@@ -74,7 +74,7 @@ _TOPIC_SHIFT_RE = re.compile(
 
 _CHROME_REFERENCE_RE = re.compile(
     r"^(?:(?:(?:hey|hi|ok|okay)\s+)?alexa[\s,]+)?(?:please\s+)?"
-    r"(?:open|reopen|visit|go\s+to)\s+(?:it|(?:that|the\s+same)\s+(?:site|page|link))\s+"
+    r"(?:open|reopen|visit|go\s+to)\s+(?:it|that\s+(?:site|page)|the\s+same\s+(?:site|page|link))\s+"
     r"in\s+(?:google\s+)?chrome(?:\s+please)?[?!.]*$",
     re.IGNORECASE,
 )
@@ -121,6 +121,8 @@ class ConversationContext:
         self._last_action: Optional[str] = None
         self._last_target_point: Optional[Tuple[int, int]] = None
         self._last_target_label: Optional[str] = None
+        self._last_seen_url: Optional[Tuple[str, float]] = None
+        self._last_qr_payload: Optional[Tuple[str, float]] = None
         self._last_updated: float = 0.0
         self._history_cursor: Optional[int] = None
 
@@ -137,8 +139,30 @@ class ConversationContext:
             self._last_action = None
             self._last_target_point = None
             self._last_target_label = None
+            self._last_seen_url = None
+            self._last_qr_payload = None
             self._last_updated = 0.0
             self._history_cursor = None
+
+    def remember_screen_link(self, url: Optional[str], qr_payload: Optional[str] = None) -> None:
+        """Remember the last observed URL and QR payload for short-lived follow-ups."""
+        now = self._clock()
+        with self._lock:
+            if url:
+                self._last_seen_url = (url, now)
+            if qr_payload:
+                self._last_qr_payload = (qr_payload, now)
+
+    def recent_screen_link(self, *, qr_only: bool = False) -> Optional[str]:
+        cutoff = self._clock() - self.ttl_sec
+        with self._lock:
+            entries = (self._last_qr_payload,) if qr_only else (self._last_qr_payload, self._last_seen_url)
+            latest = max(
+                (entry for entry in entries if entry and entry[1] >= cutoff),
+                key=lambda entry: entry[1],
+                default=None,
+            )
+            return latest[0] if latest else None
 
     def record_turn(
         self,

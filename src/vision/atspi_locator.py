@@ -74,6 +74,7 @@ class AtspiNodeBox:
     showing: bool = True
     enabled: bool = True
     app_name: str = ""
+    url: str = ""
 
     @property
     def cx(self) -> int:
@@ -272,7 +273,7 @@ class AtspiTargetFinder:
             query_hint=query_hint,
         )
 
-    def _collect_live_nodes(self, app_names: Sequence[str]) -> List[AtspiNodeBox]:
+    def _collect_live_nodes(self, app_names: Sequence[str], *, include_link_urls: bool = False) -> List[AtspiNodeBox]:
         try:
             import gi
 
@@ -344,6 +345,13 @@ class AtspiTargetFinder:
                         if comp is not None:
                             rect = comp.get_extents(Atspi.CoordType.SCREEN)
                             if rect.width >= 4 and rect.height >= 4 and rect.x > -4000 and rect.y > -4000:
+                                url = ""
+                                if include_link_urls and role_name == "link":
+                                    try:
+                                        hyperlink = acc.get_hyperlink()
+                                        url = (hyperlink.get_uri(0) or "") if hyperlink else ""
+                                    except Exception:
+                                        pass
                                 nodes.append(
                                     AtspiNodeBox(
                                         name=name,
@@ -356,6 +364,7 @@ class AtspiTargetFinder:
                                         showing=showing,
                                         enabled=enabled,
                                         app_name=app_name,
+                                        url=url,
                                     )
                                 )
 
