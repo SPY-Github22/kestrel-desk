@@ -26,9 +26,12 @@ if _PROJECT_ROOT not in sys.path:
 from PyQt6.QtWidgets import QApplication
 
 from src.ui.circle_widget import AlexaLockscreenWidget, CircleState
+from src.core.command_router import CommandRouter
 from src.core.conversation_context import ConversationContext
 from src.desktop.browser_controller import BrowserTabController
 from src.desktop.desktop_controller import DesktopController, format_clipboard_readout
+from src.desktop.linux_platform_adapter import LinuxPlatformAdapter
+from src.desktop.notes_session import LiveNotesSession, NotesClipboard
 from src.core.intent_parser import (
     IntentParser,
     IntentType,
@@ -39,8 +42,10 @@ from src.core.intent_parser import (
 )
 from src.core.ipc_server import AlexaIPCServer
 from src.core.memory_store import MemoryStore
+from src.core.note_formatter import note_command
 from src.core.phrase_matcher import parse_duration_seconds
 from src.vision.screen_locator import ScreenLocator, is_risky_target
+from src.vision.screen_reader import ScreenReader
 from src.ui.screen_pointer_overlay import ScreenPointerOverlay
 from src.voice.song_recognizer import SongRecognizer
 from src.media.spotify_controller import SpotifyController
@@ -101,6 +106,11 @@ class MiniAlexaDaemon:
         self.spotify = spotify_controller or SpotifyController()
         self.desktop = desktop_controller or DesktopController()
         self.screen_locator = screen_locator or ScreenLocator()
+        atspi = getattr(self.screen_locator, "_atspi_finder", None)
+        self.screen_reader = ScreenReader(
+            window_lister=self.screen_locator._window_lister,
+            atspi_collector=getattr(atspi, "_collect_live_nodes", None),
+        )
         self.browser_tabs = BrowserTabController(self.screen_locator, self.desktop)
         self.pointer_overlay = pointer_overlay
         self.system = system_controller or SystemController(screen_locator=self.screen_locator)
@@ -108,10 +118,13 @@ class MiniAlexaDaemon:
         self.context = conversation_context or ConversationContext()
         self.memory = memory_store or MemoryStore()
         self.telemetry = telemetry_monitor or SystemTelemetryMonitor(
-            on_alert=lambda msg: self._notify(msg, CircleState.RESPONDING, speak=True)
+            on_alert=self._on_telemetry_alert
         )
         self.web_search = web_search or WebSearchClient()
         self.parser = intent_parser or IntentParser(extra_app_names=self.system.list_known_app_names())
+        self.command_router = CommandRouter(
+            LinuxPlatformAdapter(self._dispatch_linux_intent), self.memory, self.parser, self.context, self.web_search,
+        )
         self.tts = tts or TTSFeedback()
         self.widget = widget
         self.tray = tray_icon
@@ -122,6 +135,10 @@ class MiniAlexaDaemon:
         self._idle_timer: Optional[threading.Timer] = None
         self.is_dictating: bool = False
         self._last_dictation_time: float = 0.0
+        self._notes_session: Optional[LiveNotesSession] = None
+        self._notes_lock = threading.Lock()
+        self._notes_finishing = False
+        self._notes_clipboard = NotesClipboard()
         self._confirmation_lock = threading.Lock()
         self._pending_confirmation: Optional[PendingConfirmation] = None
         self._pending_clarification: Optional[PendingClarification] = None
@@ -152,6 +169,7 @@ class MiniAlexaDaemon:
             on_wake_detected=self.on_wake_detected,
             on_command_captured=self.on_command_captured,
             on_listening_timeout=self.on_listening_timeout,
+            on_notes_chunk_captured=self.on_notes_chunk_captured,
             **kwargs,
         )
 
@@ -289,6 +307,8 @@ class MiniAlexaDaemon:
 
     def process_command(self, raw_transcript: str, _routine_depth: int = 0) -> bool:
         """Parse spoken command and dispatch actions; returns False if step failed."""
+        if self.is_dictating and note_command(raw_transcript) == "start":
+            self.is_dictating = False
         # Dictation mode: continuously stream recognized speech to active window
         if self.is_dictating:
             parsed: ParsedIntent = self.parser.parse(raw_transcript)
@@ -1173,9 +1193,34 @@ class MiniAlexaDaemon:
         speak_default: bool,
         arm_voice_confirm: bool,
     ) -> Optional[Tuple[bool, str]]:
+        source = "voice" if arm_voice_confirm else "terminal"
+        shared = self.command_router.shared_action(parsed, source)
+        if shared is not None:
+            self._notify(shared.message, CircleState.RESPONDING if shared.ok else CircleState.IDLE, speak=speak_default)
+            return shared.ok, shared.message
+        result = self.command_router.dispatch_platform(parsed, source, parsed_intent=parsed, raw_text=raw_text, speak=speak_default)
+        return (result.ok, result.message) if result is not None else None
+
+    def _dispatch_linux_intent(
+        self,
+        parsed: ParsedIntent,
+        raw_text: str,
+        speak_default: bool,
+        arm_voice_confirm: bool,
+    ) -> Optional[Tuple[bool, str]]:
+        if parsed.intent == IntentType.START_NOTES:
+            return self._start_notes()
+        if parsed.intent == IntentType.STOP_NOTES:
+            return self._stop_notes(speak_default)
         """Shared dispatcher for screen pointer, system controls, window actions, timers, and clicks."""
         if parsed.intent == IntentType.FIND_ON_SCREEN:
             return self._handle_find_on_screen(parsed.query or raw_text, speak=True)
+
+        if parsed.intent == IntentType.READ_SCREEN:
+            return self._handle_read_screen(parsed.query or raw_text, speak=speak_default)
+
+        if parsed.intent == IntentType.CHECK_LINK_SAFETY:
+            return self._handle_check_link_safety(parsed.query or raw_text, speak=speak_default)
 
         if parsed.intent == IntentType.CLICK_ON_SCREEN:
             return self._handle_click_on_screen(
@@ -1416,27 +1461,6 @@ class MiniAlexaDaemon:
             self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=False)
             return ok, msg
 
-        if parsed.intent == IntentType.SAVE_ROUTINE and parsed.query:
-            trigger, _, chain = parsed.query.partition("||")
-            ok, msg = self.memory.save_routine(trigger, chain)
-            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
-            return ok, msg
-
-        if parsed.intent == IntentType.DELETE_ROUTINE:
-            ok, msg = self.memory.delete_routine(parsed.query or "")
-            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
-            return ok, msg
-
-        if parsed.intent == IntentType.LIST_ROUTINES:
-            routines = self.memory.list_routines()
-            if not routines:
-                msg = "You have no saved routines yet."
-            else:
-                names = ", ".join(r.trigger for r in routines)
-                msg = f"Saved routines: {names}."
-            self._notify(msg, CircleState.RESPONDING, speak=speak_default)
-            return True, msg
-
         if parsed.intent in (IntentType.CLIPBOARD_READ, IntentType.CLIPBOARD_SEARCH):
             if arm_voice_confirm and self.lockscreen_monitor and self.lockscreen_monitor.is_locked:
                 msg = "Unlock the screen to use the clipboard by voice."
@@ -1473,11 +1497,6 @@ class MiniAlexaDaemon:
             self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
             return ok, msg
 
-        if parsed.intent == IntentType.WEB_SEARCH and parsed.query:
-            ok, msg = self.web_search.answer_query(parsed.query)
-            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
-            return ok, msg
-
         if parsed.intent == IntentType.POWER_PROFILE and parsed.query:
             ok, msg = self.system.set_power_profile(parsed.query)
             self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
@@ -1509,21 +1528,77 @@ class MiniAlexaDaemon:
             self._notify(msg, CircleState.RESPONDING, speak=speak_default)
             return True, msg
 
-        if parsed.intent == IntentType.RECALL_HISTORY:
-            step_back = parsed.query == "prev"
-            rec, hist_status = self.context.recall_turn(step_back=step_back)
-            if rec is not None:
-                msg = f"You said: {rec.raw_text}"
-                self._notify(msg, CircleState.RESPONDING, speak=speak_default)
-                return True, msg
-            if hist_status == "oldest":
-                msg = "That's as far back as I have in recent memory."
-            else:
-                msg = "I don't have any recent commands in memory yet."
-            self._notify(msg, CircleState.IDLE, speak=speak_default)
-            return False, msg
-
         return None
+
+    def _start_notes(self) -> Tuple[bool, str]:
+        with self._notes_lock:
+            if self._notes_session is not None:
+                return False, "A live notes session is already active."
+            if not self.voice_engine.can_transcribe:
+                message = "The offline transcriber is unavailable."
+                self._notify(message, CircleState.IDLE)
+                return False, message
+            try:
+                session = LiveNotesSession(
+                    window_lister=self.screen_locator._window_lister,
+                    paste=lambda text, focused: self._notes_clipboard.paste(text, focused, self.desktop.paste_at_end),
+                    can_preview=lambda: not (self.lockscreen_monitor and self.lockscreen_monitor.is_locked),
+                )
+            except OSError:
+                message = "I couldn't create a private notes file."
+                self._notify(message, CircleState.IDLE)
+                return False, message
+            self._notes_session = session
+            if not self.voice_engine.set_notes_mode(True):
+                session.stop()
+                self._notes_session = None
+                message = "The offline transcriber is unavailable."
+                self._notify(message, CircleState.IDLE)
+                return False, message
+            self.is_dictating = False
+            message = "Taking live discussion notes in Notepad." if session.has_editor else "Taking live discussion notes to a private file."
+            self._update_interaction(CircleState.LISTENING, message)
+            return True, message
+
+    def on_notes_chunk_captured(self, text: str) -> None:
+        """Accept discussion text without passing it through the command router."""
+        if note_command(text) == "stop":
+            self._stop_notes(speak=True)
+            return
+        with self._notes_lock:
+            session = self._notes_session
+        if session is not None:
+            try:
+                lines = session.append_transcript(text)
+            except OSError:
+                logger.error("Could not persist a live notes chunk")
+                self._update_interaction(CircleState.LISTENING, "Notes storage failed. Earlier notes are in the recovery file.")
+                return
+            if lines and not self._notes_finishing:
+                self._update_interaction(CircleState.LISTENING, "Taking live discussion notes.")
+
+    def _stop_notes(self, speak: bool) -> Tuple[bool, str]:
+        with self._notes_lock:
+            session = self._notes_session
+            if self._notes_finishing:
+                return True, "Finishing the recorded audio."
+            if session is None:
+                return False, "No live notes session is active."
+            self._notes_finishing = True
+        try:
+            self.voice_engine.set_notes_mode(False)
+            path, stats = session.stop()
+        except OSError:
+            message = f"Couldn't finish saving. The recovery copy is at {session.shadow_path}."
+            self._notify(message, CircleState.IDLE, speak=False)
+            return False, message
+        finally:
+            with self._notes_lock:
+                self._notes_session = None
+                self._notes_finishing = False
+        summary = f"Saved {stats.pointers} pointers and {stats.actions} action items to your notes."
+        self._notify(summary, CircleState.RESPONDING, speak=speak, local_only=True)
+        return True, f"{summary} {path}"
 
     def _update_interaction(self, state: CircleState, message: str = "", duration: float = 0) -> None:
         with self._interaction_lock:
@@ -1532,7 +1607,7 @@ class MiniAlexaDaemon:
                 self._idle_timer = None
             self.ipc.broadcast(state.name, message)
             if self.widget:
-                if duration:
+                if duration or (self._notes_session is not None and state == CircleState.LISTENING and message):
                     self.widget.show_status(message, state=state, duration_sec=duration)
                 else:
                     self.widget.update_state(state)
@@ -1549,21 +1624,63 @@ class MiniAlexaDaemon:
             if threading.current_thread() is not self._idle_timer:
                 return
             self._idle_timer = None
-            self.ipc.broadcast("IDLE", "")
+            state = CircleState.LISTENING if self._notes_session is not None and not self._notes_finishing else CircleState.IDLE
+            self.ipc.broadcast(state.name, "Taking live discussion notes." if state == CircleState.LISTENING else "")
+            if self.widget and state == CircleState.LISTENING:
+                self.widget.update_state(state)
             if self.tray:
-                self.tray.update_state(CircleState.IDLE)
+                self.tray.update_state(state)
             try:
                 if not (self.spotify.is_running() and self.spotify.get_playback_status() == "Playing"):
                     self._mute_quickshell_audio(False)
             except Exception:
                 pass
 
+    def _handle_read_screen(self, query: str, speak: bool) -> Tuple[bool, str]:
+        self.context.clear_screen_target()
+        if "google lens" in (query or "").casefold():
+            ok, msg = self.system.open_in_chrome("https://lens.google.com/")
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.ERROR, speak=speak)
+            return ok, msg
+        ok, msg = self.screen_reader.answer_question(query, web_search=self.web_search)
+        self._notify(msg, CircleState.RESPONDING if ok else CircleState.ERROR, speak=speak)
+        return ok, msg
+
+    def _handle_check_link_safety(self, query: str, speak: bool) -> Tuple[bool, str]:
+        from src.core.web_targets import assess_url_safety, extract_first_url
+
+        self.context.clear_screen_target()
+        q_low = (query or "").casefold()
+        if "copied" in q_low or "clipboard" in q_low:
+            if self.lockscreen_monitor and self.lockscreen_monitor.is_locked:
+                return False, "Unlock the screen first to inspect your clipboard."
+            ok_clip, clip_text = self.desktop.read_clipboard_text()
+            if not ok_clip:
+                self._notify(clip_text, CircleState.ERROR, speak=speak)
+                return False, clip_text
+            target = extract_first_url(clip_text) or clip_text.strip()
+            msg = assess_url_safety(target).summary()
+            self._notify(msg, CircleState.RESPONDING, speak=speak, local_only=True)
+            return True, msg
+        ok, msg = self.screen_reader.check_link_safety(query)
+        self._notify(msg, CircleState.RESPONDING if ok else CircleState.ERROR, speak=speak, local_only=True)
+        return ok, msg
+
+    def _on_telemetry_alert(self, message: str) -> None:
+        """Emit background telemetry alerts only while wake-word listening is active."""
+        wake_attr = getattr(self.voice_engine, "is_wake_word_enabled", True)
+        wake_enabled = wake_attr() if callable(wake_attr) else bool(wake_attr)
+        if not wake_enabled:
+            logger.debug("Suppressing telemetry alert while wake word is disabled: %s", message)
+            return
+        self._notify(message, CircleState.RESPONDING, speak=True)
+
     def _notify(self, message: str, state: CircleState, speak: bool = True, *, local_only: bool = False) -> None:
         """Display transient feedback and optionally speak it."""
         logger.info("Notification: %s", message)
         self._update_interaction(state, message, duration=4.0)
 
-        if speak and self.enable_tts:
+        if speak and self.enable_tts and self._notes_session is None:
             self.voice_engine.mute_for(1.2)
             if local_only:
                 self.tts.speak(message, non_blocking=True, local_only=True)
@@ -1582,6 +1699,8 @@ class MiniAlexaDaemon:
         """Stop voice engine listening cleanly."""
         logger.info("Stopping Mini Alexa daemon...")
         self.voice_engine.stop_listening()
+        if self._notes_session is not None:
+            self._stop_notes(speak=False)
         self.ipc.stop()
         self.timers.stop()
         self.telemetry.stop()

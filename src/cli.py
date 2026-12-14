@@ -243,6 +243,10 @@ def _execute_offline(
         success = dt.type_text(parsed.query or "")
         msg = f"Typed: {parsed.query}" if success else "Could not type into the active window."
 
+    elif parsed.intent in (IntentType.START_NOTES, IntentType.STOP_NOTES):
+        success = False
+        msg = "Live discussion note-taking requires the Mini Alexa daemon running."
+
     elif parsed.intent in (IntentType.START_DICTATION, IntentType.STOP_DICTATION):
         success = False
         msg = "Dictation mode requires the Mini Alexa daemon running."
@@ -547,6 +551,8 @@ Control Spotify playback and search songs directly from the terminal.
   alexa connect bluetooth Pixel Buds   Use a paired device
   alexa read what I copied
   alexa look up what I copied
+  alexa start taking notes
+  alexa stop taking notes
   alexa open example.com in chrome
   alexa switch to the YouTube tab in chrome
   alexa where can I close my current Chrome tab

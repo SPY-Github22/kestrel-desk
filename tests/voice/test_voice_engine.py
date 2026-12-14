@@ -345,3 +345,18 @@ def test_private_speech_uses_local_engine_even_with_neural_enabled(tmp_path):
         cloud.assert_not_called()
         local.assert_called_once_with("Copied text")
     assert not list(tmp_path.iterdir())
+
+
+def test_voice_engine_rebinds_when_default_input_source_changes():
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    engine._active_input_source = "alsa_input.pci"
+    fake_sounddevice = MagicMock()
+
+    with patch.dict(sys.modules, {"sounddevice": fake_sounddevice}), \
+         patch.object(engine, "_get_default_input_source", side_effect=["alsa_input.pci", "bluez_input.123", "bluez_input.123"]):
+        assert engine._check_input_source_change() is False
+        fake_sounddevice.RawInputStream.assert_not_called()
+
+        assert engine._check_input_source_change() is True
+        fake_sounddevice.RawInputStream.assert_called_once()
+        assert engine._active_input_source == "bluez_input.123"

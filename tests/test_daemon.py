@@ -1071,3 +1071,75 @@ def test_help_intent_replies_with_capabilities(mock_components):
     assert res["status"] == "ok"
     assert res["intent"] == "HELP"
     assert "Spotify" in res["message"]
+
+
+def test_notes_record_discussion_without_dispatching_and_finalize_through_cli(mock_components, tmp_path, monkeypatch):
+    from src.desktop.notes_session import LiveNotesSession
+
+    daemon, _, _, _ = mock_components
+    monkeypatch.setattr(
+        "src.daemon.LiveNotesSession",
+        lambda **kwargs: LiveNotesSession(lambda: [], MagicMock(), tmp_path, launch_editor=False),
+    )
+    daemon.voice_engine._whisper_model = MagicMock()
+    daemon.voice_engine.set_notes_mode = MagicMock(return_value=True)
+    result = daemon.execute_terminal_command("start taking notes")
+    assert result["ok"] is True
+    session = daemon._notes_session
+    daemon.on_notes_chunk_captured("Open Firefox. We should check the build.")
+    daemon.system.open_app.assert_not_called()
+    assert "**Action:**" in session.shadow_path.read_text()
+    report = daemon.execute_terminal_command("stop taking notes")
+    assert report["ok"] is True
+    assert "**Summary:**" in session.path.read_text()
+    assert daemon._notes_session is None
+    assert not session.shadow_path.exists()
+    assert daemon.voice_engine.set_notes_mode.call_args_list == [call(True), call(False)]
+
+
+def test_telemetry_alert_suppressed_when_wake_word_disabled(mock_components):
+    daemon, _, tts, widget = mock_components
+    daemon.voice_engine.set_wake_word_enabled(False)
+    daemon._on_telemetry_alert("Heads up: root disk usage is high at 96 percent.")
+    tts.speak.assert_not_called()
+    widget.show_status.assert_not_called()
+
+    daemon.voice_engine.set_wake_word_enabled(True)
+    daemon._on_telemetry_alert("Heads up: root disk usage is high at 96 percent.")
+    tts.speak.assert_called_once()
+    widget.show_status.assert_called_once()
+
+
+def test_read_screen_reads_active_window_and_supports_google_lens(mock_components, monkeypatch):
+    daemon, _, _, _ = mock_components
+    monkeypatch.setattr(
+        daemon.screen_reader,
+        "answer_question",
+        lambda q, web_search=None: (True, "You're in Konsole (Build Log)."),
+    )
+    res = daemon.execute_terminal_command("what's on my screen")
+    assert res["ok"] is True
+    assert res["intent"] == "READ_SCREEN"
+    assert "Konsole" in res["message"]
+
+    daemon.system.open_in_chrome.return_value = (True, "Opening lens.google.com in Chrome.")
+    lens_res = daemon.execute_terminal_command("open google lens")
+    assert lens_res["ok"] is True
+    daemon.system.open_in_chrome.assert_called_once_with("https://lens.google.com/")
+
+
+def test_check_link_safety_on_clipboard_and_screen_stays_offline(mock_components, monkeypatch):
+    daemon, _, _, _ = mock_components
+    daemon.desktop.read_clipboard_text.return_value = (True, "https://xn--pple-43d.com/login")
+    res = daemon.execute_terminal_command("is what i copied safe")
+    assert res["ok"] is True
+    assert res["intent"] == "CHECK_LINK_SAFETY"
+    assert "Unsafe" in res["message"]
+    daemon.system.open_in_chrome.assert_not_called()
+    daemon.web_search.answer_query.assert_not_called()
+
+    monkeypatch.setattr(daemon.screen_reader, "check_link_safety", lambda _q: (True, "Caution: Uses URL shortener (bit.ly)."))
+    res2 = daemon.execute_terminal_command("is this link safe")
+    assert res2["ok"] is True
+    assert "Caution" in res2["message"]
+    daemon.system.open_in_chrome.assert_not_called()

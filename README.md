@@ -99,3 +99,13 @@ journalctl --user -u mini-alexa.service -f
 cd /home/sudpy/mini-alexa-lockscreen
 .venv/bin/pytest -v
 ```
+
+## Live discussion notes
+
+Say “Alexa, start taking notes” or run `alexa start taking notes`. Alexa keeps listening through pauses, formats the discussion into Markdown, and stops on “Alexa, stop taking notes” or `alexa stop taking notes`. Topics, decisions, questions, and action items are extracted locally.
+
+The saved file is in `~/Documents/AlexaNotes`. The editor shows a separate live preview and catches up when its window is focused. If Alexa exits mid-session, the hidden `.live_discussion_*.md` file contains the last committed notes. Note text stays out of spoken status messages and the shared overlay feed.
+
+## Android v1.01
+
+The [Android build and verification guide](android/CONTEXT.md) covers the Compose app, shared Python core, offline models, exported notes, and Android-specific permissions.

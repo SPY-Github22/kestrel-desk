@@ -12,6 +12,8 @@ All non-media local desktop actuation, timers, read-only hardware telemetry, and
 
 ## Modules
 - `system_controller.py` — `.desktop` and Chrome launching, KWin window controls, brightness, Night Light, power profiles, audio and radio controls, battery, lock, screenshots
+- `notes_session.py` — Durable notes recovery, separate editor preview, focus checks and clipboard restoration
+- `linux_platform_adapter.py` — KDE action dispatch using the shared router while retaining compositor-bound confirmation
 - `desktop_controller.py` — Notepad launch, clipboard reading and typing, `evdev.UInput` virtual keyboard, pointer (`click_at`), and wheel (`scroll`)
 - `browser_controller.py` — Chrome tab selection and guidance, stable tab identity for confirmed closes, and the last-tab guard
 - `timer_manager.py` — `TimerManager` bounded countdowns

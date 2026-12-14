@@ -1,6 +1,6 @@
 """Zero-LLM CPU Approximate Phrase Matcher & Semantic Slot Extractor.
 
-Combines character n-gram TF-IDF similarity (`scikit-learn`) with directional
+Combines character n-gram TF-IDF similarity with a sparse index with directional
 polarity guards and slot extraction so Mini Alexa understands paraphrased,
 out-of-order, and lightly misspelled commands in < 3 ms with zero GPU VRAM.
 """
@@ -11,9 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
+from src.core.tfidf import TfidfIndex, character_terms
 
 
 @dataclass
@@ -224,12 +222,7 @@ class PhraseMatcher:
         self._route_keys = [item[0] for item in self.exemplars]
         texts = [item[1] for item in self.exemplars]
 
-        self._vectorizer = TfidfVectorizer(
-            analyzer="char_wb",
-            ngram_range=(2, 4),
-            sublinear_tf=True,
-        )
-        self._matrix = self._vectorizer.fit_transform(texts)
+        self._index = TfidfIndex(texts, character_terms, sublinear=True)
 
     def match(
         self,
@@ -255,9 +248,8 @@ class PhraseMatcher:
         stripped = re.sub(r"\s+(?:please|right\s+now|now|for\s+me|a\s+bit|slightly)$", "", stripped).strip()
         probe = stripped or cleaned
 
-        vec = self._vectorizer.transform([probe])
-        sims = cosine_similarity(vec, self._matrix)[0]
-        ranked_indices = np.argsort(sims)[::-1]
+        sims = self._index.similarity(probe)
+        ranked_indices = sorted(range(len(sims)), key=lambda idx: (sims[idx], idx), reverse=True)
 
         for idx in ranked_indices[:8]:
             score = float(sims[idx])

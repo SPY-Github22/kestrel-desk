@@ -19,9 +19,11 @@ import subprocess
 import threading
 import time
 from enum import Enum, auto
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional
 
 import numpy as np
+
+from src.voice.notes_capture import NotesCapture
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,7 @@ class VoiceState(Enum):
     IDLE = auto()
     LISTENING_FOR_WAKE_WORD = auto()
     RECORDING_COMMAND = auto()
+    MEETING_NOTES = auto()
 
 
 class TTSFeedback:
@@ -285,6 +288,7 @@ class VoiceEngine:
         on_command_captured: Optional[Callable[[str], None]] = None,
         on_listening_timeout: Optional[Callable[[], None]] = None,
         min_partial_streak: int = 1,
+        on_notes_chunk_captured: Optional[Callable[[str], None]] = None,
     ) -> None:
         """Initialize Vosk wake recognizer, Whisper multilingual STT, and audio state."""
         self.sample_rate = sample_rate
@@ -302,6 +306,7 @@ class VoiceEngine:
         self.on_wake_detected = on_wake_detected
         self.on_command_captured = on_command_captured
         self.on_listening_timeout = on_listening_timeout
+        self.on_notes_chunk_captured = on_notes_chunk_captured
         self.min_partial_streak = min_partial_streak
 
         self._wake_word_enabled = True
@@ -315,11 +320,15 @@ class VoiceEngine:
         self._partial_wake_streak: int = 0
         self._silent_zero_chunks: int = 0
         self._last_rebind_time: float = 0.0
+        self._active_input_source: Optional[str] = None
 
         self._is_running = False
         self._audio_stream = None
         self._audio_queue: queue.Queue[bytes] = queue.Queue()
         self._worker_thread: Optional[threading.Thread] = None
+        self._notes_capture: NotesCapture | None = None
+        self._notes_guard = threading.Lock()
+        self._transcription_guard = threading.Lock()
 
         self._model = None
         self._wake_recognizer = None
@@ -331,10 +340,16 @@ class VoiceEngine:
         """Return True if wake-word detection is currently active."""
         return self._wake_word_enabled
 
+    @property
+    def can_transcribe(self) -> bool:
+        return self._whisper_model is not None
+
     def set_wake_word_enabled(self, enabled: bool) -> None:
         """Enable or disable active wake-word spotting from the microphone."""
         logger.info("Wake word detection toggled: enabled=%s", enabled)
         self._wake_word_enabled = enabled
+        if self.state == VoiceState.MEETING_NOTES:
+            return
         self._partial_wake_streak = 0
         if not enabled:
             self.state = VoiceState.IDLE
@@ -437,6 +452,13 @@ class VoiceEngine:
 
         Returns recognized command string when a command cycle completes, else None.
         """
+        if self.state == VoiceState.MEETING_NOTES:
+            capture = self._notes_capture
+            if capture is not None and chunk:
+                self._silent_zero_chunks = 0 if any(chunk) else self._silent_zero_chunks + 1
+                capture.feed(chunk)
+            return None
+
         # Return immediately if wake-word detection is disabled
         if not self._wake_word_enabled and self.state != VoiceState.RECORDING_COMMAND:
             return None
@@ -549,6 +571,8 @@ class VoiceEngine:
 
     def _trigger_wake(self) -> None:
         """Handle wake-word detection event."""
+        if self.state == VoiceState.MEETING_NOTES:
+            return
         logger.info("Wake word detected! Playing chime and activating command recording...")
         self.play_chime()
         self.state = VoiceState.RECORDING_COMMAND
@@ -569,6 +593,11 @@ class VoiceEngine:
 
         raw_bytes = bytes(self._command_audio_buffer)
         self._command_audio_buffer.clear()
+        with self._transcription_guard:
+            return self._transcribe_pcm(raw_bytes, self.whisper_prompt)
+
+    def _transcribe_pcm(self, raw_bytes: bytes, prompt: str, *, notes: bool = False) -> str:
+        """Decode detached PCM. Live notes supply their own continuity prompt."""
 
         if self._whisper_model:
             try:
@@ -584,9 +613,10 @@ class VoiceEngine:
                     audio_np,
                     beam_size=3,
                     temperature=0.0,
-                    initial_prompt=self.whisper_prompt if self.whisper_prompt else None,
+                    initial_prompt=prompt or None,
                     without_timestamps=True,
                     vad_filter=True,
+                    condition_on_previous_text=not notes,
                     vad_parameters=dict(min_silence_duration_ms=400),
                 )
                 text = " ".join(seg.text for seg in segments).strip()
@@ -610,7 +640,7 @@ class VoiceEngine:
                         language="en",
                         beam_size=3,
                         temperature=0.0,
-                        initial_prompt=self.whisper_prompt if self.whisper_prompt else None,
+                        initial_prompt=prompt or None,
                         without_timestamps=True,
                     )
                     text = " ".join(seg.text for seg in en_segments).strip().lstrip(".,!?¡¿-—_ ").strip()
@@ -621,6 +651,40 @@ class VoiceEngine:
                 logger.error("Whisper transcription error: %s", exc)
                 return ""
         return ""
+
+    def set_notes_mode(self, enabled: bool) -> bool:
+        """Start continuous capture, or drain accepted audio before leaving notes mode."""
+        with self._notes_guard:
+            if enabled:
+                if self._notes_capture is not None:
+                    return True
+                if not self._whisper_model or self.state == VoiceState.MEETING_NOTES:
+                    return False
+                self._command_audio_buffer.clear()
+                self._notes_capture = NotesCapture(self.sample_rate, self._transcribe_notes, self._deliver_notes)
+                self.state = VoiceState.MEETING_NOTES
+                return True
+            capture, self._notes_capture = self._notes_capture, None
+        if capture is not None:
+            capture.finish()
+        with self._notes_guard:
+            if self.state == VoiceState.MEETING_NOTES and self._notes_capture is None:
+                self.state = VoiceState.LISTENING_FOR_WAKE_WORD if self._wake_word_enabled else VoiceState.IDLE
+                self.mute_for(0.8)
+        return True
+
+    def _transcribe_notes(self, data: bytes, prompt: str) -> str:
+        with self._transcription_guard:
+            if len(data) < self.sample_rate * 2 * 0.25:
+                return ""
+            return self._transcribe_pcm(data, prompt, notes=True)
+
+    def _deliver_notes(self, text: str, stop: bool) -> None:
+        if self.on_notes_chunk_captured is not None:
+            if text:
+                self.on_notes_chunk_captured(text)
+            if stop:
+                self.on_notes_chunk_captured("stop taking notes")
 
     def _finish_command(self, cmd_text: str) -> None:
         """Reset state back to wake-word detection and trigger callback."""
@@ -639,6 +703,42 @@ class VoiceEngine:
             if self.on_listening_timeout:
                 self.on_listening_timeout()
 
+    def _get_default_input_source(self) -> Optional[str]:
+        """Query PipeWire/PulseAudio default input source name, or None if unavailable."""
+        if not shutil.which("pactl"):
+            return None
+        try:
+            res = subprocess.run(
+                ["pactl", "get-default-source"],
+                capture_output=True,
+                text=True,
+                timeout=0.5,
+                check=False,
+            )
+            if res.returncode == 0:
+                source = res.stdout.strip()
+                return source or None
+        except Exception:
+            pass
+        return None
+
+    def _check_input_source_change(self) -> bool:
+        """Rebind the audio stream if the system default microphone changed."""
+        current = self._get_default_input_source()
+        if not current:
+            return False
+        if self._active_input_source is None:
+            self._active_input_source = current
+            return False
+        if current != self._active_input_source:
+            logger.info(
+                "Default audio source changed (%s -> %s); rebinding microphone stream...",
+                self._active_input_source,
+                current,
+            )
+            return self._reopen_audio_stream()
+        return False
+
     def _open_audio_stream(self, sd_mod: Any) -> None:
         """Open (or reopen) the default 16 kHz mono input stream."""
         def _audio_callback(indata, frames, time_info, status):
@@ -654,6 +754,7 @@ class VoiceEngine:
             callback=_audio_callback,
         )
         self._audio_stream.start()
+        self._active_input_source = self._get_default_input_source()
 
     def _reopen_audio_stream(self) -> bool:
         """Recover from Bluetooth disconnect / stale PipeWire source by rebinding stream."""
@@ -693,7 +794,13 @@ class VoiceEngine:
 
         def _worker():
             last_chunk_at = time.monotonic()
+            last_source_check_at = last_chunk_at
             while self._is_running:
+                now = time.monotonic()
+                if (now - last_source_check_at) >= 3.0:
+                    last_source_check_at = now
+                    if self._check_input_source_change():
+                        last_chunk_at = time.monotonic()
                 try:
                     chunk = self._audio_queue.get(timeout=0.2)
                     last_chunk_at = time.monotonic()
@@ -726,4 +833,5 @@ class VoiceEngine:
 
         if self._worker_thread and self._worker_thread.is_alive():
             self._worker_thread.join(timeout=1.0)
+        self.set_notes_mode(False)
         logger.info("VoiceEngine microphone stream stopped.")

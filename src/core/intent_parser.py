@@ -14,6 +14,7 @@ from enum import Enum, auto
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from src.core.browser_commands import BrowserTabCommand, parse_browser_tab_command
+from src.core.note_formatter import note_command
 from src.core.phrase_matcher import PhraseMatcher, parse_duration_seconds
 
 
@@ -49,7 +50,11 @@ class IntentType(Enum):
     TYPE_TEXT = auto()
     START_DICTATION = auto()
     STOP_DICTATION = auto()
+    START_NOTES = auto()
+    STOP_NOTES = auto()
     FIND_ON_SCREEN = auto()
+    READ_SCREEN = auto()
+    CHECK_LINK_SAFETY = auto()
     CLICK_ON_SCREEN = auto()
     SCROLL = auto()
     WINDOW_ACTION = auto()
@@ -207,7 +212,8 @@ def get_capabilities_summary() -> str:
     return (
         "I can play Spotify music, control system volume, mic, brightness, Wi-Fi, and Bluetooth, "
         "open and tile apps or Chrome tabs, run terminal commands, read or search your clipboard, "
-        "set timers and custom routines, check system status, search the web, and point or click on screen."
+        "take live discussion notes, set timers and custom routines, check system status, search the web, "
+        "and point or click on screen."
     )
 
 
@@ -250,6 +256,8 @@ _ROUTE_TO_INTENT: Dict[str, IntentType] = {
     "HOW_ARE_YOU": IntentType.HOW_ARE_YOU,
     "OPEN_APP": IntentType.OPEN_APP,
     "FIND_ON_SCREEN": IntentType.FIND_ON_SCREEN,
+    "READ_SCREEN": IntentType.READ_SCREEN,
+    "CHECK_LINK_SAFETY": IntentType.CHECK_LINK_SAFETY,
     "CLICK_ON_SCREEN": IntentType.CLICK_ON_SCREEN,
     "SCROLL_UP": IntentType.SCROLL,
     "SCROLL_DOWN": IntentType.SCROLL,
@@ -388,6 +396,8 @@ class IntentParser:
         text = (raw_transcript or "").strip()
         if not text:
             return []
+        if note_command(text):
+            return [text]
 
         norm_full = self.normalize(text)
         if re.match(r"^(?:remember(?:\s+that)?|save\s+routine|define\s+routine)\s+.+?\s+(?:means|to\s+run|as)\s+.+$", norm_full):
@@ -444,6 +454,9 @@ class IntentParser:
 
     def parse(self, raw_transcript: str, allow_song_fallback: bool = True) -> ParsedIntent:
         """Parse raw speech transcript into a ParsedIntent."""
+        notes = note_command(raw_transcript)
+        if notes:
+            return ParsedIntent(IntentType.START_NOTES if notes == "start" else IntentType.STOP_NOTES, raw_transcript)
         normalized = self.normalize(raw_transcript)
         if not normalized:
             return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
@@ -453,6 +466,27 @@ class IntentParser:
             return ParsedIntent(IntentType.CLIPBOARD_READ, raw_transcript)
         if re.fullmatch(rf"(?:look up|search for|search online for|google) {clipboard}", normalized):
             return ParsedIntent(IntentType.CLIPBOARD_SEARCH, raw_transcript)
+        if re.fullmatch(
+            r"(?:is\s+(?:this|that|the)\s+(?:link|url|website|site|qr(?:\s+code)?)\s+safe(?:\s+or\s+not)?|"
+            r"is\s+it\s+safe(?:\s+or\s+not)?|"
+            r"is\s+(?:what\s+i\s+(?:just\s+)?copied|my\s+clipboard)\s+safe(?:\s+or\s+not)?|"
+            r"(?:check|verify)\s+(?:if\s+)?(?:(?:this|that|the)\s+)?(?:link|url|qr(?:\s+code)?)\s*(?:is\s+safe(?:\s+or\s+not)?)?|"
+            r"(?:check|verify)\s+(?:if\s+)?.+\s+is\s+safe(?:\s+or\s+not)?|"
+            r"is\s+\S+\.\S+\s+safe(?:\s+or\s+not)?)",
+            normalized,
+        ):
+            return ParsedIntent(IntentType.CHECK_LINK_SAFETY, raw_transcript, query=raw_transcript.strip())
+        if re.fullmatch(
+            r"(?:(?:what(?:'?s| is)|describe|read|scan|summarize|check|see)\s+(?:on\s+)?(?:my|the|this)\s+screen"
+            r"|can\s+you\s+(?:see|read)\s+(?:my|the)\s+screen"
+            r"|(?:look\s+up|search(?:\s+for)?)\s+(?:what(?:'?s| is)\s+on\s+)?(?:my|the)\s+screen"
+            r"|scan\s+(?:the\s+)?(?:qr|barcode)(?:\s+code)?(?:\s+on\s+(?:my|the)\s+screen)?"
+            r"|what(?:'?s| is| does)\s+(?:that|this)\s+error(?:\s+say)?"
+            r"|read\s+(?:that|this)\s+error"
+            r"|open\s+google\s+lens)",
+            normalized,
+        ):
+            return ParsedIntent(IntentType.READ_SCREEN, raw_transcript, query=raw_transcript.strip())
         tab = parse_browser_tab_command(normalized)
         if tab and not (tab.guide and tab.action == "switch" and tab.browser == "firefox"):
             return ParsedIntent(IntentType.BROWSER_TAB, raw_transcript, browser_tab=tab)

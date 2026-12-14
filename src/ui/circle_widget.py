@@ -305,6 +305,10 @@ class AlexaLockscreenWidget(QWidget):
                 "skippagerrule": "2",
                 "skipswitcher": "true",
                 "skipswitcherrule": "2",
+                "acceptfocus": "false",
+                "acceptfocusrule": "2",
+                "fsplevel": "4",
+                "fsplevelrule": "2",
             }
             changed = group not in groups
             for key, value in settings.items():

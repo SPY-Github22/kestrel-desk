@@ -1,0 +1,139 @@
+"""Validate explicit web navigation targets on both hosts."""
+
+import ipaddress
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit, urlunsplit
+
+_URL_SHORTENERS = frozenset({
+    "bit.ly", "tinyurl.com", "t.co", "rb.gy", "cutt.ly",
+    "shorturl.at", "goo.gl", "ow.ly", "is.gd", "buff.ly",
+})
+_DANGEROUS_SCHEMES = frozenset({"javascript", "data", "file", "intent", "vbscript"})
+_EXECUTABLE_SUFFIXES = (".apk", ".exe", ".msi", ".bat", ".cmd", ".sh", ".scr", ".dmg", ".pkg", ".deb", ".appimage")
+_URL_EXTRACT_RE = re.compile(r"(?:https?://[^\s<>\"']+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/[^\s<>\"']*)?)", re.IGNORECASE)
+
+
+@dataclass
+class UrlSafetyReport:
+    """Offline heuristic safety assessment for a URL or QR payload."""
+
+    verdict: str  # "safe" | "caution" | "unsafe"
+    target: str
+    reasons: list[str] = field(default_factory=list)
+
+    def summary(self) -> str:
+        if self.verdict == "safe":
+            return f"Looks safe: {self.reasons[0] if self.reasons else self.target}"
+        prefix = "Unsafe" if self.verdict == "unsafe" else "Caution"
+        return f"{prefix}: {'; '.join(self.reasons)}."
+
+
+def extract_first_url(text: str) -> str | None:
+    match = _URL_EXTRACT_RE.search(text or "")
+    return match.group(0).rstrip(".,);!?") if match else None
+
+
+def assess_url_safety(raw: str) -> UrlSafetyReport:
+    """Inspect a URL or QR code payload offline for phishing/spoofing/malware red flags."""
+    text = (raw or "").strip()
+    if not text:
+        return UrlSafetyReport("caution", "", ["No link or payload was provided"])
+    if any(unicodedata.category(c) in ("Cc", "Cf") for c in text):
+        return UrlSafetyReport("unsafe", text, ["Contains hidden control characters"])
+
+    scheme_match = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):", text)
+    if scheme_match:
+        scheme = scheme_match.group(1).casefold()
+        if scheme in _DANGEROUS_SCHEMES:
+            return UrlSafetyReport("unsafe", text, [f"Blocked dangerous '{scheme}:' scheme"])
+        if scheme not in ("http", "https"):
+            return UrlSafetyReport("caution", text, [f"Triggers external '{scheme}:' action instead of a webpage"])
+
+    candidate = text if "://" in text else f"https://{text}"
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return UrlSafetyReport("unsafe", text, ["Malformed URL"])
+
+    host_raw = (parts.hostname or "").strip()
+    if not host_raw:
+        return UrlSafetyReport("caution", text, ["Does not contain a valid web domain"])
+
+    unsafe_reasons: list[str] = []
+    caution_reasons: list[str] = []
+
+    if "@" in parts.netloc:
+        unsafe_reasons.append("Contains '@' userinfo spoofing")
+    if any(ord(ch) > 127 for ch in host_raw) or "xn--" in host_raw.casefold():
+        unsafe_reasons.append("Uses Punycode or non-ASCII lookalike characters")
+
+    try:
+        ipaddress.ip_address(host_raw.strip("[]"))
+        caution_reasons.append("Points to a raw IP address instead of a named domain")
+    except ValueError:
+        pass
+
+    host_lower = host_raw.casefold().rstrip(".")
+    if host_lower in _URL_SHORTENERS:
+        caution_reasons.append(f"Uses URL shortener ({host_lower}) which hides the real destination")
+    if host_lower.count(".") >= 4:
+        caution_reasons.append("Unusually deep subdomain chain")
+    if parts.scheme == "http":
+        caution_reasons.append("Uses unencrypted HTTP instead of HTTPS")
+    if parts.path.casefold().endswith(_EXECUTABLE_SUFFIXES):
+        unsafe_reasons.append("Links directly to an executable or installer file")
+
+    if unsafe_reasons:
+        return UrlSafetyReport("unsafe", text, unsafe_reasons + caution_reasons)
+    if caution_reasons:
+        return UrlSafetyReport("caution", text, caution_reasons)
+    return UrlSafetyReport("safe", text, [f"HTTPS link to {host_lower} with no obvious spoofing or download red flags"])
+
+
+_CHROME_SHORTCUTS = {
+    "chatgpt": "chatgpt.com",
+    "chat gpt": "chatgpt.com",
+    "chat g p t": "chatgpt.com",
+    "github": "github.com",
+    "google": "google.com",
+    "reddit": "reddit.com",
+    "wikipedia": "wikipedia.org",
+    "youtube": "youtube.com",
+    "you tube": "youtube.com",
+}
+
+
+def chrome_url(target: str) -> str | None:
+    target = target.strip()
+    target = _CHROME_SHORTCUTS.get(target.casefold(), target)
+    if "://" not in target and "/" not in target:
+        target = re.sub(r"\s+dot\s+", ".", target, flags=re.IGNORECASE)
+    if not target or len(target) > 2048 or "\\" in target:
+        return None
+    if any(char.isspace() or unicodedata.category(char) in ("Cc", "Cf") for char in target):
+        return None
+    try:
+        address = target if "://" in target else f"https://{target}"
+        parts = urlsplit(address)
+        if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+            return None
+        host = parts.hostname.encode("idna").decode("ascii")
+        port = parts.port
+        if ":" in host:
+            if not re.fullmatch(r"\[[^\]]+\](?::[0-9]+)?", parts.netloc):
+                return None
+            host = f"[{ipaddress.IPv6Address(host)}]"
+        elif host != "localhost":
+            labels = host.rstrip(".").split(".")
+            if len(labels) < 2 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
+                return None
+        if parts.netloc.endswith(":") or port == 0:
+            return None
+    except (ValueError, UnicodeError):
+        return None
+
+    authority = host if port is None else f"{host}:{port}"
+    return urlunsplit((parts.scheme, authority, parts.path, parts.query, parts.fragment))
+

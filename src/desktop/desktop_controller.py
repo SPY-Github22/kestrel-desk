@@ -262,6 +262,33 @@ class DesktopController:
         time.sleep(0.02)
         return self.paste()
 
+    def paste_at_end(self) -> bool:
+        """Move to the end of the focused document and paste a prepared clipboard."""
+        with self._lock:
+            ui = self._get_uinput()
+            if not ui or not ecodes:
+                return False
+            control = ecodes.KEY_LEFTCTRL
+            key = ecodes.KEY_END
+            try:
+                ui.write(ecodes.EV_KEY, control, 1)
+                for key in (ecodes.KEY_END, ecodes.KEY_V):
+                    ui.write(ecodes.EV_KEY, key, 1)
+                    ui.syn()
+                    time.sleep(0.015)
+                    ui.write(ecodes.EV_KEY, key, 0)
+                    ui.syn()
+                return True
+            except OSError:
+                return False
+            finally:
+                try:
+                    ui.write(ecodes.EV_KEY, key, 0)
+                    ui.write(ecodes.EV_KEY, control, 0)
+                    ui.syn()
+                except OSError:
+                    pass
+
     def press_key(self, key_name: str) -> bool:
         """Simulate pressing a specific special key (e.g. 'enter', 'backspace')."""
         key_code = self.KEY_MAP.get(key_name.lower().strip())

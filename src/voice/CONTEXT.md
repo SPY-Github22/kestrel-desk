@@ -9,6 +9,7 @@
 
 ## Modules
 - `voice_engine.py` — `VoiceEngine`, `TTSFeedback`, `VoiceState`
+- `notes_capture.py` — Continuous RMS segmentation and queued CPU transcription with prompt continuity
 - `song_recognizer.py` — `SongRecognizer`, `RecognizedSong`
 
 ## Check

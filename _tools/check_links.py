@@ -9,7 +9,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
-IGNORE_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", "models"}
+IGNORE_DIRS = {".git", ".venv", "__pycache__", ".pytest_cache", "models", ".cxx", ".gradle", "build"}
 
 
 def main() -> int:

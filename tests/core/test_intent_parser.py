@@ -1096,3 +1096,36 @@ def test_help_capabilities_intent(parser, phrase):
 
 def test_help_prefix_does_not_swallow_specific_requests(parser):
     assert parser.parse("help me find the close button").intent == IntentType.FIND_ON_SCREEN
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "what is on my screen",
+        "whats on my screen",
+        "read my screen",
+        "can you see my screen",
+        "describe my screen",
+        "what does that error say",
+        "scan qr code on my screen",
+        "look up whats on my screen",
+        "open google lens",
+    ],
+)
+def test_read_screen_intent(parser, phrase):
+    res = parser.parse(phrase)
+    assert res.intent == IntentType.READ_SCREEN
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "is this link safe",
+        "is that qr code safe or not",
+        "is it safe",
+        "is what i copied safe",
+        "check if bit.ly is safe",
+    ],
+)
+def test_check_link_safety_intent(parser, phrase):
+    assert parser.parse(phrase).intent == IntentType.CHECK_LINK_SAFETY

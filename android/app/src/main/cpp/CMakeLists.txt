@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.22)
+project(minialexa LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+add_compile_options(-O3)
+set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+set(GGML_CUDA OFF CACHE BOOL "" FORCE)
+set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
+set(GGML_OPENCL OFF CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+if(WHISPER_SOURCE_DIR)
+    add_subdirectory("${WHISPER_SOURCE_DIR}" whisper)
+else()
+    include(FetchContent)
+    FetchContent_Declare(whisper
+        GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git
+        GIT_TAG v1.7.6 GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(whisper)
+endif()
+
+add_library(minialexa_whisper SHARED whisper_jni.cpp)
+target_link_libraries(minialexa_whisper PRIVATE whisper)

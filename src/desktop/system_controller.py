@@ -12,7 +12,6 @@ from __future__ import annotations
 import configparser
 import datetime
 import difflib
-import ipaddress
 import json
 import logging
 import os
@@ -21,11 +20,11 @@ import shlex
 import shutil
 import subprocess
 import time
-import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
+from src.core.web_targets import chrome_url
 from src.vision.screen_locator import APP_SIGNATURES, KWinWindowProvider, ScreenLocator, ScreenQuery, WindowInfo
 
 logger = logging.getLogger(__name__)
@@ -194,52 +193,6 @@ def _clean_desktop_exec(exec_line: str) -> List[str]:
     return [t for t in tokens if t]
 
 
-_CHROME_SHORTCUTS = {
-    "chatgpt": "chatgpt.com",
-    "chat gpt": "chatgpt.com",
-    "chat g p t": "chatgpt.com",
-    "github": "github.com",
-    "google": "google.com",
-    "reddit": "reddit.com",
-    "wikipedia": "wikipedia.org",
-    "youtube": "youtube.com",
-    "you tube": "youtube.com",
-}
-
-
-def _chrome_url(target: str) -> Optional[str]:
-    target = target.strip()
-    target = _CHROME_SHORTCUTS.get(target.casefold(), target)
-    if "://" not in target and "/" not in target:
-        target = re.sub(r"\s+dot\s+", ".", target, flags=re.IGNORECASE)
-    if not target or len(target) > 2048 or "\\" in target:
-        return None
-    if any(char.isspace() or unicodedata.category(char) in ("Cc", "Cf") for char in target):
-        return None
-    try:
-        address = target if "://" in target else f"https://{target}"
-        parts = urlsplit(address)
-        if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
-            return None
-        host = parts.hostname.encode("idna").decode("ascii")
-        port = parts.port
-        if ":" in host:
-            if not re.fullmatch(r"\[[^\]]+\](?::[0-9]+)?", parts.netloc):
-                return None
-            host = f"[{ipaddress.IPv6Address(host)}]"
-        elif host != "localhost":
-            labels = host.rstrip(".").split(".")
-            if len(labels) < 2 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
-                return None
-        if parts.netloc.endswith(":") or port == 0:
-            return None
-    except (ValueError, UnicodeError):
-        return None
-
-    authority = host if port is None else f"{host}:{port}"
-    return urlunsplit((parts.scheme, authority, parts.path, parts.query, parts.fragment))
-
-
 class SystemController:
     """Executes deterministic desktop, app launch, window, and hardware commands."""
 
@@ -369,7 +322,7 @@ class SystemController:
 
     def open_in_chrome(self, target: str) -> Tuple[bool, str]:
         """Launch a validated browser URL through Google Chrome."""
-        url = _chrome_url(target)
+        url = chrome_url(target)
         if url is None:
             return False, "Please specify a website name, domain, or HTTP(S) URL."
 
