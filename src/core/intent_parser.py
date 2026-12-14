@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from src.core.browser_commands import BrowserTabCommand, parse_browser_tab_command
 from src.core.note_formatter import note_command
 from src.core.phrase_matcher import PhraseMatcher, parse_duration_seconds
+from src.core.web_targets import known_chrome_host
 
 
 class IntentType(Enum):
@@ -77,12 +78,17 @@ class IntentType(Enum):
     TIMER_SET = auto()
     TIMER_STATUS = auto()
     TIMER_CANCEL = auto()
+    REMINDER_SET = auto()
+    REMINDER_LIST = auto()
+    REMINDER_CANCEL = auto()
     SAVE_ROUTINE = auto()
     DELETE_ROUTINE = auto()
     LIST_ROUTINES = auto()
     WEB_SEARCH = auto()
     CLIPBOARD_READ = auto()
     CLIPBOARD_SEARCH = auto()
+    PASTE_COPIED = auto()
+    MEET_CONTROL = auto()
     OPEN_IN_CHROME = auto()
     BROWSER_TAB = auto()
     POWER_PROFILE = auto()
@@ -91,6 +97,8 @@ class IntentType(Enum):
     RUN_IN_TERMINAL = auto()
     STOP_LISTENING = auto()
     START_LISTENING = auto()
+    SPEAKER_LOCK_ON = auto()
+    SPEAKER_LOCK_OFF = auto()
     RECALL_HISTORY = auto()
     HELP = auto()
     UNKNOWN = auto()
@@ -330,6 +338,15 @@ _CONTEXT_LINK_RE = re.compile(
 )
 
 _REDIRECT_CHECK_RE = re.compile(r"(?:check|inspect|peek at|show(?: me)?) (?:the )?redirects? (?:for|of) .+")
+_MEET_MIC = r"(?:mic(?:rophone)?)"
+_MEET_CAM = r"(?:cam(?:era)?|video)"
+_MEET_DEVICES = rf"(?:{_MEET_MIC} and (?:the )?{_MEET_CAM}|{_MEET_CAM} and (?:the )?{_MEET_MIC})"
+_MEET_MEDIA_RE = re.compile(rf"(?:turn off|switch off|mute|disable) (?:the )?({_MEET_DEVICES}|{_MEET_MIC}|{_MEET_CAM})")
+_TEMPORAL_ACTIONS = {
+    "opening": "open", "turning": "turn", "switching": "switch", "muting": "mute",
+    "disabling": "disable", "pasting": "paste", "joining": "join", "clicking": "click",
+    "reading": "read", "closing": "close", "minimizing": "minimize",
+}
 
 
 def parse_confirmation_reply(raw_transcript: str) -> Optional[bool]:
@@ -427,6 +444,8 @@ class IntentParser:
             return [text]
 
         norm_full = self.normalize(text)
+        if re.match(r"^remind me\b", norm_full):
+            return [text]
         if re.match(r"^(?:remember(?:\s+that)?|save\s+routine|define\s+routine)\s+.+?\s+(?:means|to\s+run|as)\s+.+$", norm_full):
             return [text]
 
@@ -452,23 +471,34 @@ class IntentParser:
             return [text]
 
         parts = re.split(
-            r"\s*,\s*(?:(?:and\s+then|then|and)\s+)?|\s+(?:and\s+then|then|and)\s+",
+            rf"\s*,\s*(?:(?:and\s+then|then|and)\s+)?|\s+(?:and\s+then|then)\s+"
+            rf"|\s+and\s+(?!(?:the\s+)?(?:{_MEET_MIC}|{_MEET_CAM})\b)",
             work,
             flags=re.IGNORECASE,
         )
         parts = [p.strip() for p in parts if p and p.strip()]
-        if len(parts) <= 1:
-            return [text]
-
         merged: List[str] = []
         idx = 0
         while idx < len(parts):
             seg = parts[idx]
             norm_seg = self.normalize(seg)
-            if re.match(r"^(?:type|write)\b", norm_seg):
+            if re.match(r"^(?:type|write|remind me)\b", norm_seg):
                 merged.append(" and ".join(parts[idx:]))
                 break
-            merged.append(seg)
+            earlier = re.fullmatch(r"(.+?)\s+after\s+(?:i\s+|you\s+)?(.+)", seg, re.IGNORECASE)
+            if earlier:
+                later, action = earlier.groups()
+                first, _, rest = action.partition(" ")
+                action = f"{_TEMPORAL_ACTIONS.get(first.casefold(), first)} {rest}".strip()
+                if all(
+                    self.parse(clause, allow_song_fallback=False).intent not in (IntentType.UNKNOWN, IntentType.WEB_SEARCH)
+                    for clause in (later, action)
+                ):
+                    merged.extend((action, later))
+                else:
+                    merged.append(seg)
+            else:
+                merged.append(seg)
             idx += 1
 
         if len(merged) <= 1:
@@ -488,11 +518,39 @@ class IntentParser:
         if not normalized:
             return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
 
+        if re.fullmatch(r"(?:(?:don ?t|do not) listen to others|only listen to me|ignore other voices)", normalized):
+            return ParsedIntent(IntentType.SPEAKER_LOCK_ON, raw_transcript)
+        if re.fullmatch(r"(?:you can listen to others|listen to everyone again)", normalized):
+            return ParsedIntent(IntentType.SPEAKER_LOCK_OFF, raw_transcript)
+        if re.fullmatch(r"(?:learn|enroll|train|register) (?:me|(?:my|the owner) (?:voice|voiceprint))", normalized):
+            return ParsedIntent(IntentType.UNKNOWN, raw_transcript)
+
+        if re.match(r"^remind me\b", normalized):
+            original = re.search(r"\bremind\s+me\s*(.*)", raw_transcript, re.IGNORECASE | re.DOTALL)
+            return ParsedIntent(IntentType.REMINDER_SET, raw_transcript, query=original[1].strip() if original else "")
+        if re.fullmatch(r"(?:what are my|list(?: my)?|show(?: me)?(?: my)?) reminders", normalized):
+            return ParsedIntent(IntentType.REMINDER_LIST, raw_transcript)
+        reminder = re.fullmatch(r"(?:cancel|delete|remove) (?:my |the )?reminder(?: (?:number |for |to |about )?(.+))?", normalized)
+        if reminder:
+            target = re.search(
+                r"\breminder(?:\s+(?:number|for|to|about))?\s+(.+?)[?!]*$", raw_transcript.strip(), re.IGNORECASE,
+            )
+            return ParsedIntent(IntentType.REMINDER_CANCEL, raw_transcript, query=target[1] if target else reminder[1])
+
         clipboard = r"(?:what i (?:just )?copied|(?:my |the )?clipboard(?: text)?)"
         if re.fullmatch(rf"(?:read|read out|read back) {clipboard}", normalized):
             return ParsedIntent(IntentType.CLIPBOARD_READ, raw_transcript)
         if re.fullmatch(rf"(?:look up|search for|search online for|google) {clipboard}", normalized):
             return ParsedIntent(IntentType.CLIPBOARD_SEARCH, raw_transcript)
+        if re.fullmatch(r"paste (?:the )?(?:copied (?:meeting )?code|meeting code)", normalized):
+            return ParsedIntent(IntentType.PASTE_COPIED, raw_transcript, query="meet")
+        if re.fullmatch(rf"paste (?:{clipboard}|(?:the )?copied text)", normalized):
+            return ParsedIntent(IntentType.PASTE_COPIED, raw_transcript)
+        media = _MEET_MEDIA_RE.fullmatch(normalized)
+        if media and (re.search(r"\band\b|\bcam(?:era)?\b|\bvideo\b", media[1])):
+            return ParsedIntent(IntentType.MEET_CONTROL, raw_transcript, query="both_off" if " and " in media[1] else "camera_off")
+        if re.fullmatch(r"(?:join|enter) (?:the |this |my )?(?:google meet(?: meeting)?|meeting|meet call)", normalized):
+            return ParsedIntent(IntentType.MEET_CONTROL, raw_transcript, query="join")
         if _CONTEXT_LINK_RE.fullmatch(normalized):
             return ParsedIntent(IntentType.OPEN_CONTEXT_LINK, raw_transcript, query=normalized)
         if _REDIRECT_CHECK_RE.fullmatch(normalized):
@@ -515,6 +573,9 @@ class IntentParser:
         chrome = _OPEN_IN_CHROME_RE.fullmatch(raw_transcript.strip())
         if chrome:
             return ParsedIntent(IntentType.OPEN_IN_CHROME, raw_transcript, query=chrome.group(1).strip())
+        website = re.fullmatch(r"(?:open|visit|go to) (.+)", normalized)
+        if website and (host := known_chrome_host(website[1])):
+            return ParsedIntent(IntentType.OPEN_IN_CHROME, raw_transcript, query=host)
 
         # ---------------------------------------------------------------------
         # Song Recognition (Shazam / acoustic fingerprinting / singing)
@@ -778,7 +839,8 @@ class IntentParser:
             return ParsedIntent(intent=IntentType.TIMER_STATUS, raw_text=raw_transcript)
 
         if re.match(
-            r"^(?:turn\s+off|stop\s+listening|pause\s+listening|disable\s+wake\s+word|go\s+to\s+sleep|sleep\s+alexa)$",
+            r"^(?:turn\s+off|stop\s+listening|stop(?:\s+listening)?\s+overall|pause\s+listening"
+            r"|disable\s+wake\s+word|go\s+to\s+sleep|sleep\s+alexa)$",
             normalized,
         ):
             return ParsedIntent(intent=IntentType.STOP_LISTENING, raw_text=raw_transcript)
@@ -811,12 +873,11 @@ class IntentParser:
         timer_m = re.match(
             r"^(?:(?:set|start|create)\s+(?:a\s+)?timer\s+(?:for\s+)?(.+)"
             r"|(?:set|start|create)\s+(?:a\s+)?(.+?)\s+timer(?:\s+(?:called|named|for)\s+(.+))?"
-            r"|timer\s+(?:for\s+)?(.+)"
-            r"|remind\s+me\s+in\s+(.+))$",
+            r"|timer\s+(?:for\s+)?(.+))$",
             normalized,
         )
         if timer_m:
-            tail = (timer_m.group(1) or timer_m.group(2) or timer_m.group(4) or timer_m.group(5) or "").strip()
+            tail = (timer_m.group(1) or timer_m.group(2) or timer_m.group(4) or "").strip()
             explicit_lbl = (timer_m.group(3) or "").strip()
             secs = parse_duration_seconds(tail)
             if secs:

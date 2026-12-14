@@ -16,10 +16,14 @@ logger = logging.getLogger(__name__)
 
 
 class NotesCapture:
-    def __init__(self, sample_rate: int, transcribe: Callable[[bytes, str], str], deliver: Callable[[str, bool], None]):
+    def __init__(
+        self, sample_rate: int, transcribe: Callable[[bytes, str], str], deliver: Callable[[str, bool], None],
+        authorize_stop: Callable[[bytes], bool] | None = None,
+    ):
         self._sample_rate = sample_rate
         self._transcribe = transcribe
         self._deliver = deliver
+        self._authorize_stop = authorize_stop
         self._queue: queue.Queue[bytes | None] = queue.Queue()
         self._lock = threading.Lock()
         self._pre_roll: deque[bytes] = deque(maxlen=2)
@@ -72,6 +76,8 @@ class NotesCapture:
             try:
                 text = self._transcribe(chunk, prompt)
                 text, stop = split_note_stop(text)
+                if stop and self._authorize_stop is not None:
+                    stop = self._authorize_stop(chunk)
                 if text or stop:
                     self._deliver(text, stop)
                 if stop:

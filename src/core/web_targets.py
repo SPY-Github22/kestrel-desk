@@ -126,7 +126,30 @@ _CHROME_SHORTCUTS = {
     "wikipedia": "wikipedia.org",
     "youtube": "youtube.com",
     "you tube": "youtube.com",
+    "google meet": "meet.google.com",
+    "gmail": "mail.google.com",
+    "google mail": "mail.google.com",
+    "google calendar": "calendar.google.com",
+    "google drive": "drive.google.com",
+    "google docs": "docs.google.com",
+    "google sheets": "sheets.google.com",
+    "linkedin": "linkedin.com",
+    "notion": "notion.so",
+    "whatsapp": "web.whatsapp.com",
+    "discord": "discord.com",
+    "amazon": "amazon.com",
+    "stackoverflow": "stackoverflow.com",
+    "stack overflow": "stackoverflow.com",
 }
+
+
+def known_chrome_host(normalized: str) -> str | None:
+    """Resolve a spoken shortcut or known hostname after NLU punctuation stripping."""
+    spoken = normalized.replace(" dot ", " ")
+    return _CHROME_SHORTCUTS.get(spoken) or next(
+        (host for host in _CHROME_SHORTCUTS.values() if host.replace(".", " ") == spoken),
+        None,
+    )
 
 
 def chrome_url(target: str) -> str | None:

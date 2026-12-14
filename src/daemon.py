@@ -7,6 +7,7 @@ and the circular lockscreen overlay widget into a unified background daemon.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import logging
 from pathlib import Path
 import re
@@ -33,6 +34,7 @@ from src.core.conversation_context import ConversationContext
 from src.desktop.browser_controller import BrowserTabController
 from src.desktop.desktop_controller import DesktopController, format_clipboard_readout
 from src.desktop.linux_platform_adapter import LinuxPlatformAdapter
+from src.desktop.meet_controller import MeetController, MeetSequence
 from src.desktop.notes_session import LiveNotesSession, NotesClipboard
 from src.core.intent_parser import (
     IntentParser,
@@ -46,15 +48,17 @@ from src.core.ipc_server import AlexaIPCServer
 from src.core.memory_store import MemoryStore
 from src.core.note_formatter import note_command
 from src.core.phrase_matcher import parse_duration_seconds
-from src.core.web_targets import assess_url_safety, context_web_url, extract_first_url, peek_url_redirects
+from src.core.web_targets import assess_url_safety, chrome_url, context_web_url, extract_first_url, peek_url_redirects
 from src.vision.screen_locator import ScreenLocator, is_risky_target
 from src.vision.screen_reader import ScreenContextMonitor, ScreenReader, ScreenSnapshot
 from src.ui.screen_pointer_overlay import ScreenPointerOverlay
 from src.voice.song_recognizer import SongRecognizer
+from src.voice.speaker_verifier import SpeakerVerificationError
 from src.media.spotify_controller import SpotifyController
 from src.desktop.system_controller import SystemController
 from src.desktop.system_telemetry import SystemTelemetryMonitor, format_system_status_summary
 from src.desktop.timer_manager import TimerEntry, TimerManager, format_duration_speech
+from src.desktop.reminder_manager import ReminderManager
 from src.ui.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
 from src.voice.voice_engine import TTSFeedback, VoiceEngine
 from src.desktop.web_search import WebSearchClient
@@ -126,10 +130,12 @@ class MiniAlexaDaemon:
         )
         self.screen_context_monitor = ScreenContextMonitor(self.screen_reader, is_locked=self._is_screen_locked)
         self.browser_tabs = BrowserTabController(self.screen_locator, self.desktop)
+        self._chain_context = threading.local()
         self.pointer_overlay = pointer_overlay
         self.system = system_controller or SystemController(screen_locator=self.screen_locator, kwin_provider=provider)
         self.timers = timer_manager or TimerManager(on_timer_expired=self._on_timer_expired)
         self.memory = memory_store or MemoryStore()
+        self.reminders = ReminderManager(self.memory, self._on_reminder_due)
         self.telemetry = telemetry_monitor or SystemTelemetryMonitor(
             on_alert=self._on_telemetry_alert
         )
@@ -151,7 +157,12 @@ class MiniAlexaDaemon:
         self._notes_lock = threading.Lock()
         self._notes_finishing = False
         self._notes_clipboard = NotesClipboard()
+        self.meet = MeetController(
+            self.screen_locator, self.desktop, is_locked=self._is_screen_locked,
+            paste_text=lambda text, focused: self._notes_clipboard.paste(text, focused, self.desktop.paste),
+        )
         self._confirmation_lock = threading.Lock()
+        self._speaker_setting_lock = threading.Lock()
         self._pending_confirmation: Optional[PendingConfirmation] = None
         self._pending_clarification: Optional[PendingClarification] = None
         self._recent_window_ids: Dict[str, List[str]] = {}
@@ -179,11 +190,13 @@ class MiniAlexaDaemon:
         self.voice_engine = VoiceEngine(
             tts_feedback=self.tts,
             on_wake_detected=self.on_wake_detected,
-            on_command_captured=self.on_command_captured,
+            on_authorized_command=self.on_command_captured,
             on_listening_timeout=self.on_listening_timeout,
             on_notes_chunk_captured=self.on_notes_chunk_captured,
             **kwargs,
         )
+        if self.memory.get_fact("speaker lock") == "on":
+            self.voice_engine.set_speaker_lock(True)
 
         if song_recognizer:
             self.recognizer = song_recognizer
@@ -298,19 +311,23 @@ class MiniAlexaDaemon:
             # Unmute lockscreen sounds if no music was playing
             self._mute_quickshell_audio(False)
 
-    def on_command_captured(self, raw_transcript: str) -> None:
+    def on_command_captured(self, raw_transcript: str, generation: Optional[int] = None) -> None:
         """Triggered when user finishes speaking a command utterance."""
+        if not self.voice_engine.voice_dispatch_allowed(generation):
+            return
         logger.info("Raw transcript captured: '%s'", raw_transcript)
         self._update_interaction(CircleState.PROCESSING, "Thinking...")
 
         # Dispatch command processing in a worker thread so UI never blocks
         threading.Thread(
             target=self._process_captured_command,
-            args=(raw_transcript,),
+            args=(raw_transcript, generation),
             daemon=True,
         ).start()
 
-    def _process_captured_command(self, raw_transcript: str) -> None:
+    def _process_captured_command(self, raw_transcript: str, generation: Optional[int] = None) -> None:
+        if not self.voice_engine.voice_dispatch_allowed(generation):
+            return
         try:
             self.process_command(raw_transcript)
         except Exception:
@@ -324,6 +341,9 @@ class MiniAlexaDaemon:
         # Dictation mode: continuously stream recognized speech to active window
         if self.is_dictating:
             parsed: ParsedIntent = self.parser.parse(raw_transcript)
+            if parsed.intent in (IntentType.STOP_LISTENING, IntentType.SPEAKER_LOCK_ON, IntentType.SPEAKER_LOCK_OFF):
+                handled = self._dispatch_desktop_and_system_intent(parsed, raw_transcript, True, True)
+                return bool(handled and handled[0])
             if parsed.intent == IntentType.STOP_DICTATION:
                 self.is_dictating = False
                 self._notify("Dictation stopped.", CircleState.RESPONDING)
@@ -643,24 +663,25 @@ class MiniAlexaDaemon:
             return {"status": "ok", "ok": True, "message": clar_early, "intent": "CLARIFICATION", "track": None}
         clauses = self.parser.split_chained_commands(resolved_full)
         if len(clauses) > 1:
-            last_msg = ""
-            last_intent = "MULTI_STEP"
-            for idx, clause in enumerate(clauses):
-                clause_resolved = self.context.resolve_text(clause) if idx > 0 else clause
-                res = self.execute_terminal_command(clause_resolved, _routine_depth=_routine_depth)
-                last_msg = res.get("message", last_msg)
-                last_intent = res.get("intent", last_intent)
-                if self._pending_confirmation is not None or self._pending_clarification is not None:
-                    return res
-                if res.get("status") != "ok" or res.get("ok") is False:
-                    return res
-                if idx + 1 < len(clauses):
-                    p_clause = self.parser.parse(clause_resolved)
-                    win_ok, win_err = self._verify_chain_window_ready(res.get("intent", ""), p_clause.query)
-                    if not win_ok and win_err:
-                        self._notify(win_err, CircleState.IDLE, speak=True)
-                        return {"status": "ok", "ok": False, "message": win_err, "intent": last_intent, "track": None}
-            return {"status": "ok", "ok": True, "message": last_msg, "intent": last_intent, "track": None}
+            with self._chain_scope(clauses):
+                last_msg = ""
+                last_intent = "MULTI_STEP"
+                for idx, clause in enumerate(clauses):
+                    clause_resolved = self.context.resolve_text(clause) if idx > 0 else clause
+                    res = self.execute_terminal_command(clause_resolved, _routine_depth=_routine_depth)
+                    last_msg = res.get("message", last_msg)
+                    last_intent = res.get("intent", last_intent)
+                    if self._pending_confirmation is not None or self._pending_clarification is not None:
+                        return res
+                    if res.get("status") != "ok" or res.get("ok") is False:
+                        return res
+                    if idx + 1 < len(clauses):
+                        p_clause = self.parser.parse(clause_resolved)
+                        win_ok, win_err = self._verify_chain_window_ready(res.get("intent", ""), p_clause.query)
+                        if not win_ok and win_err:
+                            self._notify(win_err, CircleState.IDLE, speak=True)
+                            return {"status": "ok", "ok": False, "message": win_err, "intent": last_intent, "track": None}
+                return {"status": "ok", "ok": True, "message": last_msg, "intent": last_intent, "track": None}
 
         parsed: ParsedIntent = self.parser.parse(resolved_full)
         logger.info("Terminal parsed intent: %s (query=%s, value=%s)", parsed.intent.name, parsed.query, parsed.value)
@@ -961,6 +982,10 @@ class MiniAlexaDaemon:
             pass
         self._notify(msg, CircleState.RESPONDING, speak=True)
 
+    def _on_reminder_due(self, message: str) -> None:
+        speak = self.voice_engine.is_wake_word_enabled and self._notes_session is None
+        self._notify(message, CircleState.RESPONDING, speak=speak, local_only=True)
+
     def _execute_terminal_cli(self, cmd_text: str, instance_index: int = 0) -> Tuple[bool, str]:
         """Focus the requested terminal window, verify focus, type CLI command, and press Enter."""
         tracked = self._recent_window_ids.get("terminal", [])
@@ -993,26 +1018,51 @@ class MiniAlexaDaemon:
         else:
             target = app_hint or self.context.get_snapshot().get("active_app")
 
-        ok_win, _ = self.system.wait_for_window(target, timeout_sec=2.0, require_active=True)
+        timeout = 6.0 if intent_name == "OPEN_IN_CHROME" and self._is_meet_site(app_hint) else 2.0
+        ok_win, _ = self.system.wait_for_window(target, timeout_sec=timeout, require_active=True)
         if not ok_win:
             label = target or "target window"
             return False, f"Opened {label}, but its window did not come into focus."
         return True, None
 
+    @staticmethod
+    def _is_meet_site(query: Optional[str]) -> bool:
+        url = chrome_url(query or "")
+        return bool(url and urlsplit(url).hostname == "meet.google.com")
+
+    @contextmanager
+    def _chain_scope(self, clauses: list[str]):
+        """Keep a meeting sequence local to the voice or IPC command that started it."""
+        previous = getattr(self._chain_context, "meet", None)
+        if previous is None:
+            parsed = [self.parser.parse(clause, allow_song_fallback=False) for clause in clauses]
+            if any(
+                item.intent == IntentType.MEET_CONTROL
+                or item.intent == IntentType.OPEN_IN_CHROME and self._is_meet_site(item.query)
+                or item.intent == IntentType.PASTE_COPIED and item.query == "meet"
+                for item in parsed
+            ):
+                self._chain_context.meet = MeetSequence()
+        try:
+            yield
+        finally:
+            self._chain_context.meet = previous
+
     def _run_chained_voice_commands(self, clauses: list[str], _routine_depth: int = 0) -> None:
         """Execute multi-clause spoken instructions sequentially, pausing on confirmation or failure."""
-        for idx, clause in enumerate(clauses):
-            clause_resolved = self.context.resolve_text(clause) if idx > 0 else clause
-            ok = self.process_command(clause_resolved, _routine_depth=_routine_depth)
-            if not ok or self._pending_confirmation is not None or self._pending_clarification is not None:
-                break
-            if idx + 1 < len(clauses):
-                p = self.parser.parse(clause_resolved)
-                win_ok, win_err = self._verify_chain_window_ready(p.intent.name, p.query)
-                if not win_ok:
-                    if win_err:
-                        self._notify(win_err, CircleState.IDLE, speak=True)
+        with self._chain_scope(clauses):
+            for idx, clause in enumerate(clauses):
+                clause_resolved = self.context.resolve_text(clause) if idx > 0 else clause
+                ok = self.process_command(clause_resolved, _routine_depth=_routine_depth)
+                if not ok or self._pending_confirmation is not None or self._pending_clarification is not None:
                     break
+                if idx + 1 < len(clauses):
+                    p = self.parser.parse(clause_resolved)
+                    win_ok, win_err = self._verify_chain_window_ready(p.intent.name, p.query)
+                    if not win_ok:
+                        if win_err:
+                            self._notify(win_err, CircleState.IDLE, speak=True)
+                        break
 
     def _try_consume_confirmation(self, raw_text: str, speak: bool = True) -> Optional[Tuple[bool, str]]:
         """Consume the pending confirmation once across voice and CLI."""
@@ -1289,6 +1339,9 @@ class MiniAlexaDaemon:
         if parsed.intent == IntentType.OPEN_CONTEXT_LINK:
             return self._handle_open_context_link(parsed.query or raw_text, speak=speak_default, arm_voice=arm_voice_confirm)
 
+        if parsed.intent in (IntentType.PASTE_COPIED, IntentType.MEET_CONTROL):
+            return self._handle_meet_or_paste(parsed, speak=speak_default, arm_voice=arm_voice_confirm)
+
         if parsed.intent == IntentType.CLICK_ON_SCREEN:
             return self._handle_click_on_screen(
                 parsed.query or raw_text,
@@ -1349,6 +1402,10 @@ class MiniAlexaDaemon:
 
         if parsed.intent == IntentType.RUN_IN_TERMINAL and parsed.query:
             cmd_text = parsed.query.strip()
+            if re.search(r"\b(?:enroll[_ -]voice|owner_voiceprint)\b", cmd_text, re.IGNORECASE):
+                msg = "Start owner voice enrollment yourself from a terminal."
+                self._notify(msg, CircleState.IDLE, speak=speak_default, local_only=True)
+                return False, msg
             inst_idx = parsed.value if parsed.value is not None else 0
             risky_cmd = bool(
                 re.search(
@@ -1521,6 +1578,16 @@ class MiniAlexaDaemon:
             self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default)
             return ok, msg
 
+        if parsed.intent in (IntentType.REMINDER_SET, IntentType.REMINDER_LIST, IntentType.REMINDER_CANCEL):
+            if parsed.intent == IntentType.REMINDER_SET:
+                ok, msg = self.reminders.schedule(parsed.query or "")
+            elif parsed.intent == IntentType.REMINDER_LIST:
+                ok, msg = self.reminders.list_pending()
+            else:
+                ok, msg = self.reminders.cancel(parsed.query or "")
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default, local_only=True)
+            return ok, msg
+
         if parsed.intent == IntentType.SCROLL:
             direction = parsed.query or "down"
             ok = self.desktop.scroll(direction, steps=parsed.value or 5)
@@ -1584,8 +1651,9 @@ class MiniAlexaDaemon:
             return False, msg
 
         if parsed.intent == IntentType.STOP_LISTENING:
+            self.is_dictating = False
             self.set_wake_word_enabled(False)
-            msg = "Wake word paused. Click the tray icon when you want me back."
+            msg = "Wake word paused. Use the tray icon or alexa turn on to resume."
             self._notify(msg, CircleState.IDLE, speak=speak_default)
             return True, msg
 
@@ -1595,7 +1663,24 @@ class MiniAlexaDaemon:
             self._notify(msg, CircleState.RESPONDING, speak=speak_default)
             return True, msg
 
+        if parsed.intent in (IntentType.SPEAKER_LOCK_ON, IntentType.SPEAKER_LOCK_OFF):
+            enabled = parsed.intent == IntentType.SPEAKER_LOCK_ON
+            ok, msg = self._change_speaker_lock(enabled)
+            self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak_default, local_only=True)
+            return ok, msg
+
         return None
+
+    def _change_speaker_lock(self, enabled: bool) -> Tuple[bool, str]:
+        with self._speaker_setting_lock:
+            if enabled:
+                try:
+                    self.voice_engine.prepare_speaker_lock()
+                except SpeakerVerificationError as exc:
+                    return False, str(exc)
+            self.memory.set_fact("speaker lock", "on" if enabled else "off")
+            self.voice_engine.set_speaker_lock(enabled)
+        return True, "I’ll only respond to the enrolled owner." if enabled else "I can listen to other voices again."
 
     def _start_notes(self) -> Tuple[bool, str]:
         with self._notes_lock:
@@ -1705,6 +1790,33 @@ class MiniAlexaDaemon:
 
     def _is_screen_locked(self) -> bool:
         return bool(self.lockscreen_monitor and self.lockscreen_monitor.is_locked)
+
+    def _handle_meet_or_paste(self, parsed: ParsedIntent, speak: bool, arm_voice: bool) -> Tuple[bool, str]:
+        sequence = getattr(self._chain_context, "meet", None)
+        if self._is_screen_locked():
+            ok, msg = False, "Unlock the screen to paste from the clipboard or control Google Meet."
+        elif parsed.intent == IntentType.PASTE_COPIED:
+            if sequence is not None or parsed.query == "meet":
+                ok, msg = self.meet.paste_code(sequence)
+            else:
+                readable, _ = self.desktop.read_clipboard_text()
+                ok = readable and not self._is_screen_locked() and self.desktop.paste()
+                msg = "Pasted the clipboard into the focused field." if ok else "I couldn't paste the clipboard."
+        elif parsed.query == "join":
+            lobby = self.meet.get_lobby(sequence)
+            if lobby is None:
+                ok, msg = False, "Open the Google Meet lobby in the active Chrome tab first."
+            elif sequence is not None and sequence.both_off:
+                ok, msg = self.meet.join(lobby)
+            else:
+                return True, self._arm_confirmation(
+                    "Join the current Google Meet? Say yes to confirm.",
+                    lambda: self.meet.join(lobby), speak, arm_voice, local_only=True,
+                )
+        else:
+            ok, msg = self.meet.turn_off(parsed.query or "both_off", sequence)
+        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
+        return ok, msg
 
     def _handle_read_screen(self, query: str, mode: str, speak: bool, arm_voice: bool) -> Tuple[bool, str]:
         self.context.clear_screen_target()
@@ -1836,6 +1948,7 @@ class MiniAlexaDaemon:
         self.telemetry.start()
         self.screen_context_monitor.start()
         self.voice_engine.start_listening()
+        self.reminders.start()
 
     def stop(self) -> None:
         """Stop voice engine listening cleanly."""
@@ -1844,6 +1957,7 @@ class MiniAlexaDaemon:
         if self._notes_session is not None:
             self._stop_notes(speak=False)
         self.ipc.stop()
+        self.reminders.stop()
         self.timers.stop()
         self.telemetry.stop()
         self.screen_context_monitor.stop()

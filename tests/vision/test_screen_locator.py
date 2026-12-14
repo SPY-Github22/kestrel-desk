@@ -1,8 +1,11 @@
 """Unit tests for ScreenLocator query interpretation and window target calculation."""
 
+from unittest.mock import MagicMock
+
 import pytest
 from PIL import Image
 
+from src.vision.browser_tabs import ChromePage
 from src.vision.screen_locator import (
     OcrTargetFinder,
     OcrWordBox,
@@ -47,6 +50,28 @@ def _make_kwrite_window(
         pid=1234,
         internal_id="{kwrite-uuid}",
     )
+
+
+def test_wait_for_ui_target_uses_ocr_on_a_verified_document_only(monkeypatch):
+    finder = MagicMock()
+    provider = MagicMock()
+    provider.get_desktop_size.return_value = (1920, 1080)
+    locator = ScreenLocator(ocr_finder=finder, kwin_provider=provider)
+    window = _make_kwrite_window()
+    good = (window, ChromePage("https://meet.google.com/", ()))
+    foreign = (window, ChromePage("https://other.example/", ()))
+    pages = iter([foreign, good])
+    monkeypatch.setattr(locator, "active_chrome_page", lambda *_: next(pages, good))
+    finder.read_words.return_value = [
+        OcrWordBox(word, 200 + index * 55, 170, 40, 15, 95)
+        for index, word in enumerate("Enter a code or link".split())
+    ]
+    result = locator.wait_for_ui_target(
+        ("Enter a code or link",), timeout_sec=1.5, roles=("entry",),
+        accept_page=lambda _window, page: page.url == good[1].url,
+    )
+    assert result and result[1] is good[1] and result[2].control.point
+    finder.read_words.assert_called_once()
 
 
 def _make_chrome_window(active: bool = False, stacking_order: int = 2) -> WindowInfo:

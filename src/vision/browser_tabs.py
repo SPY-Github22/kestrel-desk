@@ -59,6 +59,28 @@ class TabControl:
 
 
 @dataclass(frozen=True)
+class PageControl:
+    label: str
+    role: str
+    control: TabControl
+    enabled: bool
+    focused: bool = False
+
+    def focus(self) -> bool:
+        try:
+            component = self.control.node.get_component_iface()
+            return bool(component and component.grab_focus())
+        except Exception:
+            return False
+
+
+@dataclass(frozen=True)
+class ChromePage:
+    url: str
+    controls: tuple[PageControl, ...]
+
+
+@dataclass(frozen=True)
 class BrowserTab:
     identity: str
     title: str
@@ -154,20 +176,7 @@ class ChromeTabFinder:
         try:
             atspi, desktop = self._desktop_reader()
             deadline = time.monotonic() + 0.6
-            frames = []
-            for app in _children(desktop):
-                if time.monotonic() > deadline:
-                    return None
-                pid = app.get_process_id()
-                name = (app.get_name() or "").casefold()
-                if window.pid and pid:
-                    if window.pid != pid:
-                        continue
-                elif name not in _CHROME_APPS:
-                    continue
-                frames.extend(node for node in _children(app) if _role(node) == "frame")
-
-            frame = self._select_frame(frames, window, atspi)
+            frame = self._find_frame(window, desktop, atspi, deadline)
             if frame is None:
                 return None
 
@@ -192,6 +201,57 @@ class ChromeTabFinder:
             return BrowserTabStrip(tuple(tabs), new_button)
         except Exception as exc:
             logger.debug("Could not read native Chrome tabs: %s", type(exc).__name__)
+            return None
+
+    def _find_frame(self, window: WindowInfo, desktop: Any, atspi: Any, deadline: float) -> Any | None:
+        frames = []
+        for app in _children(desktop):
+            if time.monotonic() > deadline:
+                return None
+            pid = app.get_process_id()
+            name = (app.get_name() or "").casefold()
+            if window.pid and pid:
+                if window.pid != pid:
+                    continue
+            elif name not in _CHROME_APPS:
+                continue
+            frames.extend(node for node in _children(app) if _role(node) == "frame")
+        return self._select_frame(frames, window, atspi)
+
+    def read_page(self, window: WindowInfo, *, deadline: float) -> ChromePage | None:
+        """Read the visible top-level document and its controls from the verified Chrome frame."""
+        self._accessibility.ensure_a11y_enabled()
+        try:
+            atspi, desktop = self._desktop_reader()
+            frame = self._find_frame(window, desktop, atspi, deadline)
+            if frame is None:
+                return None
+            documents = [
+                node for node in self._walk(frame, {"document web", "document frame"}, deadline)
+                if self._state(node, atspi.StateType.SHOWING)
+            ]
+            if len(documents) != 1:
+                return None
+            document = documents[0]
+            iface = document.get_document_iface()
+            url = iface.get_document_attribute_value("URI") if iface else None
+            if not url:
+                return None
+            geometry = self._frame_geometry(frame, window, atspi)
+            roles = {*_BUTTONS, "entry", "text", "text entry", "editable text"}
+            controls = tuple(
+                PageControl(
+                    " ".join((node.get_name() or node.get_description() or "").split()),
+                    _role(node), TabControl(node, self._box(node, geometry)),
+                    self._state(node, atspi.StateType.ENABLED),
+                    self._state(node, atspi.StateType.FOCUSED),
+                )
+                for node in self._walk(document, roles, deadline)
+                if self._state(node, atspi.StateType.SHOWING)
+            )
+            return ChromePage(url, controls)
+        except Exception as exc:
+            logger.debug("Could not read Chrome page controls: %s", type(exc).__name__)
             return None
 
     @staticmethod

@@ -24,6 +24,7 @@ from typing import Any, Callable, List, Optional
 import numpy as np
 
 from src.voice.notes_capture import NotesCapture
+from src.voice.speaker_verifier import SpeakerVerifier
 
 logger = logging.getLogger(__name__)
 
@@ -292,6 +293,8 @@ class VoiceEngine:
         on_listening_timeout: Optional[Callable[[], None]] = None,
         min_partial_streak: int = 1,
         on_notes_chunk_captured: Optional[Callable[[str], None]] = None,
+        on_authorized_command: Optional[Callable[[str, int], None]] = None,
+        speaker_verifier: Optional[SpeakerVerifier] = None,
     ) -> None:
         """Initialize Vosk wake recognizer, Whisper multilingual STT, and audio state."""
         self.sample_rate = sample_rate
@@ -308,11 +311,16 @@ class VoiceEngine:
 
         self.on_wake_detected = on_wake_detected
         self.on_command_captured = on_command_captured
+        self.on_authorized_command = on_authorized_command
         self.on_listening_timeout = on_listening_timeout
         self.on_notes_chunk_captured = on_notes_chunk_captured
         self.min_partial_streak = min_partial_streak
 
         self._wake_word_enabled = True
+        self._speaker_lock = False
+        self._speaker_verifier = speaker_verifier or SpeakerVerifier(sample_rate=sample_rate)
+        self._voice_gate = threading.Lock()
+        self._voice_generation = 0
         self.state = VoiceState.LISTENING_FOR_WAKE_WORD
         self._command_start_time: float = 0.0
         self._last_speech_time: float = 0.0
@@ -347,10 +355,47 @@ class VoiceEngine:
     def can_transcribe(self) -> bool:
         return self._whisper_model is not None
 
+    @property
+    def speaker_lock_enabled(self) -> bool:
+        with self._voice_gate:
+            return self._speaker_lock
+
+    def prepare_speaker_lock(self) -> None:
+        self._speaker_verifier.prepare_lock()
+
+    def set_speaker_lock(self, enabled: bool) -> None:
+        """Apply a validated setting or restore a saved lock in its fail-closed state."""
+        with self._voice_gate:
+            if self._speaker_lock != enabled:
+                self._speaker_lock = enabled
+                self._voice_generation += 1
+
+    def voice_dispatch_allowed(self, generation: Optional[int]) -> bool:
+        with self._voice_gate:
+            return self._wake_word_enabled and (
+                generation == self._voice_generation if generation is not None else not self._speaker_lock
+            )
+
+    def _speaker_allows(self, pcm: bytes) -> bool:
+        with self._voice_gate:
+            locked = self._speaker_lock
+            generation = self._voice_generation
+        if locked:
+            try:
+                verified, _ = self._speaker_verifier.verify(pcm)
+            except Exception:
+                verified = False
+            if not verified:
+                return False
+        return self.voice_dispatch_allowed(generation)
+
     def set_wake_word_enabled(self, enabled: bool) -> None:
         """Enable or disable active wake-word spotting from the microphone."""
         logger.info("Wake word detection toggled: enabled=%s", enabled)
-        self._wake_word_enabled = enabled
+        with self._voice_gate:
+            if self._wake_word_enabled != enabled:
+                self._voice_generation += 1
+            self._wake_word_enabled = enabled
         if self.state == VoiceState.MEETING_NOTES:
             return
         self._partial_wake_streak = 0
@@ -463,7 +508,7 @@ class VoiceEngine:
             return None
 
         # Return immediately if wake-word detection is disabled
-        if not self._wake_word_enabled and self.state != VoiceState.RECORDING_COMMAND:
+        if not self._wake_word_enabled:
             return None
 
         now = time.monotonic()
@@ -564,9 +609,10 @@ class VoiceEngine:
             is_silence_after_speech = self._has_speech and (now - self._last_speech_time) > self.silence_timeout and (now - self._command_start_time) > 1.2
 
             if is_timeout or is_silence_after_speech:
+                with self._voice_gate:
+                    generation = self._voice_generation
                 cmd_text = self._transcribe_command_buffer()
-                self._finish_command(cmd_text)
-                return cmd_text if cmd_text else None
+                return cmd_text if self._finish_command(cmd_text, generation) else None
 
             return None
 
@@ -574,7 +620,7 @@ class VoiceEngine:
 
     def _trigger_wake(self) -> None:
         """Handle wake-word detection event."""
-        if self.state == VoiceState.MEETING_NOTES:
+        if not self._wake_word_enabled or self.state == VoiceState.MEETING_NOTES:
             return
         logger.info("Wake word detected! Playing chime and activating command recording...")
         self.play_chime()
@@ -596,6 +642,8 @@ class VoiceEngine:
 
         raw_bytes = bytes(self._command_audio_buffer)
         self._command_audio_buffer.clear()
+        if not self._speaker_allows(raw_bytes):
+            return ""
         with self._transcription_guard:
             return self._transcribe_pcm(raw_bytes, self.whisper_prompt)
 
@@ -664,7 +712,10 @@ class VoiceEngine:
                 if not self._whisper_model or self.state == VoiceState.MEETING_NOTES:
                     return False
                 self._command_audio_buffer.clear()
-                self._notes_capture = NotesCapture(self.sample_rate, self._transcribe_notes, self._deliver_notes)
+                self._notes_capture = NotesCapture(
+                    self.sample_rate, self._transcribe_notes, self._deliver_notes,
+                    authorize_stop=self._authorize_notes_stop,
+                )
                 self.state = VoiceState.MEETING_NOTES
                 return True
             capture, self._notes_capture = self._notes_capture, None
@@ -689,22 +740,27 @@ class VoiceEngine:
             if stop:
                 self.on_notes_chunk_captured("stop taking notes")
 
-    def _finish_command(self, cmd_text: str) -> None:
+    def _authorize_notes_stop(self, data: bytes) -> bool:
+        return self._speaker_allows(data[-self.sample_rate * 2 * 3:])
+
+    def _finish_command(self, cmd_text: str, generation: int) -> bool:
         """Reset state back to wake-word detection and trigger callback."""
-        self.state = VoiceState.LISTENING_FOR_WAKE_WORD
+        self.state = VoiceState.LISTENING_FOR_WAKE_WORD if self._wake_word_enabled else VoiceState.IDLE
         self._command_audio_buffer.clear()
         self.mute_for(0.8)
         if self._wake_recognizer:
             self._wake_recognizer.Reset()
 
-        if cmd_text:
+        if cmd_text and self.voice_dispatch_allowed(generation):
             logger.info("Multilingual command captured: '%s'", cmd_text)
-            if self.on_command_captured:
+            if self.on_authorized_command:
+                self.on_authorized_command(cmd_text, generation)
+            elif self.on_command_captured:
                 self.on_command_captured(cmd_text)
-        else:
-            logger.info("No speech detected during command window.")
-            if self.on_listening_timeout:
-                self.on_listening_timeout()
+            return True
+        if self.on_listening_timeout:
+            self.on_listening_timeout()
+        return False
 
     def _get_default_input_source(self) -> Optional[str]:
         """Query PipeWire/PulseAudio default input source name, or None if unavailable."""

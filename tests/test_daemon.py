@@ -1,6 +1,7 @@
 """Unit and integration tests for MiniAlexaDaemon."""
 
 import subprocess
+import time
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -10,8 +11,11 @@ from src.daemon import MiniAlexaDaemon
 from src.core.intent_parser import IntentParser, SASSY_HOW_ARE_YOU_EN, SASSY_HOW_ARE_YOU_HI
 from src.core.memory_store import MemoryStore
 from src.vision.screen_locator import TargetLocation, WindowInfo
+from src.vision.browser_tabs import ChromePage, PageControl, TabControl
 from src.vision.screen_reader import ScreenSnapshot
 from src.voice.song_recognizer import RecognizedSong
+from src.voice.speaker_verifier import SpeakerVerificationError
+from src.voice.voice_engine import VoiceState
 from src.media.spotify_controller import TrackInfo
 
 
@@ -1228,3 +1232,154 @@ def test_daemon_static_safety_remembers_target_and_opt_in_redirect_check(mock_co
     assert "Preview reached example.com" in result["message"]
     peek.assert_called_once_with("https://bit.ly/test")
     daemon.system.open_in_chrome.assert_not_called()
+
+
+def test_pending_reminder_alerts_respect_wake_pause_and_notes(mock_components):
+    daemon, _, tts, _ = mock_components
+    daemon.execute_terminal_command("remind me in 20 minutes to call Mom")
+    listed = daemon.execute_terminal_command("what are my reminders")
+    assert listed["ok"] and "call Mom" in listed["message"]
+    tts.speak.reset_mock()
+    daemon.set_wake_word_enabled(False)
+    daemon._on_reminder_due("Reminder. Call Mom.")
+    tts.speak.assert_not_called()
+    daemon.set_wake_word_enabled(True)
+    daemon._notes_session = MagicMock()
+    try:
+        daemon._on_reminder_due("Reminder. Check the build.")
+        tts.speak.assert_not_called()
+    finally:
+        daemon._notes_session = None
+    daemon._on_reminder_due("Reminder. Call Mom.")
+    tts.speak.assert_called_once_with("Reminder. Call Mom.", non_blocking=True, local_only=True)
+
+
+def test_google_meet_macro_waits_pastes_and_joins_after_verifying_media_off(mock_components, caplog):
+    daemon, _, _, _ = mock_components
+    events = []
+    window = MagicMock(internal_id="chrome-1")
+    state = {"room": "", "mic": True, "cam": False, "focus": False}
+
+    def action(name, callback):
+        node = MagicMock()
+        iface = node.get_action_iface.return_value
+        iface.get_n_actions.return_value = 1
+        iface.get_action_name.return_value = "click"
+        def execute(_):
+            events.append(name)
+            callback()
+            return True
+        iface.do_action.side_effect = execute
+        return TabControl(node, None)
+
+    field = MagicMock()
+    field.get_component_iface.return_value.grab_focus.side_effect = lambda: state.update(focus=True) or True
+    submit = action("submit code", lambda: state.update(room="abc-defg-hij"))
+    mic = action("mic off", lambda: state.update(mic=False))
+    cam = action("toggle camera", lambda: state.update(cam=True))
+    join = action("join", lambda: state.update(joined=True))
+
+    def active_page(*_):
+        if not state["room"]:
+            controls = (
+                PageControl("Enter a code or link", "entry", TabControl(field, None), True, state["focus"]),
+                PageControl("Join", "push button", submit, True),
+            )
+        else:
+            controls = (
+                PageControl(f"Turn {'off' if state['mic'] else 'on'} microphone (Ctrl+D)", "push button", mic, True),
+                PageControl("Turn on camera (Ctrl+E)", "push button", cam, True),
+                PageControl("Join now", "push button", join, True),
+            )
+        return window, ChromePage("https://meet.google.com/" + state["room"], controls)
+
+    def wait_for_target(labels, *, accept_page, roles, **_):
+        browser, page = active_page()
+        assert accept_page(browser, page)
+        control = next(control for control in page.controls if control.label in labels and control.role in roles)
+        return browser, page, control
+
+    daemon.screen_locator.active_chrome_page.side_effect = active_page
+    daemon.screen_locator.wait_for_ui_target.side_effect = wait_for_target
+    daemon.desktop.read_clipboard_text.return_value = (True, "https://meet.google.com/abc-defg-hij?authuser=1")
+    def paste_code(value, focused, _send_keys):
+        assert value == "abc-defg-hij"
+        assert focused()
+        events.append("paste code")
+        return True
+
+    daemon._notes_clipboard.paste = MagicMock(side_effect=paste_code)
+    daemon.system.open_in_chrome.side_effect = lambda _: events.append("open Meet") or (True, "Opening Meet.")
+
+    result = daemon.execute_terminal_command(
+        "Open google meet, paste copied code and join the meeting after turning off mic and cam"
+    )
+    assert result["ok"] and result["intent"] == "MEET_CONTROL"
+    assert events == ["open Meet", "paste code", "submit code", "mic off", "join"]
+    daemon._notes_clipboard.paste.assert_called_once()
+    assert "abc-defg-hij" not in caplog.text
+    assert state["joined"]
+
+
+def test_meet_actions_refuse_locked_screen_and_unknown_clipboard_links(mock_components):
+    daemon, _, _, _ = mock_components
+    daemon.desktop.read_clipboard_text.return_value = (True, "https://example.com/abc-defg-hij")
+    assert not daemon.execute_terminal_command("paste copied code")["ok"]
+    daemon.desktop.type_text.assert_not_called()
+    daemon.desktop.read_clipboard_text.reset_mock()
+    daemon.lockscreen_monitor = MagicMock(is_locked=True)
+    assert not daemon.execute_terminal_command("paste clipboard")["ok"]
+    daemon.desktop.read_clipboard_text.assert_not_called()
+
+
+def test_speaker_lock_checks_pcm_before_dispatch_and_cli_can_unlock(mock_components):
+    daemon, _, tts, _ = mock_components
+    engine = daemon.voice_engine
+    verifier = MagicMock()
+    engine._speaker_verifier = verifier
+    tts.is_speaking.return_value = False
+    daemon.on_listening_timeout = MagicMock()
+    engine.on_listening_timeout = daemon.on_listening_timeout
+    engine.on_authorized_command = daemon._process_captured_command
+    engine._transcribe_pcm = MagicMock(return_value="you can listen to others now")
+    assert daemon.execute_terminal_command("only listen to me")["ok"]
+    assert daemon.memory.get_fact("speaker lock") == "on"
+
+    def command_audio():
+        engine.state = VoiceState.RECORDING_COMMAND
+        engine._command_start_time = time.monotonic() - 5
+        engine._mute_until = 0
+        return engine.process_audio_chunk(b"\x00\x04" * 16000)
+
+    verifier.verify.return_value = (False, 0.25)
+    assert command_audio() is None
+    assert engine.speaker_lock_enabled
+    engine._transcribe_pcm.assert_not_called()
+
+    verifier.verify.return_value = (True, 0.82)
+    assert command_audio() == "you can listen to others now"
+    assert not engine.speaker_lock_enabled
+    assert daemon.memory.get_fact("speaker lock") == "off"
+
+    assert daemon.execute_terminal_command("only listen to me")["ok"]
+    assert daemon.execute_terminal_command("listen to everyone again")["ok"]
+    assert not engine.speaker_lock_enabled
+    assert verifier.verify.call_count == 2
+
+
+def test_missing_voiceprint_cannot_enable_lock_and_stop_overall_pauses_capture(mock_components):
+    daemon, _, _, _ = mock_components
+    engine = daemon.voice_engine
+    engine._speaker_verifier = MagicMock()
+    engine._speaker_verifier.prepare_lock.side_effect = SpeakerVerificationError("Enroll your voice from a terminal.")
+    result = daemon.execute_terminal_command("only listen to me")
+    assert not result["ok"] and "Enroll" in result["message"]
+    assert not engine.speaker_lock_enabled
+    assert daemon.memory.get_fact("speaker lock") is None
+
+    assert daemon.execute_terminal_command("alexa stop overall")["ok"]
+    daemon.trigger_manual_wake()
+    assert engine.state == VoiceState.IDLE
+    assert not engine.is_wake_word_enabled
+    assert daemon.execute_terminal_command("turn on")["ok"]
+    assert engine.is_wake_word_enabled

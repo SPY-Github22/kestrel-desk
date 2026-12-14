@@ -48,3 +48,18 @@ def test_notes_mode_never_uses_normal_wake_chime_or_tts_suppression(monkeypatch)
     assert phrases == ["stop taking notes"]
     assert engine.state == VoiceState.LISTENING_FOR_WAKE_WORD
     engine.play_chime.assert_not_called()
+
+
+def test_notes_ignores_unverified_stop_without_ending_the_session():
+    lines = iter(["The next milestone is ready. Alexa stop taking notes", "The rollout is next", "Alexa stop taking notes"])
+    allowed = iter([False, True])
+    delivered = []
+    capture = NotesCapture(
+        100, lambda *_: next(lines), lambda text, stop: delivered.append((text, stop)),
+        authorize_stop=lambda _: next(allowed),
+    )
+    for _ in range(3):
+        capture.feed(np.full(25, 1000, dtype=np.int16).tobytes())
+        capture.feed(bytes(250))
+    capture.finish()
+    assert delivered == [("The next milestone is ready.", False), ("The rollout is next", False), ("", True)]

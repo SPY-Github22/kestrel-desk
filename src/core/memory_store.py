@@ -8,6 +8,7 @@ using stdlib `sqlite3` with zero LLM or GPU footprint.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -46,6 +47,14 @@ class RoutineEntry:
     trigger: str
     command_chain: str
     updated_at: float
+
+
+@dataclass(frozen=True)
+class ReminderEntry:
+    id: int
+    label: str
+    due_at: float
+    created_at: float
 
 
 def normalize_trigger(text: str) -> str:
@@ -93,6 +102,18 @@ class MemoryStore:
                     updated_at REAL NOT NULL
                 )
                 """
+            )
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id INTEGER PRIMARY KEY,
+                    label TEXT NOT NULL,
+                    due_at REAL NOT NULL,
+                    created_at REAL NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                )
+            """)
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS reminders_pending ON reminders(due_at) WHERE status = 'pending'"
             )
             self._conn.commit()
 
@@ -214,3 +235,63 @@ class MemoryStore:
                 self._conn.close()
             except Exception:
                 pass
+
+    def add_reminder(self, label: str, due_at: float, *, created_at: Optional[float] = None) -> Optional[ReminderEntry]:
+        """Insert a pending reminder while enforcing the shared 50-reminder limit."""
+        label = " ".join(label.split())
+        created = time.time() if created_at is None else created_at
+        if not label or not math.isfinite(due_at) or due_at <= created:
+            raise ValueError("A reminder needs a label and a future time.")
+        with self._lock, self._conn:
+            row = self._conn.execute("""
+                INSERT INTO reminders (label, due_at, created_at)
+                SELECT ?, ?, ? WHERE (SELECT count(*) FROM reminders WHERE status = 'pending') < 50
+                RETURNING id, label, due_at, created_at
+            """, (label, due_at, created)).fetchone()
+        return ReminderEntry(**dict(row)) if row is not None else None
+
+    def list_pending_reminders(self) -> List[ReminderEntry]:
+        with self._lock:
+            rows = self._conn.execute("""
+                SELECT id, label, due_at, created_at FROM reminders
+                WHERE status = 'pending' ORDER BY due_at, id
+            """).fetchall()
+        return [ReminderEntry(**dict(row)) for row in rows]
+
+    def mark_reminder_done(self, reminder_id: int) -> bool:
+        with self._lock, self._conn:
+            return self._conn.execute(
+                "UPDATE reminders SET status = 'done' WHERE id = ? AND status = 'pending'", (reminder_id,)
+            ).rowcount > 0
+
+    def claim_due_reminders(self, now: float) -> List[ReminderEntry]:
+        """Atomically claim elapsed reminders so concurrent readers cannot announce them twice."""
+        with self._lock, self._conn:
+            rows = self._conn.execute("""
+                UPDATE reminders SET status = 'done' WHERE status = 'pending' AND due_at <= ?
+                RETURNING id, label, due_at, created_at
+            """, (now,)).fetchall()
+        return sorted((ReminderEntry(**dict(row)) for row in rows), key=lambda entry: (entry.due_at, entry.id))
+
+    def cancel_reminder(self, label_or_id: str | int) -> Tuple[bool, str]:
+        target = " ".join(str(label_or_id).split()).rstrip(".?!")
+        with self._lock, self._conn:
+            pending = self._conn.execute(
+                "SELECT id, label FROM reminders WHERE status = 'pending' ORDER BY id"
+            ).fetchall()
+            if re.fullmatch(r"#?[0-9]+", target):
+                matches = [row for row in pending if str(row["id"]) == target.lstrip("#").lstrip("0")]
+            else:
+                matches = [row for row in pending if row["label"].casefold().rstrip(".?!") == target.casefold()]
+            if not matches:
+                return False, "I couldn't find that pending reminder."
+            if len(matches) > 1:
+                ids = ", ".join(str(row["id"]) for row in matches)
+                return False, f"Several reminders have that label. Give me one of these reminder numbers. {ids}."
+            row = matches[0]
+            changed = self._conn.execute(
+                "UPDATE reminders SET status = 'cancelled' WHERE id = ? AND status = 'pending'", (row["id"],)
+            ).rowcount
+            if changed:
+                return True, f"Cancelled reminder {row['id']} for {row['label']}."
+        return False, "That reminder is no longer pending."

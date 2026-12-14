@@ -17,6 +17,8 @@ All non-media local desktop actuation, timers, read-only hardware telemetry, and
 - `desktop_controller.py` — Notepad launch, clipboard reading and typing, `evdev.UInput` virtual keyboard, pointer (`click_at`), and wheel (`scroll`)
 - `browser_controller.py` — Chrome tab selection and guidance, stable tab identity for confirmed closes, and the last-tab guard
 - `timer_manager.py` — `TimerManager` bounded countdowns
+- `reminder_manager.py` — persisted wall-clock reminders, local time zones, and startup catch-up
+- `meet_controller.py` — page-scoped Google Meet code entry, media state checks, and lobby joins
 - `system_telemetry.py` — CPU/RAM/disk stats & `SystemTelemetryMonitor`
 - `web_search.py` — `WebSearchClient` DuckDuckGo Instant Answer + Lite Q&A
 

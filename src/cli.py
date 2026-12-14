@@ -77,6 +77,8 @@ def _execute_offline(
 
     clauses = parser.split_chained_commands(command_text)
     if len(clauses) > 1:
+        if any(parser.parse(clause).intent in (IntentType.MEET_CONTROL, IntentType.PASTE_COPIED) for clause in clauses):
+            return {"status": "error", "message": "Google Meet and clipboard macros require the Mini Alexa daemon."}
         for index, clause in enumerate(clauses):
             result = _execute_offline(clause, parser, memory, routine_depth)
             if result["status"] != "ok":
@@ -455,9 +457,24 @@ def _execute_offline(
     elif parsed.intent in (IntentType.TIMER_SET, IntentType.TIMER_STATUS, IntentType.TIMER_CANCEL):
         msg = "Timers require the Mini Alexa daemon running."
 
+    elif parsed.intent in (IntentType.REMINDER_SET, IntentType.REMINDER_LIST, IntentType.REMINDER_CANCEL):
+        from src.desktop.reminder_manager import ReminderManager
+
+        reminders = ReminderManager(memory)
+        if parsed.intent == IntentType.REMINDER_SET:
+            success, msg = reminders.schedule(parsed.query or "")
+        elif parsed.intent == IntentType.REMINDER_LIST:
+            success, msg = reminders.list_pending()
+        else:
+            success, msg = reminders.cancel(parsed.query or "")
+
     elif parsed.intent == IntentType.CLICK_ON_SCREEN:
         success = False
         msg = "Clicking UI elements requires the Mini Alexa daemon running."
+
+    elif parsed.intent in (IntentType.MEET_CONTROL, IntentType.PASTE_COPIED):
+        success = False
+        msg = "Google Meet controls and clipboard paste require the Mini Alexa daemon."
 
     elif parsed.intent == IntentType.RUN_IN_TERMINAL:
         success = False
@@ -474,6 +491,18 @@ def _execute_offline(
     elif parsed.intent in (IntentType.STOP_LISTENING, IntentType.START_LISTENING):
         success = False
         msg = "Wake-word listening control requires the Mini Alexa daemon running."
+
+    elif parsed.intent in (IntentType.SPEAKER_LOCK_ON, IntentType.SPEAKER_LOCK_OFF):
+        from src.voice.speaker_verifier import SpeakerVerificationError, SpeakerVerifier
+
+        enabled = parsed.intent == IntentType.SPEAKER_LOCK_ON
+        try:
+            if enabled:
+                SpeakerVerifier().prepare_lock()
+            memory.set_fact("speaker lock", "on" if enabled else "off")
+            msg = f"Speaker lock will be {'enabled' if enabled else 'disabled'} the next time the daemon starts."
+        except SpeakerVerificationError as exc:
+            success, msg = False, str(exc)
 
     else:
         return {
@@ -606,6 +635,10 @@ Control Spotify playback and search songs directly from the terminal.
   alexa "what did I have open before this"
   alexa "open that link"
   alexa "check redirects for https://bit.ly/example"
+  alexa "remind me tomorrow at 9 am to check the build"
+  alexa "what are my reminders"
+  alexa "open google meet"
+  alexa "listen to everyone again"
   alexa switch to the YouTube tab in chrome
   alexa where can I close my current Chrome tab
   alexa list my tabs in chrome

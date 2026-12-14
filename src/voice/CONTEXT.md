@@ -9,6 +9,8 @@
 
 ## Modules
 - `voice_engine.py` — `VoiceEngine`, `TTSFeedback`, `VoiceState`
+- `speaker_verifier.py` — CPU ONNX speaker embeddings and owner checks before command transcription
+- `enroll_voice.py` — terminal-only recording and creation of the read-only owner voiceprint
 - `notes_capture.py` — Continuous RMS segmentation and queued CPU transcription with prompt continuity
 - `song_recognizer.py` — `SongRecognizer`, `RecognizedSong`
 

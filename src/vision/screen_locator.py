@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from src.vision.atspi_locator import AtspiTargetFinder
-from src.vision.browser_tabs import BrowserTabStrip, ChromeTabFinder, is_chrome_window
+from src.vision.browser_tabs import BrowserTabStrip, ChromePage, ChromeTabFinder, PageControl, TabControl, is_chrome_window
 
 logger = logging.getLogger(__name__)
 
@@ -557,7 +557,7 @@ class OcrTargetFinder:
         self._run_ocr = ocr_runner or self._default_tesseract_tsv
 
     @staticmethod
-    def _default_capture_screen(out_path: str) -> bool:
+    def _default_capture_screen(out_path: str, timeout: float = 3.0) -> bool:
         if not shutil.which("spectacle"):
             return False
         try:
@@ -565,7 +565,7 @@ class OcrTargetFinder:
                 ["spectacle", "-f", "-b", "-n", "-o", out_path],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                timeout=3.0,
+                timeout=timeout,
                 check=False,
             )
             return proc.returncode == 0 and os.path.exists(out_path)
@@ -574,7 +574,7 @@ class OcrTargetFinder:
             return False
 
     @staticmethod
-    def _default_tesseract_tsv(image_path: str) -> str:
+    def _default_tesseract_tsv(image_path: str, timeout: float = 3.0) -> str:
         if not shutil.which("tesseract"):
             return ""
         try:
@@ -582,7 +582,7 @@ class OcrTargetFinder:
                 ["tesseract", image_path, "stdout", "--psm", "11", "tsv"],
                 capture_output=True,
                 text=True,
-                timeout=3.0,
+                timeout=timeout,
                 check=False,
             )
             return proc.stdout if proc.returncode == 0 else ""
@@ -599,6 +599,14 @@ class OcrTargetFinder:
         """Locate visible UI text matching `label_query` on screen or inside `window`."""
         if not label_query:
             return None
+        return match_ocr_target(label_query, self.read_words(window, query_hint=query_hint))
+
+    def read_words(
+        self, window: Optional[WindowInfo], *, query_hint: str = "", deadline: Optional[float] = None,
+        desktop_size: Optional[Tuple[int, int]] = None,
+    ) -> List[OcrWordBox]:
+        def remaining() -> float:
+            return 3.0 if deadline is None else min(3.0, deadline - time.monotonic())
 
         fd_shot, shot_path = tempfile.mkstemp(prefix="minialexa_ocr_raw_", suffix=".png")
         os.close(fd_shot)
@@ -606,14 +614,24 @@ class OcrTargetFinder:
         os.close(fd_proc)
 
         try:
-            if not self._capture(shot_path):
-                return None
+            timeout = remaining()
+            if timeout <= 0:
+                return []
+            captured = (
+                self._default_capture_screen(shot_path, timeout) if self._capture == self._default_capture_screen
+                else self._capture(shot_path)
+            )
+            if not captured:
+                return []
 
             from PIL import Image, ImageOps
             import numpy as np
 
             img = Image.open(shot_path).convert("L")
             img_w, img_h = img.size
+            if desktop_size and img.size != desktop_size:
+                img = img.resize(desktop_size, Image.Resampling.LANCZOS)
+                img_w, img_h = img.size
 
             use_crop = False
             if window is not None and window.width > 40 and window.height > 40:
@@ -649,12 +667,17 @@ class OcrTargetFinder:
             )
             upscaled.save(proc_path)
 
-            tsv = self._run_ocr(proc_path)
-            boxes = parse_tesseract_tsv(tsv, offset_x=crop_x, offset_y=crop_y, scale=scale)
-            return match_ocr_target(label_query, boxes)
+            timeout = remaining()
+            if timeout <= 0:
+                return []
+            tsv = (
+                self._default_tesseract_tsv(proc_path, timeout) if self._run_ocr == self._default_tesseract_tsv
+                else self._run_ocr(proc_path)
+            )
+            return parse_tesseract_tsv(tsv, offset_x=crop_x, offset_y=crop_y, scale=scale)
         except Exception as exc:
             logger.debug("OCR target finder failed: %s", exc)
-            return None
+            return []
         finally:
             for p in (shot_path, proc_path):
                 try:
@@ -1027,6 +1050,52 @@ class ScreenLocator:
     def read_chrome_tabs(self, window: WindowInfo) -> Optional[BrowserTabStrip]:
         """Read the native Chrome strip for a compositor-verified window."""
         return self._chrome_tab_finder.read(window)
+
+    def active_chrome_page(self, deadline: Optional[float] = None) -> Optional[Tuple[WindowInfo, ChromePage]]:
+        window = self.chrome_window()
+        if window is None:
+            return None
+        budget = time.monotonic() + 0.75
+        page = self._chrome_tab_finder.read_page(window, deadline=min(budget, deadline) if deadline else budget)
+        return (window, page) if page else None
+
+    def wait_for_ui_target(
+        self, labels: Sequence[str], timeout_sec: float = 6.0, *,
+        accept_page: Callable[[WindowInfo, ChromePage], bool],
+        roles: Sequence[str], allow_ocr: bool = True,
+    ) -> Optional[Tuple[WindowInfo, ChromePage, PageControl]]:
+        """Wait for an exact visible label on a caller-verified Chrome page."""
+        labels = tuple(label.casefold() for label in labels)
+        deadline = time.monotonic() + timeout_sec
+        next_ocr = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            current = self.active_chrome_page(deadline)
+            if current is not None:
+                window, page = current
+                if accept_page(window, page):
+                    matches = [
+                        node for node in page.controls if node.role in roles and node.label.casefold() in labels
+                    ]
+                    if len(matches) == 1 and matches[0].enabled:
+                        return window, page, matches[0]
+                    if allow_ocr and not matches and time.monotonic() >= next_ocr:
+                        boxes = self._ocr_finder.read_words(
+                            window, deadline=deadline, desktop_size=self._provider.get_desktop_size(),
+                        )
+                        hits = [
+                            hit for label in labels if (hit := match_ocr_target(label, boxes)) is not None
+                            and " ".join(hit.text.casefold().split()) == label
+                            and window.x <= hit.cx < window.x + window.width
+                            and window.y <= hit.cy < window.y + window.height
+                        ]
+                        if len(hits) == 1 and time.monotonic() < deadline:
+                            box = hits[0]
+                            return window, page, PageControl(
+                                box.text, "", TabControl(None, (box.x, box.y, box.width, box.height)), True,
+                            )
+                        next_ocr = time.monotonic() + 0.5
+            time.sleep(max(0.0, min(0.15, deadline - time.monotonic())))
+        return None
 
     def locate(self, query: str, bring_to_front: bool = True) -> TargetLocation:
         """Locate the target UI element for `query` and return exact coordinates."""

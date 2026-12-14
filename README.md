@@ -58,6 +58,26 @@ After opening a site, follow up with *"What about GitHub?"* to open another site
 
 Browser tab operations use Chrome or Chromium's native accessibility tree. For a tab behind other windows, focus its Chrome window, or name Chrome when there is only one Chrome window open.
 
+### Reminders and Google Meet
+
+- Say “Remind me at 5 pm to call Mom”, “Remind me in 30 minutes to check the build”, or “Remind me on Monday at 10 am to send the report”. Use “What are my reminders?” to get their labels and numbers, and “Cancel reminder 2” to remove one. Reminders persist across restarts. Alexa groups reminders missed in the past 24 hours when the daemon starts.
+- “Open Gmail”, “Open Google Calendar”, and “Open Google Meet” launch their websites in Chrome. Direct shortcuts also cover Drive, Docs, Sheets, LinkedIn, Notion, WhatsApp Web, Discord, Amazon, and Stack Overflow.
+- Copy a Meet code or link, then say “Open Google Meet, paste copied code and join the meeting after turning off mic and cam”. Alexa checks the active Meet page, opens the lobby, and verifies both devices are off before joining. “Join the meeting” on its own asks for confirmation. [Google Meet screen-reader controls](https://support.google.com/meet/answer/15738543)
+
+### Owner-only voice commands
+
+Save the [WeSpeaker ResNet34 ONNX model](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34/blob/main/voxceleb_resnet34.onnx) as `models/speaker_embed.onnx`. Its SHA-256 is `9fea6516d7ad6bf0a76c7689f5a49b65d330fad6dde96c91bb4435ffbfe056a1`. The speaker feature uses `onnxruntime`, `numpy`, `scipy`, and `sounddevice` from the Alexa virtual environment.
+
+Run enrollment yourself from a terminal and read the five displayed phrases in your normal voice.
+
+```bash
+.venv/bin/python -m src.voice.enroll_voice
+```
+
+Enrollment keeps audio in memory and writes a read-only embedding to `~/.local/share/mini-alexa/owner_voiceprint.npz`, or the corresponding `XDG_DATA_HOME` location. Voiceprints are tied to the selected model.
+
+Say “Only listen to me” to enable the lock and “You can listen to others now” to disable it. With the lock enabled, the second command also requires a matching voice. From the terminal, `alexa "listen to everyone again"` always provides a recovery path. “Stop overall” pauses wake listening for everyone. Resume with the tray toggle or `alexa "turn on"`.
+
 The terminal client accepts the same desktop commands, for example `alexa read what I copied` prints the text. Use `alexa yes` or `alexa cancel` within ten seconds of a radio or connection prompt. These changes require the daemon. For a named connection, use the saved Wi-Fi profile name or the paired Bluetooth device name. Use `alexa unmute microphone` to restore voice pickup after muting the default microphone.
 
 System audio uses `wpctl`, Wi-Fi uses `nmcli`, Bluetooth uses `bluetoothctl`, and clipboard reading uses `wl-paste` on Wayland or `xclip` on X11. Clipboard voice readback uses `espeak-ng` or `espeak`. Chrome commands use an installed `google-chrome-stable` or `google-chrome` binary.

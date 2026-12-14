@@ -1163,3 +1163,61 @@ def test_redirect_preview_requires_explicit_subcommand(parser):
     result = parser.parse("check redirects for https://bit.ly/test")
     assert result.intent == IntentType.CHECK_LINK_SAFETY
     assert result.screen_mode == "redirects"
+
+
+def test_persistent_reminder_intents_preserve_clock_and_label(parser):
+    text = "Alexa, remind me at 17:30 to call Mom and Dad"
+    parsed = parser.parse(text)
+    assert parsed.intent == IntentType.REMINDER_SET
+    assert parsed.query == "at 17:30 to call Mom and Dad"
+    assert parser.split_chained_commands(text) == [text]
+    assert parser.parse("what are my reminders?").intent == IntentType.REMINDER_LIST
+    cancelled = parser.parse("cancel reminder #2")
+    assert cancelled.intent == IntentType.REMINDER_CANCEL
+    assert cancelled.query == "#2"
+
+
+@pytest.mark.parametrize(("alias", "host"), [
+    ("google meet", "meet.google.com"), ("gmail", "mail.google.com"), ("google calendar", "calendar.google.com"),
+    ("google drive", "drive.google.com"), ("google docs", "docs.google.com"), ("google sheets", "sheets.google.com"),
+    ("linkedin", "linkedin.com"), ("notion", "notion.so"), ("whatsapp", "web.whatsapp.com"),
+    ("discord", "discord.com"), ("amazon", "amazon.com"), ("stackoverflow", "stackoverflow.com"),
+    ("meet.google.com", "meet.google.com"),
+])
+def test_open_known_website_without_naming_chrome(parser, alias, host):
+    parsed = parser.parse(f"open {alias}")
+    assert (parsed.intent, parsed.query) == (IntentType.OPEN_IN_CHROME, host)
+
+
+def test_meet_macro_reorders_after_and_preserves_combined_media_control(parser):
+    assert parser.split_chained_commands(
+        "Open google meet, paste copied code and join the meeting after turning off mic and cam"
+    ) == ["Open google meet", "paste copied code", "turn off mic and cam", "join the meeting"]
+    assert parser.split_chained_commands("join the meeting after turning off mic and cam") == [
+        "turn off mic and cam", "join the meeting",
+    ]
+    assert parser.split_chained_commands("play after hours") == ["play after hours"]
+    assert parser.split_chained_commands("type join the meeting after turning off mic and cam") == [
+        "type join the meeting after turning off mic and cam",
+    ]
+    assert parser.parse("mute mic and camera").query == "both_off"
+    assert parser.parse("join the meeting").intent == IntentType.MEET_CONTROL
+    for phrase in ("paste copied code", "paste what I copied", "paste clipboard"):
+        assert parser.parse(phrase).intent == IntentType.PASTE_COPIED
+
+
+@pytest.mark.parametrize(("phrase", "intent"), [
+    ("Alexa, don't listen to others", IntentType.SPEAKER_LOCK_ON),
+    ("only listen to me", IntentType.SPEAKER_LOCK_ON),
+    ("ignore other voices", IntentType.SPEAKER_LOCK_ON),
+    ("you can listen to others now", IntentType.SPEAKER_LOCK_OFF),
+    ("listen to everyone again", IntentType.SPEAKER_LOCK_OFF),
+    ("stop overall", IntentType.STOP_LISTENING),
+    ("stop listening overall", IntentType.STOP_LISTENING),
+    ("alexa stop overall", IntentType.STOP_LISTENING),
+    ("alexa turn on", IntentType.START_LISTENING),
+    ("learn my voice", IntentType.UNKNOWN),
+    ("enroll my voice", IntentType.UNKNOWN),
+])
+def test_speaker_lock_and_wake_pause_commands(parser, phrase, intent):
+    assert parser.parse(phrase).intent == intent
