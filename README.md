@@ -127,7 +127,7 @@ Or pass a custom wake word non-interactively:
 ./setup.sh --wake-word kestrel
 ```
 
-You can change `"wake_word"` anytime in `config.json`. *(Optional)* To opt into Microsoft Edge neural TTS (`en-US-AriaNeural`), install `edge-tts` in `.venv` and set `"use_neural_tts": true` in `config.json`.
+You can change `"wake_word"` anytime in `config.json`. **Note:** Because wake-word spotting uses the offline English Vosk vocabulary, only correctly spelled English words (e.g., `alexa`, `kestrel`, `jarvis`, `computer`) will trigger—made-up words or typos won't be recognized. *(Optional)* To opt into Microsoft Edge neural TTS (`en-US-AriaNeural`), install `edge-tts` in `.venv` and set `"use_neural_tts": true` in `config.json`.
 
 ### 2. Run Directly in Terminal
 ```bash
