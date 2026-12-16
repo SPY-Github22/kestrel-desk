@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,16 +56,24 @@ import com.minialexa.notes.LiveNotesScreen
 import com.minialexa.system.ShizukuBridge
 import com.minialexa.vision.AlexaAccessibilityService
 import com.minialexa.voice.AlexaForegroundService
+import com.minialexa.voice.SpeakerSetup
 import java.lang.ref.WeakReference
 
 class MainActivity : ComponentActivity() {
+    companion object { const val OPEN_SETUP = "com.minialexa.OPEN_SETUP" }
+
     private lateinit var runtime: AlexaRuntime
+    private lateinit var speakerSetup: SpeakerSetup
     private var speech: SpeechRecognizer? = null
     private var resumeTick by mutableIntStateOf(0)
+    private var setupRequests by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra(OPEN_SETUP, false)) setupRequests++
         runtime = AlexaRuntime.get(this)
+        speakerSetup = SpeakerSetup(this, runtime)
+        runtime.reminderEvent("restore")
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = Color(0xFF7DE0F4), background = Color(0xFF111820),
@@ -79,6 +88,11 @@ class MainActivity : ComponentActivity() {
         resumeTick++
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(OPEN_SETUP, false)) setupRequests++
+    }
+
     override fun onPause() {
         if (runtime.activity.get() === this) runtime.activity.clear()
         super.onPause()
@@ -86,6 +100,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         speech?.destroy()
+        speakerSetup.close()
         super.onDestroy()
     }
 
@@ -104,6 +119,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun offlineDictation() {
+        if (runtime.state.value.speakerLocked || !runtime.state.value.wakeEnabled) {
+            runtime.status("Use the continuous microphone for owner verification or type the command.")
+            return
+        }
         if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
             runtime.status("This device has no available offline Android speech recognizer.")
             return
@@ -191,6 +210,9 @@ class MainActivity : ComponentActivity() {
         val a11yOk = remember(refreshKey) { hasAccessibility() }
         val writeOk = remember(refreshKey) { Settings.System.canWrite(this) }
         val alarmOk = remember(refreshKey) { hasExactAlarms() }
+        val notificationsOk = remember(refreshKey) {
+            getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+        }
         val mediaOk = remember(refreshKey) { hasMediaAccess() }
         val extrasOk = remember(refreshKey) {
             hasPermission(Manifest.permission.CAMERA) &&
@@ -204,6 +226,7 @@ class MainActivity : ComponentActivity() {
         val shizukuOk = remember(refreshKey) { ShizukuBridge.isAuthorized() }
         val coreReady = micOk && overlayOk && a11yOk
         var setup by remember { mutableStateOf(!coreReady) }
+        LaunchedEffect(setupRequests) { if (setupRequests > 0) setup = true }
         val readyCount = listOf(micOk, overlayOk, a11yOk, writeOk, alarmOk, mediaOk, dndOk, extrasOk, shizukuOk).count { it }
 
         Column(
@@ -211,7 +234,7 @@ class MainActivity : ComponentActivity() {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Mini Alexa", style = MaterialTheme.typography.headlineLarge)
-            Text("Version 1.01", color = MaterialTheme.colorScheme.primary)
+            Text("Version 1.02", color = MaterialTheme.colorScheme.primary)
             Text(state.status)
             if (state.privateOutput.isNotBlank()) Text(state.privateOutput)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -241,7 +264,7 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
-                SetupStep("1. Microphone & Notifications", "Required for continuous wake word, voice commands, and live notes.", micOk) {
+                SetupStep("1. Microphone", "Required for continuous wake word, voice commands, and live notes.", micOk) {
                     voicePermissions.launch(buildList {
                         add(Manifest.permission.RECORD_AUDIO)
                         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
@@ -253,11 +276,15 @@ class MainActivity : ComponentActivity() {
                 SetupStep("3. Screen Control (Accessibility)", "Enables finding/clicking screen items, scrolling, typing, and lock/screenshot.", a11yOk) {
                     settings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 }
+                speakerSetup.Content(state.voiceprintPresent, state.speakerLocked)
+                SetupStep("Notifications", "Shows reminders and timer alerts when Mini Alexa is in the background.", notificationsOk) {
+                    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                }
                 SetupStep("Brightness Control (Optional)", "Allows voice commands to raise or lower screen brightness.", writeOk) {
                     settings(Settings.ACTION_MANAGE_WRITE_SETTINGS, true)
                 }
                 if (Build.VERSION.SDK_INT >= 31) {
-                    SetupStep("Exact Timers (Optional)", "Ensures timers fire on time even when the screen is off.", alarmOk) {
+                    SetupStep("Exact Alarms (Optional)", "Helps reminders and timers fire on time when the screen is off.", alarmOk) {
                         settings(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, true)
                     }
                 }

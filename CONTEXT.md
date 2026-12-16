@@ -2,7 +2,7 @@
 
 ## Scope & Inputs
 
-- **Runtime Entry:** `mini-alexa.service` executes `.venv/bin/python /home/sudpy/mini-alexa-lockscreen/src/daemon.py`.
+- **Runtime Entry:** `mini-alexa.service` executes `.venv/bin/python src/daemon.py`.
 - **CLI Entry:** `~/.local/bin/alexa` executes `.venv/bin/python -m src.cli "$@"`.
 - **Config File:** [config.json](./config.json) (gitignored) / [config.example.json](./config.example.json).
 - **Audio & Wake Model:** [models/vosk-model-small-en-us-0.15/](./models/vosk-model-small-en-us-0.15/) + [assets/wake_chime.wav](./assets/wake_chime.wav).
@@ -19,5 +19,5 @@
 ## Check
 
 ```bash
-cd /home/sudpy/mini-alexa-lockscreen && .venv/bin/python -I _tools/check_links.py && .venv/bin/python -m py_compile src/*.py src/*/*.py scripts/*.py && .venv/bin/pytest -q
+.venv/bin/python -I _tools/check_links.py && .venv/bin/python -m py_compile src/*.py src/*/*.py scripts/*.py && .venv/bin/pytest -q
 ```

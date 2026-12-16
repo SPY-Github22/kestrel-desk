@@ -14,6 +14,7 @@ from src.core.intent_parser import IntentParser, IntentType, ParsedIntent, get_s
 from src.core.memory_store import MemoryStore
 from src.core.note_formatter import note_command
 from src.core.platform_adapter import CommandResult, PlatformAdapter, platform_arguments
+from src.core.readback import choice_index, format_choices, looks_like_choice
 from src.core.web_search import WebSearchClient, sanitize_untrusted_text
 from src.core.web_targets import chrome_url
 
@@ -22,6 +23,13 @@ from src.core.web_targets import chrome_url
 class DeferredCommand:
     prompt: str
     execute: Callable[[], CommandResult]
+    expires_at: float
+
+
+@dataclass(frozen=True)
+class DeferredChoice:
+    prompt: str
+    options: tuple[tuple[tuple[str, ...], Callable[[], CommandResult]], ...]
     expires_at: float
 
 
@@ -43,15 +51,44 @@ class CommandRouter:
         self._clock = clock
         self._lock = threading.RLock()
         self._pending: DeferredCommand | None = None
+        self._choice: DeferredChoice | None = None
+        self._chain: dict[str, Any] | None = None
+
+    def confirm(self, prompt: str, execute: Callable[[], CommandResult]) -> CommandResult:
+        self._pending = DeferredCommand(prompt, execute, self._clock() + 15)
+        return CommandResult(True, prompt, confirmation_required=True)
+
+    def ask_choice(
+        self, question: str, options: list[tuple[str, tuple[str, ...], Callable[[], CommandResult]]],
+    ) -> CommandResult:
+        prompt = format_choices(question, [label for label, _, _ in options])
+        self._choice = DeferredChoice(
+            prompt, tuple((aliases, callback) for _, aliases, callback in options), self._clock() + 20,
+        )
+        return CommandResult(True, prompt, clarification_required=True)
 
     def process(self, text: str, source: str = "voice") -> CommandResult:
         with self._lock:
             if source == "notes" and note_command(text) != "stop":
                 return CommandResult(False, "Discussion stays in the notes session.")
             pending, self._pending = self._pending, None
+            choice, self._choice = self._choice, None
             if note_command(text):
                 return self._route(text, source, 0)
             reply = parse_confirmation_reply(text)
+            if choice:
+                clean = self.parser.normalize(text)
+                aliases = [names for names, _ in choice.options]
+                index = choice_index(clean, aliases)
+                if reply is not None or index is not None or looks_like_choice(clean, aliases):
+                    if self._clock() > choice.expires_at:
+                        return CommandResult(False, "That choice expired. Ask again.")
+                    if reply is False:
+                        return CommandResult(True, "Cancelled.")
+                    if index is not None:
+                        return choice.options[index][1]()
+                    self._choice = choice
+                    return CommandResult(True, choice.prompt, clarification_required=True)
             if pending and reply is not None:
                 if self._clock() > pending.expires_at:
                     return CommandResult(False, "Confirmation expired. Ask again.")
@@ -67,17 +104,27 @@ class CommandRouter:
                 return CommandResult(False, "Routine nesting limit reached.")
             return self._route(routine.command_chain, source, depth + 1)
 
-        resolved = self.context.resolve_text(text)
+        resolved = text if self.context.is_chrome_reference(text) else self.context.resolve_text(text)
         greeting = resolved.strip().casefold().strip(" .,!?")
         if greeting in {"hello", "hi", "hey", "hey alexa", "good morning", "good afternoon", "good evening"}:
             return CommandResult(True, "Hello! Ask what I can do to see the commands I support.")
-        clauses = self.parser.split_chained_commands(resolved)
+        clauses = self.parser.split_chained_commands(text)
+        if len(clauses) <= 1:
+            clauses = self.parser.split_chained_commands(resolved)
         if len(clauses) > 1:
-            for clause in clauses:
-                result = self._route(clause, source, depth)
-                if not result.ok or result.confirmation_required:
-                    return result
-            return result
+            previous = self._chain
+            if self._chain is None:
+                self._chain = {}
+            try:
+                if previous is None and (blocked := self._prepare_chain(clauses, source)) is not None:
+                    return blocked
+                for clause in clauses:
+                    result = self._route(clause, source, depth)
+                    if not result.ok or result.confirmation_required or result.clarification_required:
+                        return result
+                return result
+            finally:
+                self._chain = previous
 
         parsed = self.parser.parse(resolved)
         action = parsed.intent
@@ -89,13 +136,14 @@ class CommandRouter:
         if (shared := self.shared_action(parsed, source)) is not None:
             return shared
         if action in (IntentType.CLIPBOARD_READ, IntentType.CLIPBOARD_SEARCH):
-            read = self._execute("CLIPBOARD_READ", {"source": source})
+            read = self._execute("CLIPBOARD_READ", {"source": source, "screen_fallback": action == IntentType.CLIPBOARD_READ})
             if not read.ok:
                 return read
             copied = (read.action_payload or {}).get("text", "")
             if action == IntentType.CLIPBOARD_SEARCH:
                 return CommandResult(*self.search.answer_clipboard_query(copied))
-            return CommandResult(True, sanitize_untrusted_text(copied, max_chars=500), speak=False)
+            prefix = "Visible screen text. " if (read.action_payload or {}).get("origin") == "screen" else ""
+            return CommandResult(True, prefix + sanitize_untrusted_text(copied, max_chars=500), speak=False)
 
         arguments = {**platform_arguments(parsed), "source": source}
         if action == IntentType.OPEN_IN_CHROME:
@@ -128,7 +176,7 @@ class CommandRouter:
             return CommandResult(True, target.message, confirmation_required=True)
 
         result = self._execute(name, arguments)
-        if result.ok:
+        if result.ok and not (result.confirmation_required or result.clarification_required):
             app = "chrome" if action in (IntentType.OPEN_IN_CHROME, IntentType.BROWSER_TAB) else None
             if action == IntentType.OPEN_APP:
                 app = query
@@ -141,6 +189,9 @@ class CommandRouter:
                 }.get(action),
             )
         return result
+
+    def _prepare_chain(self, clauses: list[str], source: str) -> CommandResult | None:
+        return None
 
     def shared_action(self, parsed: ParsedIntent, source: str) -> CommandResult | None:
         """Execute state and read-only actions that are identical on each host."""

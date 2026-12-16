@@ -1131,6 +1131,11 @@ def test_check_link_safety_intent(parser, phrase):
     assert parser.parse(phrase).intent == IntentType.CHECK_LINK_SAFETY
 
 
+@pytest.mark.parametrize("phrase", ["hello", "hi", "hey there", "good morning"])
+def test_greeting_phrases_map_to_how_are_you(parser, phrase):
+    assert parser.parse(phrase).intent == IntentType.HOW_ARE_YOU
+
+
 @pytest.mark.parametrize(("phrase", "mode"), [
     ("read what's on my screen", "generic"),
     ("read what’s on my screen", "generic"),

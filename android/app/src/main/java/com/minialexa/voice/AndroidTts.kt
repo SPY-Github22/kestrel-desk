@@ -11,9 +11,11 @@ import java.util.UUID
 
 class AndroidTts(context: Context) {
     @Volatile private var ready = false
+    @Volatile private var initialized = false
     @Volatile private var pendingText: String? = null
     @Volatile var speaking: Boolean = false
         private set
+    private var lastUtterance: String? = null
     private val audio = context.getSystemService(AudioManager::class.java)
     private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
@@ -21,33 +23,37 @@ class AndroidTts(context: Context) {
         .setAudioAttributes(attributes).setOnAudioFocusChangeListener {}.build()
     private val engine: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         ready = status == TextToSpeech.SUCCESS
-        if (ready) {
-            pendingText?.let { queued ->
-                pendingText = null
-                speak(queued)
-            }
-        }
+        initialized = true
+        val queued = pendingText
+        pendingText = null
+        speaking = false
+        if (ready && queued != null) speak(queued)
     }
 
     init {
         engine.setAudioAttributes(attributes)
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String) { speaking = true }
-            override fun onDone(id: String) { end() }
-            @Deprecated("Android callback") override fun onError(id: String) { end() }
-            override fun onStop(id: String, interrupted: Boolean) { end() }
+            override fun onStart(id: String) = Unit
+            override fun onDone(id: String) { end(id) }
+            @Deprecated("Android callback") override fun onError(id: String) { end(id) }
+            override fun onStop(id: String, interrupted: Boolean) { end(id) }
         })
     }
 
-    private fun end() {
+    @Synchronized private fun end(id: String) {
+        if (lastUtterance != id) return
+        lastUtterance = null
         speaking = false
         runCatching { audio.abandonAudioFocusRequest(focus) }
     }
 
-    fun speak(text: String) {
+    @Synchronized fun speak(text: String) {
         if (text.isBlank()) return
         if (!ready) {
-            pendingText = text
+            if (!initialized) {
+                pendingText = text
+                speaking = true
+            }
             return
         }
         val language = if (text.any { it in '\u0900'..'\u097F' }) "hi" else Locale.getDefault().language
@@ -55,15 +61,38 @@ class AndroidTts(context: Context) {
         val local = voices.filter { !it.isNetworkConnectionRequired }
         val voice = local.firstOrNull { it.locale.language == language }
             ?: local.firstOrNull { it.locale.language == "en" }
-            ?: voices.firstOrNull { it.locale.language == language }
-            ?: voices.firstOrNull { it.locale.language == "en" }
-        if (voice != null) {
-            runCatching { engine.voice = voice }
-        } else {
-            runCatching { engine.language = Locale.forLanguageTag(language) }
-        }
+            ?: return
+        if (runCatching { engine.setVoice(voice) }.getOrNull() != TextToSpeech.SUCCESS) return
+        val chunks = speechChunks(text, TextToSpeech.getMaxSpeechInputLength())
+        val batch = UUID.randomUUID()
+        val finalId = "$batch-${chunks.lastIndex}"
+        lastUtterance = finalId
         runCatching { audio.requestAudioFocus(focus) }
         speaking = true
-        if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString()) != TextToSpeech.SUCCESS) end()
+        chunks.forEachIndexed { index, chunk ->
+            val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            if (runCatching { engine.speak(chunk, mode, null, "$batch-$index") }.getOrNull() != TextToSpeech.SUCCESS) {
+                runCatching { engine.stop() }
+                end(finalId)
+                return
+            }
+        }
+    }
+}
+
+internal fun speechChunks(text: String, limit: Int): List<String> = buildList {
+    require(limit >= 2)
+    var start = 0
+    while (start < text.length) {
+        var end = minOf(start + limit, text.length)
+        if (end < text.length) {
+            val boundary = (end downTo (start + limit / 2)).firstOrNull { text[it].isWhitespace() }
+            if (boundary != null) end = boundary
+            else if (text[end].isLowSurrogate() && text[end - 1].isHighSurrogate()) end--
+        }
+        val chunk = text.substring(start, end).trim()
+        if (chunk.isNotEmpty()) add(chunk)
+        start = end
+        while (start < text.length && text[start].isWhitespace()) start++
     }
 }

@@ -5,12 +5,12 @@ PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=/home/sudpy/mini-alexa-lockscreen/.venv/bin/python /home/sudpy/mini-alexa-lockscreen/src/daemon.py
-WorkingDirectory=/home/sudpy/mini-alexa-lockscreen
+ExecStart=%h/kestrel-desk/.venv/bin/python %h/kestrel-desk/src/daemon.py
+WorkingDirectory=%h/kestrel-desk
 Restart=on-failure
 RestartSec=3s
 Environment=PYTHONUNBUFFERED=1
-Environment=PYTHONPATH=/home/sudpy/mini-alexa-lockscreen
+Environment=PYTHONPATH=%h/kestrel-desk
 Environment=XDG_RUNTIME_DIR=/run/user/%U
 Environment=WAYLAND_DISPLAY=wayland-1
 Environment=DISPLAY=:0

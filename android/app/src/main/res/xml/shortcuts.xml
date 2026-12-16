@@ -1,0 +1,9 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="toggle_voice"
+        android:icon="@android:drawable/ic_btn_speak_now"
+        android:shortcutShortLabel="@string/toggle_voice">
+        <intent android:action="com.minialexa.TOGGLE_VOICE"
+            android:targetPackage="com.minialexa"
+            android:targetClass="com.minialexa.voice.VoiceShortcutActivity" />
+    </shortcut>
+</shortcuts>

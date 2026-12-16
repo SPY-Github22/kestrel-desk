@@ -1,8 +1,21 @@
-# Mini Alexa Lockscreen
+# Kestrel Desk (Mini Alexa Lockscreen)
 
-A lightweight, local voice-controlled background service for Linux (KDE Plasma, PipeWire) that listens for voice commands even when the lockscreen is active, controlling Spotify playback, song search/selection, and audio volume.
+**Zero-LLM, CPU-first voice & screen assistant for KDE Plasma Wayland (+ Android).**
 
-**No LLMs Used**: Powered purely by offline acoustic keyword spotting, Vosk acoustic speech-to-text, and deterministic intent parsing.
+Kestrel Desk listens for voice commands even while your screen is locked (`KScreenLocker`), controls Spotify, PipeWire audio, NetworkManager Wi-Fi, BlueZ Bluetooth, and Chrome tabs, points at UI elements with a 60 FPS Wayland ray, and pairs with an Android companion app—without loading a single LLM into GPU VRAM.
+
+## Why Zero-LLM?
+
+- **0 MB GPU VRAM / 100% Local:** Powered by offline Vosk + Whisper STT, deterministic NLU, TF-IDF matching, and `espeak-ng` TTS. No API keys, no cloud latency, no hallucinations.
+- **Lockscreen Persistent:** Keeps receiving microphone audio and controlling MPRIS media/system state while `KScreenLocker` is active.
+- **3-Tier Screen Vision:** Locates UI targets via KWin geometry → AT-SPI2 accessibility tree → Tesseract OCR, guiding you with a click-through 60 FPS pointer ray.
+- **Read-Back Safety Gates:** UI clicks, tab/window closes, radio toggles, and Google Meet joins require explicit spoken or CLI confirmation before executing.
+
+## Demo
+
+![Kestrel Desk Demo](assets/demo.gif)
+
+- Highlights: [Glowing Ring](assets/demo_ring.png) · [Status Overlay](assets/demo_bluetooth.png) · [Chrome Tabs](assets/demo_tabs.png) · [60 FPS Pointer Ray](assets/demo_pointer_ray.png)
 
 ---
 
@@ -90,7 +103,8 @@ System audio uses `wpctl`, Wi-Fi uses `nmcli`, Bluetooth uses `bluetoothctl`, an
 
 ### 1. Run Directly in Terminal
 ```bash
-cd /home/sudpy/mini-alexa-lockscreen
+git clone https://github.com/SPY-Github22/kestrel-desk.git
+cd kestrel-desk
 ./start.sh
 ```
 
@@ -100,11 +114,11 @@ Optional CLI flags:
 - `--debug`: Enable verbose diagnostic logging.
 
 ### 2. Run as a Systemd Background Service
-To have Mini Alexa run automatically on login and stay active across lockscreens:
+To have Kestrel Desk run automatically on login and stay active across lockscreens:
 
 ```bash
 mkdir -p ~/.config/systemd/user
-cp /home/sudpy/mini-alexa-lockscreen/mini-alexa.service ~/.config/systemd/user/
+sed "s|%h/kestrel-desk|$PWD|g" mini-alexa.service > ~/.config/systemd/user/mini-alexa.service
 systemctl --user daemon-reload
 systemctl --user enable --now mini-alexa.service
 ```
@@ -118,7 +132,6 @@ journalctl --user -u mini-alexa.service -f
 
 ## Running the Automated Test Suite
 ```bash
-cd /home/sudpy/mini-alexa-lockscreen
 .venv/bin/pytest -v
 ```
 
@@ -128,6 +141,6 @@ Say “Alexa, start taking notes” or run `alexa start taking notes`. Alexa kee
 
 The saved file is in `~/Documents/AlexaNotes`. The editor shows a separate live preview and catches up when its window is focused. If Alexa exits mid-session, the hidden `.live_discussion_*.md` file contains the last committed notes. Note text stays out of spoken status messages and the shared overlay feed.
 
-## Android v1.01
+## Android v1.02
 
 The [Android build and verification guide](android/CONTEXT.md) covers the Compose app, shared Python core, offline models, exported notes, and Android-specific permissions.

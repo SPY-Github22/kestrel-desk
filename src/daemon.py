@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import json
 import logging
 from pathlib import Path
 import re
@@ -146,8 +147,16 @@ class MiniAlexaDaemon:
         self.timers = timer_manager or TimerManager(on_timer_expired=self._on_timer_expired)
         self.memory = memory_store or MemoryStore()
         self.reminders = ReminderManager(self.memory, self._on_reminder_due)
+        disk_high_pct = 98
+        cfg_path = Path(_PROJECT_ROOT) / "config.json"
+        if cfg_path.is_file():
+            try:
+                disk_high_pct = int(json.loads(cfg_path.read_text(encoding="utf-8")).get("telemetry_disk_high_pct", 98))
+            except Exception:
+                pass
         self.telemetry = telemetry_monitor or SystemTelemetryMonitor(
-            on_alert=self._on_telemetry_alert
+            on_alert=self._on_telemetry_alert,
+            disk_high_pct=disk_high_pct,
         )
         self.web_search = web_search or WebSearchClient()
         self.parser = intent_parser or IntentParser(extra_app_names=self.system.list_known_app_names())
@@ -1366,7 +1375,8 @@ class MiniAlexaDaemon:
             )
             return True, self._ask_choices(question, choices, speak, arm_voice)
         ok, msg = self._apply_browser_result(command, result, raw_text)
-        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=True)
+        is_private_tab_text = command.action in {"list", "current"} or bool(result.close_request)
+        self._notify(msg, CircleState.RESPONDING if ok else CircleState.IDLE, speak=speak, local_only=is_private_tab_text)
         return ok, msg
 
     def _handle_window_action(self, action: str, app: str, raw_text: str, speak: bool, arm_voice: bool) -> Tuple[bool, str]:

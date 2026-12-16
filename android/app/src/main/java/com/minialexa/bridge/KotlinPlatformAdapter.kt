@@ -1,6 +1,7 @@
 package com.minialexa.bridge
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ResolveInfo
@@ -10,14 +11,17 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import com.minialexa.media.AndroidMediaController
 import com.minialexa.system.AndroidSystemController
+import com.minialexa.system.AndroidReminders
 import com.minialexa.system.AndroidTimers
 import com.minialexa.system.ShizukuBridge
 import com.minialexa.vision.AlexaAccessibilityService
 import com.minialexa.vision.AndroidChromeTabs
+import com.minialexa.vision.AndroidMeet
 import com.minialexa.voice.AlexaForegroundService
 import org.json.JSONObject
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.TimeZone
 
 /** Stable Chaquopy callback. Commands receive slot values, never executable program fragments. */
 class KotlinPlatformAdapter(private val runtime: AlexaRuntime) {
@@ -25,6 +29,7 @@ class KotlinPlatformAdapter(private val runtime: AlexaRuntime) {
     private val system = AndroidSystemController(runtime)
     private val media = AndroidMediaController(runtime)
     private val timers = AndroidTimers(context)
+    private val reminders = AndroidReminders(context)
 
     fun invoke(action: String, raw: String, prepare: Boolean): String = try {
         val args = JSONObject(raw)
@@ -89,8 +94,14 @@ class KotlinPlatformAdapter(private val runtime: AlexaRuntime) {
         ) return result(false, "Confirm this action first.")
 
         return when (action) {
+            "DEVICE_ZONE" -> result(true, "", JSONObject().put("zone", TimeZone.getDefault().id))
+            "REMINDER_ALARM_SET" -> result(reminders.schedule(args.getLong("id"), args.getLong("due_ms")))
+            "REMINDER_ALARM_CANCEL" -> {
+                reminders.cancel(args.getLong("id"))
+                result(true, "")
+            }
             "HELP" -> result(true,
-                "I can open apps and Chrome, find screen controls, adjust audio and brightness, check Android status, take live notes and run saved routines. I can bring up Wi-Fi and Bluetooth settings after confirmation.")
+                "I can open apps and websites, read screens and QR codes, check links, set reminders, prepare a Google Meet, adjust settings, and take notes. Open Setup to enroll an owner voiceprint.")
             "START_NOTES" -> when {
                 runtime.notes.active -> result(false, "A live notes session is already active.")
                 !AlexaForegroundService.offlineReady -> result(false, "Start voice with an installed Whisper model before taking notes.")
@@ -103,14 +114,13 @@ class KotlinPlatformAdapter(private val runtime: AlexaRuntime) {
             }
             "OPEN_APP" -> openApp(query, value ?: 1)
             "OPEN_NOTEPAD" -> observed(runtime.open(runtime.dashboardIntent(), "Open Mini Alexa notes"), "Requested the Mini Alexa note viewer.")
-            "STOP_LISTENING" -> {
-                runtime.wakeEnabled(false)
-                result(true, "Wake word paused. Use Talk or ask to resume listening.")
-            }
+            "STOP_LISTENING" -> result(true, runtime.pauseVoice())
             "START_LISTENING" -> {
                 runtime.wakeEnabled(true)
                 result(true, "Wake word listening enabled.")
             }
+            "SPEAKER_LOCK_ON" -> result(runtime.changeSpeakerLock(true))
+            "SPEAKER_LOCK_OFF" -> result(runtime.changeSpeakerLock(false))
             "OPEN_IN_CHROME" -> openChrome(query)
             "BROWSER_TAB" -> browser(args, false)
             "SYSTEM_VOLUME", "VOLUME_UP", "VOLUME_DOWN", "SET_VOLUME", "MUTE", "UNMUTE", "TOGGLE_MUTE" -> result(system.volume(action, query, value))
@@ -135,7 +145,41 @@ class KotlinPlatformAdapter(private val runtime: AlexaRuntime) {
             "WINDOW_ACTION" -> result(system.closeApp(args.getJSONObject("target").optString("package")))
             "LOCK_SCREEN" -> observed(Build.VERSION.SDK_INT >= 28 && a11y?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) == true, "Lock requested.")
             "SCREENSHOT" -> observed(Build.VERSION.SDK_INT >= 28 && a11y?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT) == true, "Screenshot requested.")
-            "CLIPBOARD_READ" -> clipboard()
+            "SCREEN_UNLOCKED" -> result(!context.getSystemService(KeyguardManager::class.java).isDeviceLocked, "")
+            "SCREEN_HISTORY" -> {
+                val previous = a11y?.describeHistory()
+                if (previous != null) result(true, previous)
+                else result(false, "I don't have a previous app in screen history. Check accessibility and unlock the phone.")
+            }
+            "SCREEN_SNAPSHOT" -> {
+                val snapshot = a11y?.readScreenSnapshot(args.optBoolean("qr"))
+                if (snapshot != null) result(true, "", snapshot)
+                else result(false, "Unlock the phone and enable Mini Alexa accessibility to read the active app.")
+            }
+            "CLIPBOARD_READ" -> clipboard(args.optBoolean("screen_fallback"))
+            "PASTE_COPIED" -> observed(a11y?.pasteCopied() == true, "Pasted the clipboard into the editable field.")
+            "MEET_PASTE" -> {
+                val lobby = a11y?.let {
+                    AndroidMeet(it).paste(args.optString("code")) { url -> openChrome(url).getBoolean("ok") }
+                }
+                if (lobby == null) result(false, "I couldn't submit the code and verify its Google Meet lobby in Chrome.")
+                else result(true, "The Google Meet lobby is ready.", lobby)
+            }
+            "MEET_MEDIA" -> {
+                val lobby = a11y?.let { AndroidMeet(it).turnOff(query, args.optJSONObject("target") ?: JSONObject()) }
+                if (lobby == null) result(false, "I couldn't verify or turn off the requested media in Google Meet.")
+                else result(true, if (query == "both_off") "The microphone and camera are off." else "The camera is off.", lobby)
+            }
+            "MEET_PREVIEW" -> {
+                val lobby = a11y?.let { AndroidMeet(it).preview(args.optJSONObject("target") ?: JSONObject()) }
+                if (lobby == null) result(false, "Open a Google Meet lobby with visible microphone and camera controls in Chrome.")
+                else result(true, "", lobby)
+            }
+            "MEET_JOIN" -> {
+                if (a11y?.let { AndroidMeet(it).join(args.getJSONObject("target")) } == true)
+                    result(true, "Requested to join the Google Meet.")
+                else result(false, "The lobby or media state changed. Ask me to join again.")
+            }
             "TYPE_TEXT" -> observed(a11y?.type(query) == true, "Text inserted.")
             "SCROLL" -> observed(a11y?.scroll(query == "up") == true, "Scrolled.")
             "FIND_ON_SCREEN" -> {
@@ -205,11 +249,24 @@ class KotlinPlatformAdapter(private val runtime: AlexaRuntime) {
         if (uri.scheme !in setOf("http", "https") || uri.userInfo != null || ('.' !in host && host != "localhost" && ':' !in host)) {
             return result(false, "Specify an HTTP or HTTPS website.")
         }
-        return observed(runtime.open(Intent(Intent.ACTION_VIEW, uri).setPackage("com.android.chrome"), "Open $host in Chrome"), "Requested $host in Chrome.")
+        val intent = Intent(Intent.ACTION_VIEW, uri).setPackage("com.android.chrome")
+        val a11y = AlexaAccessibilityService.instance
+        val launched = a11y != null && a11y.unlocked() && intent.resolveActivity(context.packageManager) != null &&
+            runCatching { a11y.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        return observed(launched || runtime.open(intent, "Open $host in Chrome"), "Requested $host in Chrome.")
     }
 
-    private fun clipboard(): JSONObject {
+    private fun clipboard(screenFallback: Boolean = false): JSONObject {
+        if (context.getSystemService(KeyguardManager::class.java).isDeviceLocked) {
+            return result(false, "Unlock the phone to read the clipboard.")
+        }
         if (runtime.activity.get()?.hasWindowFocus() != true) {
+            if (screenFallback) {
+                val lines = AlexaAccessibilityService.instance?.readScreenSnapshot(false)?.optJSONArray("lines")
+                val text = lines?.let { array -> List(array.length()) { array.getString(it) }.joinToString("\n") }.orEmpty()
+                if (text.isNotBlank()) return result(true, "Visible screen text ready.",
+                    JSONObject().put("text", text.take(8192)).put("origin", "screen"), speak = false)
+            }
             return result(false, "Bring Mini Alexa to the foreground to read the clipboard.")
         }
         val clipboard = context.getSystemService(ClipboardManager::class.java)

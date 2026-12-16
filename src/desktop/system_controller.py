@@ -278,7 +278,8 @@ class SystemController:
         """Launch any installed Linux GUI application without blocking."""
         entry = self.resolve_desktop_entry(app_query)
         if entry is not None:
-            if shutil.which("gtk-launch"):
+            is_chrome = any(tag in entry.desktop_id.lower() for tag in ("chrome", "chromium"))
+            if not is_chrome and shutil.which("gtk-launch"):
                 try:
                     self._popen(
                         ["gtk-launch", f"{entry.desktop_id}.desktop"],
@@ -292,6 +293,8 @@ class SystemController:
 
             argv = _clean_desktop_exec(entry.exec_cmd)
             if argv and shutil.which(argv[0]):
+                if is_chrome and "--force-renderer-accessibility" not in argv:
+                    argv = [*argv, "--force-renderer-accessibility"]
                 try:
                     self._popen(
                         argv,
@@ -330,7 +333,12 @@ class SystemController:
         if not chrome:
             return False, "Google Chrome is not installed."
         try:
-            self._popen([chrome, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            self._popen(
+                [chrome, "--force-renderer-accessibility", url],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
         except OSError:
             return False, "Could not open Google Chrome."
 

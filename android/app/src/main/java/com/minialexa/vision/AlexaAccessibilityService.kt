@@ -1,19 +1,24 @@
 package com.minialexa.vision
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import org.json.JSONObject
-import java.util.concurrent.CountDownLatch
+import org.json.JSONArray
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
 class AlexaAccessibilityService : AccessibilityService() {
@@ -22,9 +27,15 @@ class AlexaAccessibilityService : AccessibilityService() {
             .put("id", node.viewIdResourceName.orEmpty()).put("label", label).put("bounds", bounds.flattenToString())
     }
 
-    override fun onServiceConnected() { instance = this }
+    private data class AppWindow(val scope: String, val app: String, val title: String)
+    private val history = ArrayDeque<AppWindow>()
+    override fun onServiceConnected() { instance = this; rememberWindow() }
     override fun onInterrupt() {}
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) rememberWindow()
+    }
     override fun onDestroy() {
         if (instance === this) instance = null
         super.onDestroy()
@@ -32,6 +43,10 @@ class AlexaAccessibilityService : AccessibilityService() {
 
     fun visibleNodes(): List<AccessibilityNodeInfo> {
         val root = rootInActiveWindow ?: return emptyList()
+        return visibleNodes(root)
+    }
+
+    private fun visibleNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         val visible = mutableListOf<AccessibilityNodeInfo>()
@@ -39,10 +54,115 @@ class AlexaAccessibilityService : AccessibilityService() {
             val node = queue.removeFirstOrNull() ?: return visible
             if (node.isVisibleToUser) {
                 visible.add(node)
-                for (index in 0 until minOf(node.childCount, 100)) node.getChild(index)?.let(queue::add)
+                if (!node.isPassword) {
+                    for (index in 0 until minOf(node.childCount, 100)) node.getChild(index)?.let(queue::add)
+                }
             }
         }
         return visible
+    }
+
+    fun unlocked(): Boolean = !getSystemService(KeyguardManager::class.java).isDeviceLocked
+
+    private fun windowInfo(root: AccessibilityNodeInfo): AppWindow? {
+        val pkg = root.packageName?.toString() ?: return null
+        val window = root.window ?: return null
+        if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION) return null
+        val app = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }
+            .getOrDefault(pkg)
+        val title = window.title?.toString()?.trim()?.take(160)?.ifBlank { app } ?: app
+        return AppWindow("$pkg:${window.id}", app, title)
+    }
+
+    private fun rememberWindow() {
+        if (!unlocked()) return
+        val current = rootInActiveWindow?.let(::windowInfo) ?: return
+        synchronized(history) {
+            if (history.lastOrNull() == current) return
+            if (history.size == 8) history.removeFirst()
+            history.addLast(current)
+        }
+    }
+
+    fun describeHistory(): String? {
+        if (!unlocked()) return null
+        rememberWindow()
+        return synchronized(history) {
+            history.getOrNull(history.size - 2)?.let {
+                if (it.app == it.title) "Before this, you had ${it.app} open."
+                else "Before this, you had ${it.title} open in ${it.app}."
+            }
+        }
+    }
+
+    fun readScreenSnapshot(includeQr: Boolean): JSONObject? {
+        if (!unlocked()) return null
+        val root = rootInActiveWindow ?: return null
+        val current = windowInfo(root) ?: return null
+        val nodes = visibleNodes(root)
+        val lines = cleanScreenLabels(nodes.filterNot { it.isPassword || it.isEditable }.map(::label)).toMutableList()
+        val controls = cleanScreenLabels(nodes.filter { it.isClickable && !it.isPassword && !it.isEditable }.map(::label))
+        var qr = emptyList<String>()
+        if (Build.VERSION.SDK_INT >= 30 && nodes.none { it.isPassword }) {
+            val bounds = Rect().also(root::getBoundsInScreen)
+            screenshot(bounds, root.windowId)?.let { bitmap ->
+                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                val scanner = if (includeQr) BarcodeScanning.getClient() else null
+                try {
+                    val image = InputImage.fromBitmap(bitmap, 0)
+                    val textTask = recognizer.process(image)
+                    val qrTask = scanner?.process(image)
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 5_000L
+                    runCatching { Tasks.await(textTask, 5, TimeUnit.SECONDS) }.getOrNull()?.let { text ->
+                        lines += cleanScreenLabels(text.textBlocks.flatMap { block -> block.lines.map { it.text } })
+                    }
+                    if (qrTask != null) runCatching {
+                        Tasks.await(qrTask, (deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(1), TimeUnit.MILLISECONDS)
+                    }.getOrNull()?.let { codes ->
+                        qr = codes.mapNotNull { it.rawValue?.takeIf { raw -> raw.length <= 2048 } }.distinct().take(12)
+                    }
+                } finally {
+                    recognizer.close()
+                    scanner?.close()
+                    // InputImage owns the bitmap reference until ML Kit releases the task.
+                }
+            }
+        }
+        val after = rootInActiveWindow?.let(::windowInfo)
+        if (after?.scope != current.scope || !unlocked()) return null
+        return JSONObject().put("app", current.app).put("title", current.title).put("scope", current.scope)
+            .put("lines", JSONArray(cleanScreenLabels(lines))).put("controls", JSONArray(controls)).put("qr", JSONArray(qr))
+    }
+
+    private fun screenshot(bounds: Rect? = null, windowId: Int? = null): Bitmap? {
+        if (Build.VERSION.SDK_INT < 30 || Looper.myLooper() == Looper.getMainLooper()) return null
+        val image = CompletableFuture<Bitmap?>()
+        val callback = object : TakeScreenshotCallback {
+            override fun onSuccess(result: ScreenshotResult) {
+                val bitmap = runCatching {
+                    result.hardwareBuffer.use { buffer ->
+                        Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+                    }
+                }.getOrNull()
+                if (!image.complete(bitmap)) bitmap?.recycle()
+            }
+            override fun onFailure(errorCode: Int) { image.complete(null) }
+        }
+        val captureWindow = Build.VERSION.SDK_INT >= 34 && windowId != null
+        if (Build.VERSION.SDK_INT >= 34 && windowId != null) {
+            takeScreenshotOfWindow(windowId, mainExecutor, callback)
+        } else {
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, callback)
+        }
+        val bitmap = try { image.get(3, TimeUnit.SECONDS) } catch (_: Exception) { image.cancel(false); null }
+        if (bitmap == null || bounds == null || captureWindow) return bitmap
+        if (!bounds.intersect(0, 0, bitmap.width, bitmap.height)) {
+            bitmap.recycle()
+            return null
+        }
+        return Bitmap.createBitmap(bitmap, bounds.left, bounds.top, bounds.width(), bounds.height()).also {
+            if (it !== bitmap) bitmap.recycle()
+        }
     }
 
     fun exactTarget(query: String, clickable: Boolean): Match? {
@@ -87,6 +207,20 @@ class AlexaAccessibilityService : AccessibilityService() {
         return field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
+    fun pasteCopied(): Boolean {
+        if (!unlocked()) return false
+        val root = rootInActiveWindow ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused?.isPassword == true) return false
+        val field = focused?.takeIf { it.isEditable && it.isVisibleToUser && it.isEnabled }
+            ?: visibleNodes(root).singleOrNull { it.isEditable && it.isEnabled && !it.isPassword && it.isVisibleToUser }
+            ?: return false
+        if (!field.isFocused && !field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) return false
+        val current = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        return unlocked() && current != null && current == field && current.isEditable && !current.isPassword &&
+            current.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+    }
+
     fun scroll(up: Boolean): Boolean {
         val scrollables = visibleNodes().filter { it.isScrollable }
         val node = scrollables.firstOrNull { it.isFocused } ?: scrollables.singleOrNull() ?: return false
@@ -97,19 +231,8 @@ class AlexaAccessibilityService : AccessibilityService() {
     /** OCR results may guide the user. They are never executable click targets. */
     fun ocrPoint(query: String): Pair<Int, Int>? {
         if (Build.VERSION.SDK_INT < 30) return null
-        val latch = CountDownLatch(1)
-        var image: Bitmap? = null
-        takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
-            override fun onSuccess(result: ScreenshotResult) {
-                result.hardwareBuffer.use { buffer ->
-                    image = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
-                }
-                latch.countDown()
-            }
-            override fun onFailure(errorCode: Int) { latch.countDown() }
-        })
-        if (!latch.await(3, TimeUnit.SECONDS)) return null
-        val bitmap = image ?: return null
+        if (!unlocked() || visibleNodes().any { it.isPassword }) return null
+        val bitmap = screenshot() ?: return null
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         return try {
             val recognized = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)), 5, TimeUnit.SECONDS)

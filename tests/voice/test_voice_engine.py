@@ -26,6 +26,7 @@ def test_tts_format_spoken_text():
 
 def test_tts_speak_execution():
     tts = TTSFeedback(voice="en-us", speed=150, pitch=60, tts_binary="/usr/bin/espeak-ng")
+    tts._player_binary = None
     with patch("subprocess.Popen") as mock_popen:
         mock_proc = MagicMock()
         mock_popen.return_value = mock_proc
@@ -270,7 +271,7 @@ def test_tts_neural_fallback_on_error(tmp_path):
     """Verify fallback to espeak occurs if neural synthesis fails."""
     cache_dir = str(tmp_path / "tts_cache")
     tts = TTSFeedback(voice="en-US-AriaNeural", cache_dir=cache_dir, tts_binary="/usr/bin/espeak-ng")
-    tts._player_binary = "/usr/bin/mpv"
+    tts._player_binary = None
 
     # Mock _speak_neural raising an exception
     with patch.object(tts, "_speak_neural", return_value=False), patch("subprocess.Popen") as mock_popen:
@@ -280,7 +281,7 @@ def test_tts_neural_fallback_on_error(tmp_path):
         success = tts.speak("Hello offline", non_blocking=False)
         assert success is True
         mock_popen.assert_called_once_with(
-            ["/usr/bin/espeak-ng", "-v", "en-us", "-s", "160", "-p", "55", "--stdin"],
+            ["/usr/bin/espeak-ng", "-v", "en-us+f3", "-s", "160", "-p", "55", "--stdin"],
             stdin=-1,
             stdout=-3,
             stderr=-3,
@@ -360,3 +361,29 @@ def test_voice_engine_rebinds_when_default_input_source_changes():
         assert engine._check_input_source_change() is True
         fake_sounddevice.RawInputStream.assert_called_once()
         assert engine._active_input_source == "bluez_input.123"
+
+
+def test_default_model_and_chime_paths_point_to_repo_root():
+    import os
+    from src.voice.voice_engine import DEFAULT_MODEL_PATH
+
+    assert os.path.isdir(DEFAULT_MODEL_PATH), f"Missing Vosk model dir: {DEFAULT_MODEL_PATH}"
+    engine = VoiceEngine(model_path="/nonexistent/model")
+    assert os.path.isfile(engine.chime_path), f"Missing wake chime: {engine.chime_path}"
+
+
+def test_neural_female_voice_falls_back_to_female_espeak():
+    tts = TTSFeedback(voice="en-US-AriaNeural", speed=160, pitch=55, tts_binary="/usr/bin/espeak-ng")
+    tts._player_binary = None
+    with patch("subprocess.Popen") as mock_popen:
+        mock_proc = MagicMock()
+        mock_proc.returncode = 0
+        mock_popen.return_value = mock_proc
+
+        assert tts.speak("Local female check", non_blocking=False, local_only=True) is True
+        mock_popen.assert_called_once_with(
+            ["/usr/bin/espeak-ng", "-v", "en-us+f3", "-s", "160", "-p", "55", "--stdin"],
+            stdin=-1,
+            stdout=-3,
+            stderr=-3,
+        )

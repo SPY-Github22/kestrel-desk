@@ -1,13 +1,17 @@
 package com.minialexa.bridge
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.chaquo.python.PyObject
@@ -15,8 +19,11 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.minialexa.MainActivity
 import com.minialexa.notes.NoteStorage
+import com.minialexa.system.AndroidReminders
 import com.minialexa.ui.AlexaOverlay
+import com.minialexa.voice.AlexaForegroundService
 import com.minialexa.voice.AndroidTts
+import com.minialexa.voice.AndroidSpeakerVerifier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -24,6 +31,7 @@ import org.json.JSONObject
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 class AlexaRuntime private constructor(val context: Context) {
     data class Turn(val command: String, val response: String)
@@ -34,17 +42,24 @@ class AlexaRuntime private constructor(val context: Context) {
         val preview: String = "",
         val turns: List<Turn> = emptyList(),
         val confirmation: Boolean = false,
+        val clarification: Boolean = false,
+        val followUpId: Long = 0,
         val privateOutput: String = "",
         val wakeEnabled: Boolean = true,
+        val speakerLocked: Boolean = false,
+        val voiceprintPresent: Boolean = false,
     )
 
-    private val _state = MutableStateFlow(State())
+    internal val speaker = AndroidSpeakerVerifier(context)
+    private val voiceEpoch = AtomicLong()
+    private val _state = MutableStateFlow(State(speakerLocked = speaker.locked, voiceprintPresent = speaker.enrolled))
     val state = _state.asStateFlow()
     private val executor = Executors.newSingleThreadExecutor()
+    private val reminderExecutor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     val notes = NoteStorage(File(context.filesDir, "AlexaNotes"))
     val overlay = AlexaOverlay(context)
-    var activity = WeakReference<Activity>(null)
+    @Volatile var activity = WeakReference<Activity>(null)
     private val tts by lazy { AndroidTts(context) }
 
     init {
@@ -59,24 +74,31 @@ class AlexaRuntime private constructor(val context: Context) {
         }
     }
 
-    fun submit(command: String, source: String = "typed") {
-        if (command.isBlank()) return
+    fun submit(command: String, source: String = "typed", verifiedEpoch: Long? = null) {
+        if (command.isBlank() || source == "voice" && !voiceAllowed(verifiedEpoch)) return
         executor.execute {
+            if (source == "voice" && !voiceAllowed(verifiedEpoch)) return@execute
             try {
                 phase("PROCESSING")
                 val result = JSONObject(python.callAttr("process_json", command, source).toString())
-                val message = result.optString("message")
+                val confirmation = result.optBoolean("confirmation_required")
+                val message = result.optString("message") +
+                    if (confirmation && speaker.locked) " Say yes, go ahead, or no, cancel." else ""
                 val privateResult = result.optBoolean("speak", true).not()
-                update {
-                    it.copy(
-                        turns = if (privateResult) it.turns else (it.turns + Turn(command, message)).takeLast(30),
-                        status = if (privateResult) "Result ready" else message,
-                        confirmation = result.optBoolean("confirmation_required"),
-                        privateOutput = if (privateResult) message else "",
-                    )
+                main.post {
+                    if (!privateResult && source in setOf("voice", "typed", "text")) tts.speak(message)
+                    update {
+                        it.copy(
+                            turns = if (privateResult) it.turns else (it.turns + Turn(command, message)).takeLast(30),
+                            status = if (privateResult) "Result ready" else message,
+                            confirmation = confirmation,
+                            clarification = result.optBoolean("clarification_required"),
+                            followUpId = it.followUpId + 1,
+                            privateOutput = if (privateResult) message else "",
+                        )
+                    }
+                    overlay.phase("RESPONDING", state.value.status)
                 }
-                phase("RESPONDING")
-                if (!privateResult && source in setOf("voice", "typed", "text")) main.post { tts.speak(message) }
             } catch (_: Exception) {
                 status("Could not initialize or run the Android command.")
                 phase("ERROR")
@@ -84,15 +106,20 @@ class AlexaRuntime private constructor(val context: Context) {
         }
     }
 
-    fun notesAudio(transcript: String, generation: Long) {
+    fun notesAudio(transcript: String, generation: Long, verifiedEpoch: Long?) {
         executor.execute {
             if (!notes.active || notes.generation != generation) return@execute
             try {
-                val formatted = JSONObject(python.callAttr("notes_json", "append", transcript).toString())
+                val operation = if (verifiedEpoch != null && voiceAllowed(verifiedEpoch)) "append" else "append_untrusted"
+                val formatted = JSONObject(python.callAttr("notes_json", operation, transcript).toString())
                 val lines = formatted.getJSONArray("lines")
                 notes.append(List(lines.length()) { lines.getString(it) })
                 update { it.copy(preview = notes.snapshot()) }
-                if (formatted.optBoolean("stop")) {
+                if (formatted.optBoolean("pause_voice")) {
+                    val saved = finishNotes()
+                    status("$saved ${pauseVoice()}")
+                    phase("RESPONDING")
+                } else if (formatted.optBoolean("stop")) {
                     status(finishNotes())
                     phase("RESPONDING")
                 }
@@ -131,9 +158,85 @@ class AlexaRuntime private constructor(val context: Context) {
         update { it.copy(status = text) }
     }
     fun listening(enabled: Boolean) { update { it.copy(listening = enabled) } }
-    fun wakeEnabled(enabled: Boolean) { update { it.copy(wakeEnabled = enabled) } }
+    fun wakeEnabled(enabled: Boolean) {
+        invalidateVoice()
+        update { it.copy(wakeEnabled = enabled) }
+    }
+    fun pauseVoice(): String {
+        wakeEnabled(false)
+        context.stopService(Intent(context, AlexaForegroundService::class.java))
+        return "Voice is paused for everyone. Use the Quick Settings tile or Start voice to resume."
+    }
+    fun changeSpeakerLock(locked: Boolean): Pair<Boolean, String> {
+        val result = speaker.setLocked(locked)
+        if (result.first) {
+            voiceEpoch.incrementAndGet()
+            update { it.copy(speakerLocked = locked, voiceprintPresent = speaker.enrolled) }
+        }
+        return result
+    }
+    fun invalidateVoice() { voiceEpoch.incrementAndGet() }
+    fun currentVoiceEpoch(): Long = voiceEpoch.get()
+    private fun voiceAllowed(epoch: Long?): Boolean =
+        state.value.wakeEnabled && (epoch == voiceEpoch.get() || epoch == null && !speaker.locked)
+
+    fun authorizeAudio(pcm: ShortArray, epoch: Long): Boolean =
+        voiceAllowed(epoch) && (!speaker.locked || speaker.verify(pcm)) && voiceAllowed(epoch)
+
+    fun importVoiceprint(uri: android.net.Uri, finished: (String) -> Unit) {
+        executor.execute {
+            val message = runCatching {
+                check(!speaker.enrolled) { "An owner voiceprint already exists." }
+                val contents = context.contentResolver.openInputStream(uri)?.use {
+                    val buffer = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    while (true) {
+                        val count = it.read(chunk)
+                        if (count < 0) break
+                        require(buffer.size() + count <= AndroidSpeakerVerifier.MAX_PROFILE_BYTES) { "The voiceprint is too large." }
+                        buffer.write(chunk, 0, count)
+                    }
+                    buffer.toByteArray()
+                } ?: error("Could not open the selected voiceprint.")
+                val data = python.callAttr("decode_voiceprint", Base64.encodeToString(contents, Base64.NO_WRAP)).toString()
+                speaker.save(JSONObject(data))
+                update { it.copy(voiceprintPresent = true) }
+                "Owner voiceprint imported."
+            }.getOrElse { "The voiceprint could not be imported. Check the file and installed speaker model." }
+            main.post { finished(message) }
+        }
+    }
+
+    internal fun publishVoiceprint() { update { it.copy(voiceprintPresent = speaker.enrolled) } }
     fun phase(phase: String) = main.post { overlay.phase(phase, state.value.status) }
     fun speaking(): Boolean = tts.speaking
+
+    fun reminderEvent(event: String, finished: () -> Unit = {}) {
+        reminderExecutor.execute {
+            try {
+                val outcome = JSONObject(python.callAttr("reminder_event_json", event).toString())
+                val reminders = AndroidReminders(context)
+                reminders.restore(outcome.getJSONArray("pending"))
+                reminders.notifyDue(this, outcome.getJSONArray("due"), event == "boot")
+            } catch (_: Exception) {
+                status("Could not restore or deliver local reminders.")
+            } finally {
+                finished()
+            }
+        }
+    }
+
+    fun announceReminder(message: String) {
+        main.post {
+            val current = state.value
+            if (current.listening && current.wakeEnabled && !current.meeting &&
+                !current.confirmation && !current.clarification &&
+                context.getSystemService(PowerManager::class.java).isInteractive &&
+                !context.getSystemService(KeyguardManager::class.java).isDeviceLocked &&
+                context.getSystemService(AudioManager::class.java).mode == AudioManager.MODE_NORMAL && !tts.speaking
+            ) tts.speak(message)
+        }
+    }
 
     fun open(intent: Intent, instruction: String): Boolean {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

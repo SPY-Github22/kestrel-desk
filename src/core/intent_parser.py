@@ -556,7 +556,7 @@ class IntentParser:
         media = _MEET_MEDIA_RE.fullmatch(normalized)
         if media and (re.search(r"\band\b|\bcam(?:era)?\b|\bvideo\b", media[1])):
             return ParsedIntent(IntentType.MEET_CONTROL, raw_transcript, query="both_off" if " and " in media[1] else "camera_off")
-        if re.fullmatch(r"(?:join|enter) (?:the |this |my )?(?:google meet(?: meeting)?|meeting|meet call)", normalized):
+        if re.fullmatch(r"join(?: now)?|(?:join|enter) (?:the |this |my )?(?:google meet(?: meeting)?|meeting|meet call)", normalized):
             return ParsedIntent(IntentType.MEET_CONTROL, raw_transcript, query="join")
         if re.fullmatch(r"(?:join|enter) (?:it|that|that meeting|the call)", normalized):
             return ParsedIntent(IntentType.MEET_CONTROL, raw_transcript, query="join_reference")
@@ -666,6 +666,7 @@ class IntentParser:
             r"|(?:(?:तुम|आप)\s+)?(?:कैसे|कैसी)\s+(?:हो|हैं)"
             r"|क्या\s+(?:हाल(?:\s*चाल)?(?:\s+है)?|चल\s+रहा\s+hai|चल\s+रहा\s+है)"
             r"|सब\s+(?:कैसा\s+है|ठीक\s+है)"
+            r"|(?:hello|hi|hey(?:\s+there)?|good\s+(?:morning|afternoon|evening))"
             r")$",
             normalized,
         ):

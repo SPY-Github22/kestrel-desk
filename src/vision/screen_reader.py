@@ -11,42 +11,22 @@ import subprocess
 import tempfile
 import threading
 import time
-import unicodedata
 from collections import deque
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, Deque, List, Optional, Sequence
 from xml.etree import ElementTree
 
-from src.core.tfidf import TfidfIndex, word_terms
+from src.core.screen_text import ScreenSnapshot, _dedupe_lines, _display_payload, answer_screen, first_screen_link, screen_errors
 from src.core.web_targets import assess_url_safety, extract_first_url, peek_url_redirects
 from src.vision.atspi_locator import AtspiNodeBox
 from src.vision.screen_locator import OcrTargetFinder, WindowInfo, window_at_point
 
 logger = logging.getLogger(__name__)
 
-_ERROR_RE = re.compile(
-    r"\b(?:error|exception|traceback|failed|failure|fatal|denied|refused|timeout|timed out|crash|invalid|unable to|could not|not found|404|500|502|503)\b",
-    re.IGNORECASE,
-)
 _CONTROL_ROLES = frozenset({"push button", "toggle button", "check box", "radio button", "menu item", "page tab", "link"})
 _CONTAINER_ROLES = frozenset({"application", "frame", "window", "panel", "filler", "scroll pane", "document web"})
 _MOTION_WINDOW_SECONDS = 1.5
-
-
-@dataclass
-class ScreenSnapshot:
-    """Structured snapshot of the currently active desktop window."""
-
-    app_name: str
-    window_title: str
-    visible_lines: List[str] = field(default_factory=list)
-    key_controls: List[str] = field(default_factory=list)
-    errors: List[str] = field(default_factory=list)
-    qr_payloads: List[str] = field(default_factory=list)
-    captured_at: float = field(default_factory=time.time)
-    window_id: str = ""
-    links: List[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -58,34 +38,6 @@ class PointerState:
     window_app: str
     window_title: str
     updated_at: float
-
-
-def _dedupe_lines(lines: Sequence[str], limit: Optional[int] = None) -> List[str]:
-    seen: set[str] = set()
-    out: List[str] = []
-    for raw in lines:
-        cleaned = " ".join(str(raw).split()).strip()
-        if len(cleaned) < 2:
-            continue
-        chars = [c for c in cleaned if not c.isspace()]
-        tokens = cleaned.split()
-        if sum(c.isalnum() for c in chars) / len(chars) < 0.4:
-            continue
-        if len(tokens) > 2 and sum(len(token) == 1 for token in tokens) > len(tokens) / 2:
-            continue
-        key = cleaned.casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(cleaned)
-        if limit is not None and len(out) >= limit:
-            break
-    return out
-
-
-def _display_payload(payload: str) -> str:
-    text = "".join(" " if unicodedata.category(c) in ("Cc", "Cf") else c for c in payload)
-    return " ".join(text.split())[:200]
 
 
 def _ocr_image_lines(image_path: str) -> List[str]:
@@ -304,7 +256,7 @@ class ScreenReader:
             return True, f"{message}. Under it is {node.label}."
 
         lines = self._pointer_text(state)
-        self._save_targets(self._first_link(lines))
+        self._save_targets(first_screen_link(lines))
         if lines:
             return True, f"{message}. Nearby text includes {' / '.join(lines[:3])}."
         return True, f"{message}. I couldn't identify an element or nearby text."
@@ -332,10 +284,6 @@ class ScreenReader:
         except Exception as exc:
             logger.debug("AT-SPI screen read failed: %s", exc)
             return []
-
-    @staticmethod
-    def _first_link(lines: Sequence[str]) -> Optional[str]:
-        return next((target for line in lines if (target := extract_first_url(line))), None)
 
     def _save_targets(self, url: Optional[str] = None, qr: Optional[str] = None) -> None:
         if self._remember_link and (url or qr):
@@ -413,7 +361,7 @@ class ScreenReader:
 
         # OCR preserves screen order. Include accessible labels that OCR missed afterwards.
         lines = _dedupe_lines([*ocr_lines, *atspi_lines])
-        link = self._first_link([*lines, *controls])
+        link = first_screen_link([*lines, *controls])
         links = list(dict.fromkeys(node.url for node in nodes if node.url))
         if link and link not in links:
             links.insert(0, link)
@@ -423,7 +371,7 @@ class ScreenReader:
             window_title=title,
             visible_lines=lines,
             key_controls=_dedupe_lines(controls, limit=12),
-            errors=[line for line in lines if _ERROR_RE.search(line)][:6],
+            errors=screen_errors(lines),
             qr_payloads=qr_payloads,
             window_id=win.internal_id if win else "",
             links=links,
@@ -438,68 +386,7 @@ class ScreenReader:
         wants_qr = mode == "recognize" or bool(re.search(r"\b(?:qr|barcode)\b", q))
         wants_lookup = bool(re.search(r"\b(?:look up|lookup|search(?: for)?)\b", q))
         snap = snapshot or self.capture_snapshot(include_qr=wants_qr or wants_lookup)
-        orientation = f"You're in {snap.app_name} ({snap.window_title})."
-
-        if wants_qr:
-            if snap.qr_payloads:
-                payload = snap.qr_payloads[0]
-                safety = assess_url_safety(payload).summary()
-                return True, f"Scanned QR code ({_display_payload(payload)}). {safety}"
-            return False, f"I couldn't find a QR code in {snap.app_name} ({snap.window_title})."
-
-        if wants_lookup and web_search is not None:
-            lookup_term = (
-                snap.qr_payloads[0] if snap.qr_payloads else
-                next(iter(snap.errors or snap.visible_lines), snap.window_title)
-            )
-            ok, answer = web_search.answer_query(lookup_term)
-            if ok:
-                return True, answer
-
-        if mode == "full":
-            return True, f"{orientation}\n" + ("\n".join(snap.visible_lines) or "I couldn't read any text.")
-
-        if re.search(r"\b(?:errors?|warnings?|fail(?:ures?|ed)?|bugs?|exceptions?|wrong)\b", q):
-            if snap.errors:
-                return True, f"In {snap.app_name}, I see {' / '.join(snap.errors[:2])}"
-            return True, f"I don't see an error message in {snap.app_name} ({snap.window_title})."
-
-        if mode == "targeted" and re.search(r"\b(?:links?|urls?)\b", q):
-            link = next(iter(snap.links), None) or self._first_link(snap.visible_lines)
-            if link:
-                self._save_targets(link)
-                return True, f"I found {_display_payload(link)}. {assess_url_safety(link).summary()}"
-            return False, f"I couldn't find a visible link in {snap.app_name} ({snap.window_title})."
-
-        if mode not in ("summary", "generic") or (mode == "generic" and not re.search(r"\bscreen\b", q)):
-            q_tokens = set(word_terms(q)) - {
-                "whats", "is", "on", "my", "screen", "window", "say", "says", "read", "describe", "see",
-                "can", "you", "tell", "me", "about", "find", "show", "please",
-            }
-            scored = [(len(q_tokens & set(word_terms(line))), line) for line in snap.visible_lines]
-            matches = [line for score, line in sorted(scored, key=lambda item: -item[0]) if score][:3]
-            if matches:
-                return True, f"On {snap.app_name}, I see {' / '.join(matches)}"
-            if mode == "targeted" and not wants_lookup:
-                return False, f"I couldn't find that in {snap.app_name} ({snap.window_title})."
-
-        parts = [orientation]
-        if snap.errors and mode != "summary":
-            parts.append(f"I see an error. {snap.errors[0]}")
-        elif snap.visible_lines:
-            lines = self._representative_lines(snap.visible_lines)
-            parts.append("Visible text includes " + " / ".join(lines))
-        if snap.key_controls:
-            parts.append(f"Available controls include {', '.join(snap.key_controls[:4])}.")
-        return True, " ".join(parts)
-
-    @staticmethod
-    def _representative_lines(lines: Sequence[str]) -> List[str]:
-        index = TfidfIndex(lines, word_terms)
-        # Rank lines by similarity to the terms on the whole screen.
-        scores = index.similarity(" ".join(lines))
-        best = sorted(range(len(scores)), key=lambda i: -scores[i])[:3]
-        return [lines[i] for i in sorted(best)]
+        return answer_screen(snap, question, mode=mode, web_search=web_search, remember_link=self._save_targets)
 
     def find_link(self, *, source: str = "either") -> tuple[Optional[str], str, str]:
         """Find a URL or QR payload and return its source and current window label."""
@@ -508,13 +395,13 @@ class ScreenReader:
         if source != "screen" and snap.qr_payloads:
             return snap.qr_payloads[0], "QR code", label
         if source != "qr":
-            link = next(iter(snap.links), None) or self._first_link(snap.visible_lines)
+            link = next(iter(snap.links), None) or first_screen_link(snap.visible_lines)
             if link:
                 return link, "Link", label
             # A link may be in an unfocused window at the cursor.
             state = self.update_pointer_state()
             if state:
-                link = self._first_link(self._pointer_text(state))
+                link = first_screen_link(self._pointer_text(state))
                 self._save_targets(link)
                 if link:
                     return link, "Link near the pointer", label

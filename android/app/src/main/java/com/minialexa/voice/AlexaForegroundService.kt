@@ -57,12 +57,21 @@ class AlexaForegroundService : Service() {
         manager.createNotificationChannel(NotificationChannel("voice", "Voice capture", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 1, Intent(this, javaClass).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         val dashboard = PendingIntent.getActivity(this, 2, runtime.dashboardIntent(), PendingIntent.FLAG_IMMUTABLE)
-        startForeground(1, NotificationCompat.Builder(this, "voice")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Mini Alexa").setContentText("Microphone assistant is running")
-            .setContentIntent(dashboard).addAction(0, "Stop listening", stop).setOngoing(true).build())
+        try {
+            startForeground(1, NotificationCompat.Builder(this, "voice")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("Mini Alexa").setContentText("Microphone assistant is running")
+                .setContentIntent(dashboard).addAction(0, "Stop listening", stop).setOngoing(true).build())
+        } catch (_: RuntimeException) {
+            if (intent?.action == TILE_START) tileNeedsActivity = true
+            runtime.status("Android requires a visible screen to start microphone access here.")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         running = true
         activeService = this
+        if (intent?.action != WAKE) runtime.wakeEnabled(true)
+        AlexaTileService.refresh(this)
         runtime.status("Starting voice models...")
         telemetry = AndroidTelemetry(this).also { it.start() }
         captureThread = Thread(::capture, "Alexa microphone").also { it.start() }
@@ -107,7 +116,8 @@ class AlexaForegroundService : Service() {
             var wasMeeting = false
             var notesGeneration = -1L
             var notesPaused = false
-            var armedConfirmation = false
+            var armedConfirmation = -1L
+            var commandEpoch = -1L
             while (running) {
                 if (inputChanged.getAndSet(false)) closeRecorder()
                 val generation = runtime.notes.generation
@@ -147,15 +157,24 @@ class AlexaForegroundService : Service() {
                 }
                 if (wasMeeting) meeting.finish()
                 wasMeeting = false
+                val state = runtime.state.value
+                if (!state.wakeEnabled) {
+                    if (recording) {
+                        recording = false
+                        command.finish()
+                    }
+                    manualWake.set(false)
+                    continue
+                }
                 if (!recording) {
                     if (runtime.speaking()) continue
-                    val state = runtime.state.value
-                    if (!state.confirmation) armedConfirmation = false
-                    val confirm = state.confirmation && !armedConfirmation
-                    if (confirm) armedConfirmation = true
-                    val awake = manualWake.getAndSet(false) || confirm || (state.wakeEnabled && detectWake(wake, frame))
+                    val followUp = state.confirmation || state.clarification
+                    val confirm = followUp && armedConfirmation != state.followUpId
+                    if (confirm) armedConfirmation = state.followUpId
+                    val awake = manualWake.getAndSet(false) || confirm || detectWake(wake, frame)
                     if (awake) {
                         recording = true
+                        commandEpoch = runtime.currentVoiceEpoch()
                         command.finish()
                         wake?.reset()
                         runtime.phase("LISTENING")
@@ -163,14 +182,18 @@ class AlexaForegroundService : Service() {
                     }
                 } else {
                     command.accept(frame)?.let { pcm ->
+                        val epoch = commandEpoch
                         recording = false
-                        runtime.phase("PROCESSING")
                         decodeWorker.execute {
+                            if (!running || !runtime.authorizeAudio(pcm, epoch)) {
+                                runtime.phase("IDLE")
+                                return@execute
+                            }
+                            runtime.phase("PROCESSING")
                             val raw = if (pcm.isEmpty()) "" else whisper.transcribe(pcm, "")
                             val text = raw.replace(Regex("\\[[^\\]]*\\]|\\([^)]*\\)"), "").trim()
                             if (text.isNotBlank()) {
-                                runtime.status("Heard: $text")
-                                runtime.submit(text, "voice")
+                                runtime.submit(text, "voice", epoch)
                             } else {
                                 runtime.phase("IDLE")
                                 runtime.status(if (wake == null) "Ready for push-to-talk" else "Listening for Alexa")
@@ -206,10 +229,13 @@ class AlexaForegroundService : Service() {
 
     private fun decodeNotes(pcm: ShortArray, engine: WhisperEngine, generation: Long) {
         if (pcm.size < SAMPLE_RATE / 4) return
+        val epoch = runtime.currentVoiceEpoch()
         decodeWorker.execute {
             val text = engine.transcribe(pcm, continuity)
             if (text.isNotBlank()) {
-                runtime.notesAudio(text, generation)
+                val tail = if (pcm.size > 3 * SAMPLE_RATE) pcm.copyOfRange(pcm.size - 3 * SAMPLE_RATE, pcm.size) else pcm
+                val allowed = runtime.authorizeAudio(tail, epoch)
+                runtime.notesAudio(text, generation, if (allowed) epoch else null)
                 continuity = (continuity + " " + text).split(Regex("\\s+")).takeLast(25).joinToString(" ")
             }
         }
@@ -258,6 +284,8 @@ class AlexaForegroundService : Service() {
     override fun onDestroy() {
         telemetry?.stop()
         running = false
+        if (activeService === this) runtime.invalidateVoice()
+        AlexaTileService.refresh(this)
         runCatching { recorder?.stop() }
         super.onDestroy()
     }
@@ -265,10 +293,14 @@ class AlexaForegroundService : Service() {
     companion object {
         const val STOP = "com.minialexa.STOP_VOICE"
         const val WAKE = "com.minialexa.WAKE"
+        const val TILE_START = "com.minialexa.TILE_START"
         private const val SAMPLE_RATE = 16000
         @Volatile var offlineReady = false
             private set
         @Volatile private var activeService: AlexaForegroundService? = null
+        @Volatile var tileNeedsActivity = false
+            private set
+        val isRunning: Boolean get() = activeService?.running == true
 
         fun drainNotes(): Boolean {
             val service = activeService ?: return false

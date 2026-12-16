@@ -21,6 +21,11 @@ val stageVoiceModels by tasks.registering(Sync::class) {
     providers.gradleProperty("whisperModel").orNull?.let { model ->
         from(file(model)) { rename { "whisper-model.bin" } }
     }
+    val speaker = providers.gradleProperty("speakerModel").orNull?.let { path ->
+        file(path).also { require(it.isFile) { "Speaker model file does not exist: $path" } }
+    }
+        ?: rootProject.file("../models/speaker_embed.onnx").takeIf { it.isFile }
+    if (speaker != null) from(speaker) { rename { "speaker_embed.onnx" } }
     into(voiceModels)
 }
 
@@ -31,8 +36,8 @@ android {
         applicationId = "com.minialexa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 101
-        versionName = "1.01"
+        versionCode = 102
+        versionName = "1.02"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         if (!textOnly.get()) {
@@ -57,7 +62,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     sourceSets.getByName("main").assets.srcDir(voiceModels)
-    androidResources.noCompress += "bin"
+    androidResources.noCompress += listOf("bin", "onnx")
     packaging.jniLibs.pickFirsts += "**/libc++_shared.so"
 }
 
@@ -65,7 +70,10 @@ chaquopy {
     defaultConfig {
         version = "3.11"
         providers.gradleProperty("buildPython").orNull?.let { buildPython(it) }
-        pip { install("requests==2.32.5") }
+        pip {
+            install("requests==2.32.5")
+            install("tzdata==2025.2")
+        }
         pyc { src = false; pip = false }
     }
     sourceSets.getByName("main").srcDir(sharedPython)
@@ -85,6 +93,8 @@ dependencies {
     implementation("com.alphacephei:vosk-android:0.3.47@aar")
     implementation("net.java.dev.jna:jna:5.13.0@aar")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")

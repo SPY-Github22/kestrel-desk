@@ -319,16 +319,18 @@ def test_open_in_chrome_preserves_url_and_rejects_non_web_inputs():
     ctrl = SystemController(app_dirs=[], popen_runner=launch)
     with patch("src.desktop.system_controller.shutil.which", return_value="/usr/bin/google-chrome-stable"):
         assert ctrl.open_in_chrome("https://EXAMPLE.com/Case%20Path?Key=Value#Top")[0]
-        assert launch.call_args.args == (["/usr/bin/google-chrome-stable", "https://example.com/Case%20Path?Key=Value#Top"],)
+        assert launch.call_args.args == (
+            ["/usr/bin/google-chrome-stable", "--force-renderer-accessibility", "https://example.com/Case%20Path?Key=Value#Top"],
+        )
         assert ctrl.open_in_chrome("example dot com")[0]
-        assert launch.call_args.args[0][1] == "https://example.com"
+        assert launch.call_args.args[0][-1] == "https://example.com"
         assert ctrl.open_in_chrome("You Tube")[0]
-        assert launch.call_args.args[0][1] == "https://youtube.com"
+        assert launch.call_args.args[0][-1] == "https://youtube.com"
         for service, domain in (
             ("ChatGPT", "chatgpt.com"), ("Chat G P T", "chatgpt.com"), ("GitHub", "github.com"),
         ):
             assert ctrl.open_in_chrome(service)[0]
-            assert launch.call_args.args[0][1] == f"https://{domain}"
+            assert launch.call_args.args[0][-1] == f"https://{domain}"
         launch.reset_mock()
         for target in (
             "file:///etc/passwd", "javascript:alert(1)", "--incognito",

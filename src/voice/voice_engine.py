@@ -16,6 +16,7 @@ import queue
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from enum import Enum, auto
@@ -28,8 +29,9 @@ from src.voice.speaker_verifier import SpeakerVerifier
 
 logger = logging.getLogger(__name__)
 
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_MODEL_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    _REPO_ROOT,
     "models",
     "vosk-model-small-en-us-0.15",
 )
@@ -171,8 +173,71 @@ class TTSFeedback:
         espeak_voice = (
             self.voice
             if not any(tag in self.voice.lower() for tag in ["neural", "aria", "ava", "jenny"])
-            else "en-us"
+            else "en-us+f3"
         )
+        words_per_second = max(1, self.speed) / 60
+        timeout = max(15.0, len(text.split()) / words_per_second * 2 + 5)
+
+        if self._player_binary:
+            fd, wav_path = tempfile.mkstemp(prefix="mini_alexa_tts_", suffix=".wav")
+            os.close(fd)
+            try:
+                synth_cmd = [
+                    self._espeak_binary,
+                    "-v",
+                    espeak_voice,
+                    "-s",
+                    str(self.speed),
+                    "-p",
+                    str(self.pitch),
+                    "-w",
+                    wav_path,
+                    "--stdin",
+                ]
+                synth = subprocess.run(
+                    synth_cmd,
+                    input=text.encode("utf-8"),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=timeout,
+                    check=False,
+                )
+                if synth.returncode != 0 or not os.path.exists(wav_path) or os.path.getsize(wav_path) == 0:
+                    return False
+
+                play_cmd = [self._player_binary]
+                if "mpv" in self._player_binary:
+                    play_cmd.extend(["--no-video", "--really-quiet"])
+                play_cmd.append(wav_path)
+
+                with self._lock:
+                    process = subprocess.Popen(
+                        play_cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    self._current_process = process
+
+                process.wait(timeout=timeout)
+                return process.returncode == 0
+            except subprocess.TimeoutExpired:
+                logger.warning("espeak playback timed out; terminating.")
+                try:
+                    if self._current_process is not None and self._current_process.poll() is None:
+                        self._current_process.kill()
+                        self._current_process.wait()
+                except Exception:
+                    pass
+                return False
+            except Exception as exc:
+                logger.debug("espeak execution error: %s", exc)
+                return False
+            finally:
+                try:
+                    os.remove(wav_path)
+                except OSError:
+                    pass
+
         cmd = [
             self._espeak_binary,
             "-v",
@@ -195,8 +260,6 @@ class TTSFeedback:
 
         try:
             # Full-screen readouts can be longer than a typical spoken reply.
-            words_per_second = max(1, self.speed) / 60
-            timeout = max(15.0, len(text.split()) / words_per_second * 2 + 5)
             process.communicate(text.encode("utf-8"), timeout=timeout)
             return process.returncode == 0
         except subprocess.TimeoutExpired:
@@ -304,9 +367,7 @@ class VoiceEngine:
         self.silence_timeout = silence_timeout
         self.whisper_model_size = whisper_model_size
         self.whisper_prompt = whisper_prompt or DEFAULT_WHISPER_PROMPT
-        self.chime_path = chime_path or os.path.join(
-            os.path.dirname(os.path.dirname(__file__)), "assets", "wake_chime.wav"
-        )
+        self.chime_path = chime_path or os.path.join(_REPO_ROOT, "assets", "wake_chime.wav")
         self.tts = tts_feedback
 
         self.on_wake_detected = on_wake_detected
@@ -471,8 +532,11 @@ class VoiceEngine:
                     float(self.sample_rate),
                     json.dumps(grammar_list),
                 )
+                logger.info("Vosk wake-word recognizer loaded from %s.", self.model_path)
             except Exception as exc:
                 logger.warning("Failed to initialize Vosk: %s", exc)
+        else:
+            logger.warning("Vosk wake-word model not found at %s; wake word disabled.", self.model_path)
 
         # 2. Initialize faster-whisper for all-language command recognition
         try:
@@ -547,11 +611,12 @@ class VoiceEngine:
                 # Slow track upward so speech does not push the noise floor up prematurely
                 self._ambient_energy = 0.995 * self._ambient_energy + 0.005 * energy
 
-            # Voice activity gating: audio must rise above ambient baseline
-            # Medium sensitivity: 1.10x ambient baseline (comfortably above room noise, sensitive to natural speech)
+            # Voice activity gating: keep feeding Vosk full speech context (only skip near-silence),
+            # while using adaptive threshold to gate fast partial-streak triggers.
             threshold = max(60.0, self._ambient_energy * 1.10)
-            if energy < threshold:
-                self._partial_wake_streak = max(0, self._partial_wake_streak - 1)
+            above_threshold = energy >= threshold
+            if energy < 10.0:
+                self._partial_wake_streak = 0
                 return None
 
             # Check both completed waveform and streaming partial hypothesis for fast wake detection
@@ -565,7 +630,7 @@ class VoiceEngine:
                         logger.info("Wake word matched from utterance: '%s'", text)
                         self._trigger_wake()
                         return None
-            else:
+            elif above_threshold:
                 try:
                     part_str = self._wake_recognizer.PartialResult()
                     if isinstance(part_str, str):
@@ -587,6 +652,8 @@ class VoiceEngine:
                             self._partial_wake_streak = 0
                 except Exception as exc:
                     logger.debug("Error checking partial wake result: %s", exc)
+            else:
+                self._partial_wake_streak = max(0, self._partial_wake_streak - 1)
 
             return None
 

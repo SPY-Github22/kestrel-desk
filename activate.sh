@@ -4,7 +4,7 @@
 # Toggles Mini Alexa on/off in the background without needing a terminal.
 # =============================================================================
 
-PROJECT_DIR="/home/sudpy/mini-alexa-lockscreen"
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 VENV_PY="$PROJECT_DIR/.venv/bin/python"
 ICON="$PROJECT_DIR/assets/alexa.png"
 LOG_FILE="$HOME/.local/state/mini-alexa.log"

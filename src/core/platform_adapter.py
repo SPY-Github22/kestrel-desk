@@ -15,6 +15,7 @@ class CommandResult:
     speak: bool = True
     confirmation_required: bool = False
     action_payload: dict[str, Any] | None = None
+    clarification_required: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {"status": "ok" if self.ok else "error", **asdict(self)}
@@ -34,4 +35,6 @@ def platform_arguments(intent: ParsedIntent) -> dict[str, Any]:
     arguments = {"query": intent.query, "value": intent.value}
     if intent.browser_tab:
         arguments["browser_tab"] = asdict(intent.browser_tab)
+    if intent.screen_mode:
+        arguments["screen_mode"] = intent.screen_mode
     return arguments

@@ -39,6 +39,13 @@ GRADLE_ARGS=(
     "-PbuildPython=$PYTHON"
     "-PwhisperModel=$MODEL"
 )
+if [[ -n "${SPEAKER_MODEL_PATH:-}" ]]; then
+    if [[ ! -f "$SPEAKER_MODEL_PATH" ]]; then
+        echo "Speaker model file does not exist: $SPEAKER_MODEL_PATH" >&2
+        exit 1
+    fi
+    GRADLE_ARGS+=("-PspeakerModel=$(realpath -- "$SPEAKER_MODEL_PATH")")
+fi
 
 # Reuse the successful local source checkout when available. This avoids a
 # separate shallow Git clone for each Android ABI during CMake configuration.

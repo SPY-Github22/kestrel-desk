@@ -97,9 +97,9 @@ class SystemTelemetryMonitor:
         battery_reader: Optional[Callable[[], Optional[Tuple[int, int]]]] = None,
         disk_reader: Optional[Callable[[], Optional[Tuple[float, float, int]]]] = None,
         poll_interval_sec: float = 60.0,
-        alert_cooldown_sec: float = 1800.0,
+        alert_cooldown_sec: float = 21600.0,
         battery_low_pct: int = 15,
-        disk_high_pct: int = 95,
+        disk_high_pct: int = 98,
         clock: Optional[Callable[[], float]] = None,
     ) -> None:
         self._on_alert = on_alert
