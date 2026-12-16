@@ -1,6 +1,6 @@
 # Android v1.02 host
 
-Builds Mini Alexa for Android 8+ using Compose, Chaquopy, and native Android services.
+Builds Kestrel Desk for Android 8+ using Compose, Chaquopy, and native Android services.
 
 ## Inputs
 
@@ -33,7 +33,7 @@ Use `-PwhisperSource=/path/to/whisper.cpp` for a local v1.7.6 checkout. Use `-Pa
 ## Android behavior
 
 - Recent Android releases use the visible Wi-Fi panel and Bluetooth settings for protected power changes and connections. Named Bluetooth requests still resolve and recheck an already paired device. [Android Settings panels](https://developer.android.com/reference/android/provider/Settings.Panel)
-- Add the **Mini Alexa** Quick Settings tile or long-press the launcher icon and select **Toggle Voice**. Grant microphone access in Setup. The tile opens a brief start screen if Android requires a visible activity for microphone access. [Android microphone service restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)
+- Add the **Kestrel Desk** Quick Settings tile or long-press the launcher icon and select **Toggle Voice**. Grant microphone access in Setup (where you can also customize your wake word; default is `hey kestrel`). The tile opens a brief start screen if Android requires a visible activity for microphone access. [Android microphone service restrictions](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)
 - Clipboard reads require a focused Mini Alexa window. An explicit clipboard read can show labeled visible screen text when Android blocks access. **Paste what I copied** uses Android's paste action in an identifiable editable field. An explicit lookup can send a checked clipboard query to DuckDuckGo. [Android clipboard restrictions](https://developer.android.com/about/versions/10/privacy/changes#clipboard-data)
 - Chrome tab actions use the accessible tab switcher for the foreground Chrome window. Tabs and close buttons must be identifiable on that screen. OCR is available for visual guidance on API 30+.
 - Enable Mini Alexa accessibility for screen reading, recent window history, and Meet. Screen summaries and link checks run locally. Redirect preview makes a network request when explicitly requested. API 30+ supplies screenshot OCR and QR scanning on windows that allow capture. Android touch input has limited desktop pointer equivalents.

@@ -16,7 +16,7 @@ object AndroidChromeTabs {
         if (browser !in setOf("", "browser", "chrome", "google chrome", "web browser")) {
             return Reply(false, "Tab controls on this device target Google Chrome.")
         }
-        val service = AlexaAccessibilityService.instance ?: return Reply(false, "Enable Mini Alexa screen controls in Android settings.")
+        val service = AlexaAccessibilityService.instance ?: return Reply(false, "Enable Kestrel Desk screen controls in Android settings.")
         if (service.rootInActiveWindow?.packageName != "com.android.chrome") return Reply(false, "Open Google Chrome first.")
         val nodes = service.visibleNodes()
         val action = command.optString("action")

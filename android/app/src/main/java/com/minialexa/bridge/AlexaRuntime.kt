@@ -48,11 +48,19 @@ class AlexaRuntime private constructor(val context: Context) {
         val wakeEnabled: Boolean = true,
         val speakerLocked: Boolean = false,
         val voiceprintPresent: Boolean = false,
+        val wakeWord: String = DEFAULT_WAKE_WORD,
     )
 
+    private val prefs = context.getSharedPreferences("kestrel_prefs", Context.MODE_PRIVATE)
     internal val speaker = AndroidSpeakerVerifier(context)
     private val voiceEpoch = AtomicLong()
-    private val _state = MutableStateFlow(State(speakerLocked = speaker.locked, voiceprintPresent = speaker.enrolled))
+    private val _state = MutableStateFlow(
+        State(
+            speakerLocked = speaker.locked,
+            voiceprintPresent = speaker.enrolled,
+            wakeWord = normalizeWakeWord(prefs.getString("wake_word", DEFAULT_WAKE_WORD)),
+        )
+    )
     val state = _state.asStateFlow()
     private val executor = Executors.newSingleThreadExecutor()
     private val reminderExecutor = Executors.newSingleThreadExecutor()
@@ -70,7 +78,7 @@ class AlexaRuntime private constructor(val context: Context) {
         if (!Python.isStarted()) Python.start(AndroidPlatform(context))
         Python.getInstance().getModule("src.core.android_bridge").also {
             val appNames = platform.appNames()
-            it.callAttr("initialize", platform, context.filesDir.absolutePath, JSONArray(appNames).toString())
+            it.callAttr("initialize", platform, context.filesDir.absolutePath, JSONArray(appNames).toString(), state.value.wakeWord)
         }
     }
 
@@ -254,10 +262,29 @@ class AlexaRuntime private constructor(val context: Context) {
         manager.notify(
             intent.hashCode(),
             NotificationCompat.Builder(context, "actions")
-                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Mini Alexa")
+                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Kestrel Desk")
                 .setContentText(instruction).setContentIntent(tap).setAutoCancel(true).build(),
         )
         return true
+    }
+
+    fun setWakeWord(raw: String): String {
+        val normalized = normalizeWakeWord(raw)
+        prefs.edit().putString("wake_word", normalized).apply()
+        val wasListening = state.value.listening
+        update { it.copy(wakeWord = normalized) }
+        executor.execute {
+            if (Python.isStarted()) {
+                runCatching { python.callAttr("set_wake_word", normalized) }
+            }
+        }
+        if (wasListening) {
+            val intent = Intent(context, AlexaForegroundService::class.java)
+            context.stopService(intent)
+            runCatching { context.startForegroundService(intent) }
+                .onFailure { context.startService(intent) }
+        }
+        return normalized
     }
 
     fun dashboardIntent() = Intent(context, MainActivity::class.java)
@@ -266,6 +293,11 @@ class AlexaRuntime private constructor(val context: Context) {
     }
 
     companion object {
+        const val DEFAULT_WAKE_WORD = "hey kestrel"
+        internal fun normalizeWakeWord(raw: String?): String {
+            val cleaned = raw.orEmpty().trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }.joinToString(" ")
+            return cleaned.ifBlank { DEFAULT_WAKE_WORD }
+        }
         @Volatile private var instance: AlexaRuntime? = null
         fun get(context: Context): AlexaRuntime = instance ?: synchronized(this) {
             instance ?: AlexaRuntime(context.applicationContext).also { instance = it }

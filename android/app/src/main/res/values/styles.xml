@@ -1,7 +1,7 @@
 <resources>
     <string name="toggle_voice">Toggle Voice</string>
-    <string name="voice_tile">Mini Alexa</string>
-    <string name="accessibility_description">Find and highlight screen controls. Clicks and destructive operations require a Mini Alexa command and confirmation.</string>
+    <string name="voice_tile">Kestrel Desk</string>
+    <string name="accessibility_description">Find and highlight screen controls. Clicks and destructive operations require a Kestrel Desk command and confirmation.</string>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:statusBarColor">#111820</item>

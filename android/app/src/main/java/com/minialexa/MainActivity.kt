@@ -115,7 +115,7 @@ class MainActivity : ComponentActivity() {
             if (wake) action = AlexaForegroundService.WAKE
         }
         runCatching { ContextCompat.startForegroundService(this, service) }
-            .onFailure { runtime.status("Grant microphone permission and start voice while Mini Alexa is visible.") }
+            .onFailure { runtime.status("Grant microphone permission and start voice while Kestrel Desk is visible.") }
     }
 
     private fun offlineDictation() {
@@ -226,6 +226,8 @@ class MainActivity : ComponentActivity() {
         val shizukuOk = remember(refreshKey) { ShizukuBridge.isAuthorized() }
         val coreReady = micOk && overlayOk && a11yOk
         var setup by remember { mutableStateOf(!coreReady) }
+        var wakeDraft by remember(state.wakeWord) { mutableStateOf(state.wakeWord) }
+        var wakeSavedNote by remember { mutableStateOf("") }
         LaunchedEffect(setupRequests) { if (setupRequests > 0) setup = true }
         val readyCount = listOf(micOk, overlayOk, a11yOk, writeOk, alarmOk, mediaOk, dndOk, extrasOk, shizukuOk).count { it }
 
@@ -233,7 +235,7 @@ class MainActivity : ComponentActivity() {
             modifier = Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Mini Alexa", style = MaterialTheme.typography.headlineLarge)
+            Text("Kestrel Desk", style = MaterialTheme.typography.headlineLarge)
             Text("Version 1.02", color = MaterialTheme.colorScheme.primary)
             Text(state.status)
             if (state.privateOutput.isNotBlank()) Text(state.privateOutput)
@@ -270,14 +272,48 @@ class MainActivity : ComponentActivity() {
                         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
                     }.toTypedArray())
                 }
-                SetupStep("2. Floating Wake Ring & Pointer", "Lets Alexa pop up over other apps and point at buttons on screen.", overlayOk) {
+                SetupStep("2. Floating Wake Ring & Pointer", "Lets Kestrel pop up over other apps and point at buttons on screen.", overlayOk) {
                     settings(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, true)
                 }
                 SetupStep("3. Screen Control (Accessibility)", "Enables finding/clicking screen items, scrolling, typing, and lock/screenshot.", a11yOk) {
                     settings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 }
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Wake Word", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Use a correctly spelled English word or phrase (default: hey kestrel).",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = wakeDraft,
+                                onValueChange = { wakeDraft = it; wakeSavedNote = "" },
+                                label = { Text("Wake word") },
+                                placeholder = { Text("hey kestrel") },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                            )
+                            Button(
+                                onClick = {
+                                    val saved = runtime.setWakeWord(wakeDraft)
+                                    wakeDraft = saved
+                                    wakeSavedNote = "Saved wake word: $saved"
+                                },
+                                enabled = wakeDraft.isNotBlank(),
+                            ) { Text("Save") }
+                        }
+                        if (wakeSavedNote.isNotBlank()) {
+                            Text(wakeSavedNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
                 speakerSetup.Content(state.voiceprintPresent, state.speakerLocked)
-                SetupStep("Notifications", "Shows reminders and timer alerts when Mini Alexa is in the background.", notificationsOk) {
+                SetupStep("Notifications", "Shows reminders and timer alerts when Kestrel Desk is in the background.", notificationsOk) {
                     startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
                 }
                 SetupStep("Brightness Control (Optional)", "Allows voice commands to raise or lower screen brightness.", writeOk) {
@@ -294,7 +330,7 @@ class MainActivity : ComponentActivity() {
                 SetupStep("Do Not Disturb (Optional)", "Allows toggling Do Not Disturb directly without opening Settings.", dndOk) {
                     settings(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
                 }
-                SetupStep("Phone, Bluetooth, Torch & Termux", "Lets Alexa place confirmed calls, toggle flashlight, check Bluetooth, and run Termux.", extrasOk) {
+                SetupStep("Phone, Bluetooth, Torch & Termux", "Lets Kestrel place confirmed calls, toggle flashlight, check Bluetooth, and run Termux.", extrasOk) {
                     extrasPermissions.launch(buildList {
                         add(Manifest.permission.CAMERA)
                         add(Manifest.permission.CALL_PHONE)

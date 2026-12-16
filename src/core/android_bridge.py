@@ -64,7 +64,7 @@ class AndroidRouter(CommandRouter):
     def _copied_meet_code(self) -> tuple[str | None, CommandResult | None]:
         response = super()._execute("CLIPBOARD_READ", {"screen_fallback": False})
         if not response.ok:
-            return None, CommandResult(False, "Open Mini Alexa and retry the Meet command so Android can read the copied code.")
+            return None, CommandResult(False, "Open Kestrel Desk and retry the Meet command so Android can read the copied code.")
         code = self._meet_code(str((response.action_payload or {}).get("text", "")))
         return (code, None) if code else (None, CommandResult(False, "Copy a valid Google Meet code or link first."))
 
@@ -309,12 +309,18 @@ class AndroidRouter(CommandRouter):
 
 
 class AndroidBridge:
-    def __init__(self, callback: Any, data_directory: str, app_names: tuple[str, ...] = ()):
+    def __init__(self, callback: Any, data_directory: str, app_names: tuple[str, ...] = (), wake_word: str = "hey kestrel"):
         root = Path(data_directory)
+        self.app_names = tuple(app_names)
         self.memory = MemoryStore(str(root / "memory.db"))
-        self.router = AndroidRouter(KotlinPlatformAdapter(callback), self.memory, IntentParser(app_names))
+        self.router = AndroidRouter(
+            KotlinPlatformAdapter(callback), self.memory, IntentParser(self.app_names, wake_word=wake_word),
+        )
         self._notes_lock = threading.Lock()
         self._formatter = DiscussionNoteFormatter()
+
+    def set_wake_word(self, wake_word: str) -> None:
+        self.router.parser = IntentParser(self.app_names, wake_word=wake_word)
 
     def process_text(self, transcript: str, source: str = "voice") -> dict:
         return self.router.process(transcript, source).to_dict()
@@ -340,11 +346,17 @@ class AndroidBridge:
 _bridge: AndroidBridge | None = None
 
 
-def initialize(callback, data_directory, app_names_json="[]"):
+def initialize(callback, data_directory, app_names_json="[]", wake_word="hey kestrel"):
     global _bridge
     if _bridge is not None:
         _bridge.memory.close()
-    _bridge = AndroidBridge(callback, str(data_directory), tuple(json.loads(str(app_names_json))))
+    _bridge = AndroidBridge(
+        callback, str(data_directory), tuple(json.loads(str(app_names_json))), wake_word=str(wake_word or "hey kestrel"),
+    )
+
+
+def set_wake_word(wake_word: str) -> None:
+    _get_bridge().set_wake_word(str(wake_word or "hey kestrel"))
 
 
 def _get_bridge() -> AndroidBridge:

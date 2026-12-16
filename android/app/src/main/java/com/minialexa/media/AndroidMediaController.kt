@@ -26,7 +26,7 @@ class AndroidMediaController(private val runtime: AlexaRuntime) {
         }
         val manager = context.getSystemService(MediaSessionManager::class.java)
         val sessions = runCatching { manager.getActiveSessions(ComponentName(context, SessionListener::class.java)) }.getOrNull()
-            ?: return false to "Enable Mini Alexa media access in Android notification access settings."
+            ?: return false to "Enable Kestrel Desk media access in Android notification access settings."
         val session = sessions.firstOrNull { it.packageName == "com.spotify.music" } ?: sessions.firstOrNull()
             ?: return false to "There is no active media session."
         val controls = session.transportControls

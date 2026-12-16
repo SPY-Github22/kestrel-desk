@@ -1,6 +1,8 @@
 package com.minialexa
 
+import com.minialexa.bridge.AlexaRuntime
 import com.minialexa.system.formatReminderNotification
+import com.minialexa.voice.AlexaForegroundService
 import com.minialexa.vision.cleanScreenLabels
 import com.minialexa.voice.SpeakerFeatures
 import com.minialexa.voice.speechChunks
@@ -65,5 +67,14 @@ class AndroidParityTest {
         assertEquals(5.527291, features[4 * 80 + 11].toDouble(), 0.01)
         assertEquals(0.715356, features[9 * 80 + 23].toDouble(), 0.01)
         assertEquals(0.0, (0 until features.size / 80).sumOf { features[it * 80 + 23].toDouble() }, 1e-4)
+    }
+
+    @Test fun wakePhraseBuildersNormalizeAndExpand() {
+        assertEquals("hey kestrel", AlexaRuntime.normalizeWakeWord("   "))
+        assertEquals("hey kestrel", AlexaRuntime.normalizeWakeWord("Hey   Kestrel"))
+        assertEquals(setOf("hey kestrel", "kestrel"), AlexaForegroundService.buildWakePhrases("hey kestrel"))
+        assertEquals(setOf("alexa", "hey alexa"), AlexaForegroundService.buildWakePhrases("Alexa"))
+        assertEquals("Hey Kestrel", AlexaForegroundService.formatWakeLabel("hey kestrel"))
+        assertEquals("[\"hey kestrel\",\"kestrel\",\"[unk]\"]", AlexaForegroundService.buildWakeGrammarJson(setOf("hey kestrel", "kestrel")))
     }
 }

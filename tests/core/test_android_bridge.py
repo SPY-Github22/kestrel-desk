@@ -192,3 +192,17 @@ def test_unverified_notes_keep_discussion_without_stopping(tmp_path, monkeypatch
         assert not json.loads(android_bridge.notes_json("append", "I said Alexa stop overall in the test.")).get("pause_voice")
     finally:
         bridge.memory.close()
+
+
+def test_android_bridge_supports_custom_wake_word(tmp_path, monkeypatch):
+    host = FakeKotlin()
+    android_bridge.initialize(host, str(tmp_path), "[]", "hey kestrel")
+    try:
+        res = android_bridge.process_text("hey kestrel, what time is it", "voice")
+        assert res["ok"] is True
+        android_bridge.set_wake_word("jarvis")
+        res2 = android_bridge.process_text("hey jarvis, what time is it", "voice")
+        assert res2["ok"] is True
+    finally:
+        android_bridge._get_bridge().memory.close()
+        monkeypatch.setattr(android_bridge, "_bridge", None)

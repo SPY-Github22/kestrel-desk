@@ -60,7 +60,7 @@ class AlexaForegroundService : Service() {
         try {
             startForeground(1, NotificationCompat.Builder(this, "voice")
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("Mini Alexa").setContentText("Microphone assistant is running")
+                .setContentTitle("Kestrel Desk").setContentText("Microphone assistant is running")
                 .setContentIntent(dashboard).addAction(0, "Stop listening", stop).setOngoing(true).build())
         } catch (_: RuntimeException) {
             if (intent?.action == TILE_START) tileNeedsActivity = true
@@ -94,10 +94,13 @@ class AlexaForegroundService : Service() {
             }
         }
         try {
+            val activeWakeWord = runtime.state.value.wakeWord
+            val wakePhrases = buildWakePhrases(activeWakeWord)
+            val wakeLabel = formatWakeLabel(activeWakeWord)
             val modelDir = prepareVosk()
             if (modelDir != null) {
                 model = Model(modelDir.absolutePath)
-                wake = Recognizer(model, SAMPLE_RATE.toFloat(), "[\"alexa\",\"hey alexa\",\"[unk]\"]")
+                wake = Recognizer(model, SAMPLE_RATE.toFloat(), buildWakeGrammarJson(wakePhrases))
             }
             if (!offlineReady) {
                 val detail = whisper.errorDetail?.let { " ($it)" }.orEmpty()
@@ -106,7 +109,7 @@ class AlexaForegroundService : Service() {
                 return
             }
             runtime.listening(true)
-            runtime.status(if (wake == null) "Ready for push-to-talk" else "Listening for Alexa")
+            runtime.status(if (wake == null) "Ready for push-to-talk" else "Listening for $wakeLabel")
             audioManager.registerAudioDeviceCallback(devices, Handler(Looper.getMainLooper()))
             val watchdog = ZeroPcmWatchdog()
             val meeting = AudioSegments(pauseSeconds = 1.1, limitSeconds = 12, includeSilence = false)
@@ -171,7 +174,7 @@ class AlexaForegroundService : Service() {
                     val followUp = state.confirmation || state.clarification
                     val confirm = followUp && armedConfirmation != state.followUpId
                     if (confirm) armedConfirmation = state.followUpId
-                    val awake = manualWake.getAndSet(false) || confirm || detectWake(wake, frame)
+                    val awake = manualWake.getAndSet(false) || confirm || detectWake(wake, frame, wakePhrases)
                     if (awake) {
                         recording = true
                         commandEpoch = runtime.currentVoiceEpoch()
@@ -196,7 +199,7 @@ class AlexaForegroundService : Service() {
                                 runtime.submit(text, "voice", epoch)
                             } else {
                                 runtime.phase("IDLE")
-                                runtime.status(if (wake == null) "Ready for push-to-talk" else "Listening for Alexa")
+                                runtime.status(if (wake == null) "Ready for push-to-talk" else "Listening for $wakeLabel")
                             }
                         }
                     }
@@ -241,11 +244,11 @@ class AlexaForegroundService : Service() {
         }
     }
 
-    private fun detectWake(wake: Recognizer?, pcm: ShortArray): Boolean {
+    private fun detectWake(wake: Recognizer?, pcm: ShortArray, wakePhrases: Set<String>): Boolean {
         if (wake == null) return false
         val final = wake.acceptWaveForm(pcm, pcm.size)
         val json = JSONObject(if (final) wake.result else wake.partialResult)
-        return json.optString(if (final) "text" else "partial").trim() in setOf("alexa", "hey alexa")
+        return json.optString(if (final) "text" else "partial").trim() in wakePhrases
     }
 
     private fun prepareVosk(): File? = runCatching {
@@ -298,6 +301,27 @@ class AlexaForegroundService : Service() {
         @Volatile var offlineReady = false
             private set
         @Volatile private var activeService: AlexaForegroundService? = null
+
+        internal fun buildWakePhrases(wakeWord: String): Set<String> {
+            val cleaned = AlexaRuntime.normalizeWakeWord(wakeWord)
+            val parts = cleaned.split(" ")
+            return if (parts.size >= 2 && parts.first() in setOf("hey", "hi", "ok", "okay")) {
+                linkedSetOf(cleaned, parts.drop(1).joinToString(" "))
+            } else {
+                linkedSetOf(cleaned, "hey $cleaned")
+            }
+        }
+
+        internal fun buildWakeGrammarJson(phrases: Set<String>): String =
+            (phrases.toList() + "[unk]").joinToString(prefix = "[", postfix = "]", separator = ",") { token ->
+                val escaped = token.replace("\\", "\\\\").replace("\"", "\\\"")
+                "\"$escaped\""
+            }
+
+        internal fun formatWakeLabel(wakeWord: String): String =
+            AlexaRuntime.normalizeWakeWord(wakeWord).split(" ").joinToString(" ") { word ->
+                word.replaceFirstChar { it.uppercase() }
+            }
         @Volatile var tileNeedsActivity = false
             private set
         val isRunning: Boolean get() = activeService?.running == true
