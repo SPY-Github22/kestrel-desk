@@ -15,7 +15,15 @@ Kestrel Desk listens for voice commands even while your screen is locked (`KScre
 
 ![Kestrel Desk Demo](assets/demo.gif)
 
-- Highlights: [Glowing Ring](assets/demo_ring.png) · [Status Overlay](assets/demo_bluetooth.png) · [Chrome Tabs](assets/demo_tabs.png) · [60 FPS Pointer Ray](assets/demo_pointer_ray.png)
+### Screenshots
+
+| Glowing Ring & Status | 60 FPS Pointer Ray (Chrome Tab Close) |
+| :---: | :---: |
+| ![Glowing Ring](assets/demo_ring.png) | ![60 FPS Pointer Ray](assets/demo_pointer_ray.png) |
+
+| System Radio Overlay | Chrome Tab Safety Guard |
+| :---: | :---: |
+| ![Status Overlay](assets/demo_bluetooth.png) | ![Chrome Tab Guard](assets/demo_tabs.png) |
 
 ---
 
