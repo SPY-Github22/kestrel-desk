@@ -24,6 +24,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$WAKE_WORD" ]]; then
+    echo "Note: Wake word must be a correctly spelled English word (e.g., alexa, kestrel, jarvis)."
     read -r -p "Choose your wake word [alexa]: " INPUT_WAKE || true
     WAKE_WORD="${INPUT_WAKE:-alexa}"
 fi
