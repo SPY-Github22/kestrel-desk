@@ -13,7 +13,7 @@ def test_tts_empty_or_no_binary():
     assert tts.speak("") is False
     assert tts.speak("   ") is False
 
-    tts_no_bin = TTSFeedback(tts_binary="/nonexistent/binary")
+    tts_no_bin = TTSFeedback(tts_binary="/nonexistent/binary", piper_model_path="")
     assert tts_no_bin.speak("hello") is False
 
 
@@ -390,10 +390,24 @@ def test_neural_female_voice_falls_back_to_female_espeak():
 
 
 def test_tts_defaults_to_offline_espeak():
-    tts = TTSFeedback(tts_binary="/usr/bin/espeak-ng")
+    tts = TTSFeedback(tts_binary="/usr/bin/espeak-ng", piper_model_path="")
     assert tts.use_neural is False
     assert tts.voice == "en-us+f3"
     with patch.object(tts, "_speak_neural") as cloud, patch.object(tts, "_speak_espeak", return_value=True) as local:
         assert tts.speak("Offline default", non_blocking=False) is True
         cloud.assert_not_called()
         local.assert_called_once_with("Offline default")
+
+
+def test_tts_prefers_offline_piper_when_model_present(tmp_path):
+    model = tmp_path / "en_US-amy-medium.onnx"
+    model.write_bytes(b"fake-onnx")
+    tts = TTSFeedback(tts_binary="/usr/bin/espeak-ng", piper_model_path=str(model))
+    tts._player_binary = "/usr/bin/mpv"
+    with patch.object(tts, "_speak_neural") as cloud, \
+         patch.object(tts, "_speak_piper", return_value=True) as piper, \
+         patch.object(tts, "_speak_espeak") as espeak:
+        assert tts.speak("Hello from Piper", non_blocking=False) is True
+        cloud.assert_not_called()
+        piper.assert_called_once_with("Hello from Piper")
+        espeak.assert_not_called()

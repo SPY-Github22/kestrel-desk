@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import wave
 from enum import Enum, auto
 from typing import Any, Callable, List, Optional
 
@@ -75,6 +76,7 @@ class TTSFeedback:
         tts_binary: Optional[str] = None,
         cache_dir: Optional[str] = None,
         use_neural: bool = False,
+        piper_model_path: Optional[str] = None,
     ) -> None:
         """Initialize TTS synthesizer settings."""
         self.voice = voice
@@ -86,6 +88,20 @@ class TTSFeedback:
             os.makedirs(self.cache_dir, exist_ok=True)
         except Exception:
             pass
+
+        if piper_model_path is not None:
+            self._piper_model_path: Optional[str] = piper_model_path or None
+        elif self.voice == "en-us+f3":
+            default_piper = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                "models",
+                "piper",
+                "en_US-amy-medium.onnx",
+            )
+            self._piper_model_path = default_piper if os.path.isfile(default_piper) else None
+        else:
+            self._piper_model_path = None
+        self._piper_voice: Any = None
 
         # Resolve espeak binary for local offline fallback
         if tts_binary and os.path.exists(tts_binary):
@@ -165,6 +181,75 @@ class TTSFeedback:
             logger.debug("Audio playback error: %s", exc)
             return False
 
+    def _play_audio_file(self, audio_path: str, timeout: float) -> bool:
+        """Play a synthesized audio file through the configured system audio player."""
+        if not self._player_binary:
+            return False
+
+        play_cmd = [self._player_binary]
+        if "mpv" in self._player_binary:
+            play_cmd.extend(["--no-video", "--really-quiet"])
+        play_cmd.append(audio_path)
+
+        with self._lock:
+            process = subprocess.Popen(
+                play_cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self._current_process = process
+
+        try:
+            process.wait(timeout=timeout)
+            return process.returncode == 0
+        except subprocess.TimeoutExpired:
+            logger.warning("TTS playback timed out; terminating hung player.")
+            try:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            except Exception:
+                pass
+            return False
+        except Exception as exc:
+            logger.debug("Audio playback error: %s", exc)
+            return False
+
+    def _speak_piper(self, text: str) -> bool:
+        """Local offline neural speech synthesis via Piper ONNX on CPU."""
+        if not self._piper_model_path or not os.path.isfile(self._piper_model_path) or not self._player_binary:
+            return False
+
+        try:
+            try:
+                from piper_tts import PiperVoice
+            except ImportError:
+                from piper import PiperVoice  # type: ignore[no-redef]
+        except ImportError:
+            return False
+
+        if self._piper_voice is None:
+            self._piper_voice = PiperVoice.load(self._piper_model_path, use_cuda=False)
+
+        words_per_second = max(1, self.speed) / 60
+        timeout = max(15.0, len(text.split()) / words_per_second * 2 + 5)
+        fd, wav_path = tempfile.mkstemp(prefix="kestrel_piper_", suffix=".wav")
+        os.close(fd)
+        try:
+            with wave.open(wav_path, "wb") as wf:
+                self._piper_voice.synthesize_wav(text, wf)
+            if not os.path.exists(wav_path) or os.path.getsize(wav_path) == 0:
+                return False
+            return self._play_audio_file(wav_path, timeout)
+        except Exception as exc:
+            logger.debug("Piper TTS error: %s", exc)
+            return False
+        finally:
+            try:
+                os.remove(wav_path)
+            except OSError:
+                pass
+
     def _speak_espeak(self, text: str) -> bool:
         """Local offline fallback speech synthesis via espeak-ng."""
         if not self._espeak_binary:
@@ -204,31 +289,7 @@ class TTSFeedback:
                 )
                 if synth.returncode != 0 or not os.path.exists(wav_path) or os.path.getsize(wav_path) == 0:
                     return False
-
-                play_cmd = [self._player_binary]
-                if "mpv" in self._player_binary:
-                    play_cmd.extend(["--no-video", "--really-quiet"])
-                play_cmd.append(wav_path)
-
-                with self._lock:
-                    process = subprocess.Popen(
-                        play_cmd,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    self._current_process = process
-
-                process.wait(timeout=timeout)
-                return process.returncode == 0
-            except subprocess.TimeoutExpired:
-                logger.warning("espeak playback timed out; terminating.")
-                try:
-                    if self._current_process is not None and self._current_process.poll() is None:
-                        self._current_process.kill()
-                        self._current_process.wait()
-                except Exception:
-                    pass
-                return False
+                return self._play_audio_file(wav_path, timeout)
             except Exception as exc:
                 logger.debug("espeak execution error: %s", exc)
                 return False
@@ -284,7 +345,7 @@ class TTSFeedback:
             tag in self.voice.lower() for tag in ("neural", "aria", "ava", "jenny")
         )
 
-        if not is_neural and not self._espeak_binary:
+        if not is_neural and not self._espeak_binary and not self._piper_model_path:
             logger.warning("No TTS engine available on system.")
             return False
 
@@ -303,6 +364,12 @@ class TTSFeedback:
                     played = self._speak_neural(spoken_text)
                 except Exception as exc:
                     logger.debug("Neural TTS error: %s", exc)
+
+            if not played and self._piper_model_path and self._player_binary:
+                try:
+                    played = self._speak_piper(spoken_text)
+                except Exception as exc:
+                    logger.debug("Piper TTS error: %s", exc)
 
             if not played and self._espeak_binary:
                 try:

@@ -6,7 +6,7 @@ Kestrel Desk listens for voice commands (default wake word: `"alexa"`) even whil
 
 ## Why Zero-LLM?
 
-- **0 MB GPU VRAM / Offline by Default:** Powered by offline Vosk + Whisper STT, deterministic NLU, TF-IDF matching, and offline `espeak-ng` TTS (`en-us+f3`). No API keys required. *(Optional online `edge-tts` neural voice and read-only DuckDuckGo lookups are opt-in/explicit.)*
+- **0 MB GPU VRAM / Offline by Default:** Powered by offline Vosk + Whisper STT, deterministic NLU, TF-IDF matching, and offline Piper neural TTS (`en_US-amy-medium`, with `espeak-ng` fallback). No API keys required. *(Optional online `edge-tts` and read-only DuckDuckGo lookups are opt-in/explicit.)*
 - **Lockscreen Persistent:** Keeps receiving microphone audio and controlling MPRIS media/system state while `KScreenLocker` is active.
 - **3-Tier Screen Vision:** Locates UI targets via KWin geometry → AT-SPI2 accessibility tree → Tesseract OCR, guiding you with a click-through 60 FPS pointer ray.
 - **Read-Back Safety Gates:** UI clicks, tab/window closes, radio toggles, and Google Meet joins require explicit spoken or CLI confirmation before executing.
@@ -115,7 +115,7 @@ System audio uses `wpctl`, Wi-Fi uses `nmcli`, Bluetooth uses `bluetoothctl`, an
 Install system packages for audio, speech, OCR, and accessibility (package names vary slightly by distro):
 - `espeak-ng`, `mpv`, `tesseract`, `wireplumber` (`wpctl`), `networkmanager` (`nmcli`), `bluez` (`bluetoothctl`), `wl-clipboard` (`wl-paste`), and `at-spi2-core` / `gobject-introspection` (for `PyGObject`).
 
-Clone the repo and run `./setup.sh` — it creates `.venv`, installs `requirements.txt`, downloads the offline Vosk model, and lets you choose your own wake word (defaulting to `alexa`):
+Clone the repo and run `./setup.sh` — it creates `.venv`, installs `requirements.txt`, downloads the offline Vosk + Piper voice models, and lets you choose your own wake word (defaulting to `alexa`):
 ```bash
 git clone https://github.com/SPY-Github22/kestrel-desk.git
 cd kestrel-desk
