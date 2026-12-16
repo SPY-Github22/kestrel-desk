@@ -1,12 +1,12 @@
-# Kestrel Desk (Mini Alexa Lockscreen)
+# Kestrel Desk
 
 **Zero-LLM, CPU-first voice & screen assistant for KDE Plasma Wayland (+ Android).**
 
-Kestrel Desk listens for voice commands even while your screen is locked (`KScreenLocker`), controls Spotify, PipeWire audio, NetworkManager Wi-Fi, BlueZ Bluetooth, and Chrome tabs, points at UI elements with a 60 FPS Wayland ray, and pairs with an Android companion app—without loading a single LLM into GPU VRAM.
+Kestrel Desk listens for voice commands (default wake word: `"alexa"`) even while your screen is locked (`KScreenLocker`), controls Spotify, PipeWire audio, NetworkManager Wi-Fi, BlueZ Bluetooth, and Chrome tabs, points at UI elements with a 60 FPS Wayland ray, and pairs with an Android companion app—without loading a single LLM into GPU VRAM.
 
 ## Why Zero-LLM?
 
-- **0 MB GPU VRAM / 100% Local:** Powered by offline Vosk + Whisper STT, deterministic NLU, TF-IDF matching, and `espeak-ng` TTS. No API keys, no cloud latency, no hallucinations.
+- **0 MB GPU VRAM / Offline by Default:** Powered by offline Vosk + Whisper STT, deterministic NLU, TF-IDF matching, and offline `espeak-ng` TTS (`en-us+f3`). No API keys required. *(Optional online `edge-tts` neural voice and read-only DuckDuckGo lookups are opt-in/explicit.)*
 - **Lockscreen Persistent:** Keeps receiving microphone audio and controlling MPRIS media/system state while `KScreenLocker` is active.
 - **3-Tier Screen Vision:** Locates UI targets via KWin geometry → AT-SPI2 accessibility tree → Tesseract OCR, guiding you with a click-through 60 FPS pointer ray.
 - **Read-Back Safety Gates:** UI clicks, tab/window closes, radio toggles, and Google Meet joins require explicit spoken or CLI confirmation before executing.
@@ -89,7 +89,9 @@ Alexa reads back a target before acting on requests such as “click it”, “o
 
 ### Owner-only voice commands
 
-Save the [WeSpeaker ResNet34 ONNX model](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34/blob/main/voxceleb_resnet34.onnx) as `models/speaker_embed.onnx`. Its SHA-256 is `9fea6516d7ad6bf0a76c7689f5a49b65d330fad6dde96c91bb4435ffbfe056a1`. The speaker feature uses `onnxruntime`, `numpy`, `scipy`, and `sounddevice` from the Alexa virtual environment.
+> **Lockscreen Security Notice:** By default, **anyone near your locked laptop can speak commands** because owner-only voice verification is off until you enroll a voiceprint and enable the lock.
+
+Save the [WeSpeaker ResNet34 ONNX model](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34/blob/main/voxceleb_resnet34.onnx) as `models/speaker_embed.onnx`. Its SHA-256 is `9fea6516d7ad6bf0a76c7689f5a49b65d330fad6dde96c91bb4435ffbfe056a1`. The speaker feature uses `onnxruntime`, `numpy`, `scipy`, and `sounddevice` from the virtual environment.
 
 Run enrollment yourself from a terminal and read the five displayed phrases in your normal voice.
 
@@ -109,10 +111,31 @@ System audio uses `wpctl`, Wi-Fi uses `nmcli`, Bluetooth uses `bluetoothctl`, an
 
 ## Quick Start
 
-### 1. Run Directly in Terminal
+### 1. Install System & Python Dependencies
+Install system packages for audio, speech, OCR, and accessibility (package names vary slightly by distro):
+- `espeak-ng`, `mpv`, `tesseract`, `wireplumber` (`wpctl`), `networkmanager` (`nmcli`), `bluez` (`bluetoothctl`), `wl-clipboard` (`wl-paste`), and `at-spi2-core` / `gobject-introspection` (for `PyGObject`).
+
+Clone the repo, create `.venv`, and install Python dependencies:
 ```bash
 git clone https://github.com/SPY-Github22/kestrel-desk.git
 cd kestrel-desk
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+### 2. Download the Offline Vosk Wake Model
+Wake-word detection requires `models/vosk-model-small-en-us-0.15/` (without it, wake-word listening is disabled):
+```bash
+mkdir -p models
+curl -L -o models/vosk-model-small-en-us-0.15.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+unzip models/vosk-model-small-en-us-0.15.zip -d models/
+rm models/vosk-model-small-en-us-0.15.zip
+```
+
+*(Optional)* To opt into Microsoft Edge neural TTS (`en-US-AriaNeural`), install `edge-tts` in `.venv` and add `"use_neural_tts": true` to `config.json` (copy from `config.example.json`).
+
+### 3. Run Directly in Terminal
+```bash
 ./start.sh
 ```
 

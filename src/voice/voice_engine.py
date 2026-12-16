@@ -69,12 +69,12 @@ class TTSFeedback:
 
     def __init__(
         self,
-        voice: str = "en-US-AriaNeural",
+        voice: str = "en-us+f3",
         speed: int = 160,
         pitch: int = 55,
         tts_binary: Optional[str] = None,
         cache_dir: Optional[str] = None,
-        use_neural: bool = True,
+        use_neural: bool = False,
     ) -> None:
         """Initialize TTS synthesizer settings."""
         self.voice = voice

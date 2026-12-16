@@ -243,7 +243,7 @@ def test_voice_engine_play_chime(tmp_path):
 def test_tts_neural_cached_playback(tmp_path):
     """Verify neural TTS uses cached audio when present and plays via player binary."""
     cache_dir = str(tmp_path / "tts_cache")
-    tts = TTSFeedback(voice="en-US-AriaNeural", cache_dir=cache_dir)
+    tts = TTSFeedback(voice="en-US-AriaNeural", cache_dir=cache_dir, use_neural=True)
     tts._player_binary = "/usr/bin/mpv"
 
     # Pre-create cached file
@@ -270,7 +270,7 @@ def test_tts_neural_cached_playback(tmp_path):
 def test_tts_neural_fallback_on_error(tmp_path):
     """Verify fallback to espeak occurs if neural synthesis fails."""
     cache_dir = str(tmp_path / "tts_cache")
-    tts = TTSFeedback(voice="en-US-AriaNeural", cache_dir=cache_dir, tts_binary="/usr/bin/espeak-ng")
+    tts = TTSFeedback(voice="en-US-AriaNeural", cache_dir=cache_dir, tts_binary="/usr/bin/espeak-ng", use_neural=True)
     tts._player_binary = None
 
     # Mock _speak_neural raising an exception
@@ -373,7 +373,7 @@ def test_default_model_and_chime_paths_point_to_repo_root():
 
 
 def test_neural_female_voice_falls_back_to_female_espeak():
-    tts = TTSFeedback(voice="en-US-AriaNeural", speed=160, pitch=55, tts_binary="/usr/bin/espeak-ng")
+    tts = TTSFeedback(voice="en-US-AriaNeural", speed=160, pitch=55, tts_binary="/usr/bin/espeak-ng", use_neural=True)
     tts._player_binary = None
     with patch("subprocess.Popen") as mock_popen:
         mock_proc = MagicMock()
@@ -387,3 +387,13 @@ def test_neural_female_voice_falls_back_to_female_espeak():
             stdout=-3,
             stderr=-3,
         )
+
+
+def test_tts_defaults_to_offline_espeak():
+    tts = TTSFeedback(tts_binary="/usr/bin/espeak-ng")
+    assert tts.use_neural is False
+    assert tts.voice == "en-us+f3"
+    with patch.object(tts, "_speak_neural") as cloud, patch.object(tts, "_speak_espeak", return_value=True) as local:
+        assert tts.speak("Offline default", non_blocking=False) is True
+        cloud.assert_not_called()
+        local.assert_called_once_with("Offline default")

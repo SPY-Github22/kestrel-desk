@@ -1,8 +1,21 @@
-# Core voice detection dependencies (will be installed in upcoming milestones)
-# openwakeword
-# vosk
-# sounddevice
-# numpy
+# Core runtime dependencies
+numpy>=1.26.0
+scipy>=1.11.0
+sounddevice>=0.4.6
+vosk>=0.3.45
+faster-whisper>=1.0.0
+PyQt6>=6.6.0
+requests>=2.31.0
+dbus-python>=1.3.2
+PyGObject>=3.46.0
+pytesseract>=0.3.10
+Pillow>=10.0.0
+
+# Optional integrations (uncomment if needed)
+# edge-tts>=6.1.0        # Opt-in online neural TTS (disabled by default; enable via config.json)
+# onnxruntime>=1.17.0    # Owner-only speaker verification (WeSpeaker ResNet34)
+# shazamio>=0.6.0        # Song recognition ("what song is this")
+# spotipy>=2.23.0        # Spotify Web API search
 
 # Testing
 pytest>=8.0.0

@@ -148,10 +148,16 @@ class MiniAlexaDaemon:
         self.memory = memory_store or MemoryStore()
         self.reminders = ReminderManager(self.memory, self._on_reminder_due)
         disk_high_pct = 98
+        use_neural_tts = False
+        tts_voice = "en-us+f3"
         cfg_path = Path(_PROJECT_ROOT) / "config.json"
         if cfg_path.is_file():
             try:
-                disk_high_pct = int(json.loads(cfg_path.read_text(encoding="utf-8")).get("telemetry_disk_high_pct", 98))
+                cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                disk_high_pct = int(cfg_data.get("telemetry_disk_high_pct", 98))
+                use_neural_tts = bool(cfg_data.get("use_neural_tts", False))
+                default_voice = "en-US-AriaNeural" if use_neural_tts else "en-us+f3"
+                tts_voice = str(cfg_data.get("tts_voice", default_voice))
             except Exception:
                 pass
         self.telemetry = telemetry_monitor or SystemTelemetryMonitor(
@@ -163,7 +169,7 @@ class MiniAlexaDaemon:
         self.command_router = CommandRouter(
             LinuxPlatformAdapter(self._dispatch_linux_intent), self.memory, self.parser, self.context, self.web_search,
         )
-        self.tts = tts or TTSFeedback()
+        self.tts = tts or TTSFeedback(voice=tts_voice, use_neural=use_neural_tts)
         self.widget = widget
         self.tray = tray_icon
         self.enable_tts = enable_tts
