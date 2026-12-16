@@ -75,7 +75,9 @@ def test_tray_icon_menu_and_states(qapp, tmp_path):
         on_quit=lambda: None,
     )
 
-    assert tray.toolTip() == "Mini Alexa - Ready (Say 'Alexa')"
+    assert tray.toolTip() == "Kestrel Desk - Ready (Say 'Hey Kestrel')"
+    tray.set_wake_word("alexa")
+    assert tray.toolTip() == "Kestrel Desk - Ready (Say 'Alexa')"
 
     # Test state updates
     tray.update_state(CircleState.LISTENING)

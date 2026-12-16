@@ -123,10 +123,12 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
         on_toggle_overlay: Optional[Callable[[], None]] = None,
         on_open_spotify: Optional[Callable[[], None]] = None,
         on_quit: Optional[Callable[[], None]] = None,
+        wake_word: str = "hey kestrel",
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
         self.icon_path = icon_path
+        self._wake_label = self._format_wake_label(wake_word)
         if muted_icon_path:
             self.muted_icon_path = muted_icon_path
         else:
@@ -141,28 +143,41 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
 
         if os.path.exists(icon_path):
             self.setIcon(QIcon(icon_path))
-        self.setToolTip("Mini Alexa - Ready (Say 'Alexa')")
+        self.setToolTip(f"Kestrel Desk - Ready (Say '{self._wake_label}')")
 
         self._build_menu()
         self.activated.connect(self._on_tray_activated)
+
+    @staticmethod
+    def _format_wake_label(wake_word: str) -> str:
+        words = (wake_word or "hey kestrel").strip().split()
+        return " ".join(w.capitalize() for w in words) or "Hey Kestrel"
+
+    def set_wake_word(self, wake_word: str) -> None:
+        """Update displayed wake word across tray tooltip and menu items."""
+        self._wake_label = self._format_wake_label(wake_word)
+        self.action_toggle_wake.setText(f"Wake Word Detection ('{self._wake_label}')")
+        if self._wake_word_enabled:
+            self.action_state.setText(f"Status: Ready (Say '{self._wake_label}')")
+            self.setToolTip(f"Kestrel Desk - Ready (Say '{self._wake_label}')")
 
     def _build_menu(self) -> None:
         """Create the context menu accessible by right-clicking the top panel icon."""
         menu = QMenu()
 
         # Title / header item
-        self.action_title = QAction("Mini Alexa Voice Assistant", menu)
+        self.action_title = QAction("Kestrel Desk Voice Assistant", menu)
         self.action_title.setEnabled(False)
         menu.addAction(self.action_title)
 
-        self.action_state = QAction("Status: Ready (Say 'Alexa')", menu)
+        self.action_state = QAction(f"Status: Ready (Say '{self._wake_label}')", menu)
         self.action_state.setEnabled(False)
         menu.addAction(self.action_state)
 
         menu.addSeparator()
 
         # Wake Word Detection ON/OFF Checkable Action
-        self.action_toggle_wake = QAction("Wake Word Detection ('Alexa')", menu)
+        self.action_toggle_wake = QAction(f"Wake Word Detection ('{self._wake_label}')", menu)
         self.action_toggle_wake.setCheckable(True)
         self.action_toggle_wake.setChecked(True)
         self.action_toggle_wake.triggered.connect(self._handle_menu_wake_toggle)
@@ -182,7 +197,7 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
 
         menu.addSeparator()
 
-        action_quit = QAction("Exit Mini Alexa", menu)
+        action_quit = QAction("Exit Kestrel Desk", menu)
         if self._on_quit:
             action_quit.triggered.connect(self._on_quit)
         menu.addAction(action_quit)
@@ -212,31 +227,31 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
         if enabled:
             if self.icon_path and os.path.exists(self.icon_path):
                 self.setIcon(QIcon(self.icon_path))
-            self.action_state.setText("Status: Ready (Say 'Alexa')")
-            self.setToolTip("Mini Alexa - Ready (Say 'Alexa')")
+            self.action_state.setText(f"Status: Ready (Say '{self._wake_label}')")
+            self.setToolTip(f"Kestrel Desk - Ready (Say '{self._wake_label}')")
         else:
             muted_icon = self.muted_icon_path if (self.muted_icon_path and os.path.exists(self.muted_icon_path)) else self.icon_path
             if muted_icon and os.path.exists(muted_icon):
                 self.setIcon(QIcon(muted_icon))
             self.action_state.setText("Status: Paused (Wake Word OFF)")
-            self.setToolTip("Mini Alexa - Paused (Click icon to enable 'Alexa')")
+            self.setToolTip(f"Kestrel Desk - Paused (Click icon to enable '{self._wake_label}')")
 
     def update_state(self, state: CircleState) -> None:
         """Update the tooltip and status item according to voice engine state."""
         if not self._wake_word_enabled:
             self.action_state.setText("Status: Paused (Wake Word OFF)")
-            self.setToolTip("Mini Alexa - Paused (Click to Resume)")
+            self.setToolTip("Kestrel Desk - Paused (Click to Resume)")
             return
 
         state_names = {
-            CircleState.IDLE: "Ready (Say 'Alexa')",
+            CircleState.IDLE: f"Ready (Say '{self._wake_label}')",
             CircleState.LISTENING: "Listening...",
             CircleState.PROCESSING: "Processing command...",
             CircleState.RESPONDING: "Responding...",
         }
         status_text = state_names.get(state, "Active")
         self.action_state.setText(f"Status: {status_text}")
-        self.setToolTip(f"Mini Alexa - {status_text}")
+        self.setToolTip(f"Kestrel Desk - {status_text}")
 
     def show_message(self, title: str, message: str, msec: int = 4000) -> None:
         """Display a system notification balloon from the top panel tray icon."""

@@ -2237,6 +2237,7 @@ def main() -> None:
         enable_tts=not args.no_tts,
     )
     if tray:
+        tray.set_wake_word(daemon.wake_word)
         tray._on_toggle_wake_word = daemon.set_wake_word_enabled
         tray._on_open_spotify = lambda: daemon.spotify.ensure_running()
 
