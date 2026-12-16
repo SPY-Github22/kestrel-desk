@@ -111,30 +111,25 @@ System audio uses `wpctl`, Wi-Fi uses `nmcli`, Bluetooth uses `bluetoothctl`, an
 
 ## Quick Start
 
-### 1. Install System & Python Dependencies
+### 1. Guided Setup (Recommended)
 Install system packages for audio, speech, OCR, and accessibility (package names vary slightly by distro):
 - `espeak-ng`, `mpv`, `tesseract`, `wireplumber` (`wpctl`), `networkmanager` (`nmcli`), `bluez` (`bluetoothctl`), `wl-clipboard` (`wl-paste`), and `at-spi2-core` / `gobject-introspection` (for `PyGObject`).
 
-Clone the repo, create `.venv`, and install Python dependencies:
+Clone the repo and run `./setup.sh` — it creates `.venv`, installs `requirements.txt`, downloads the offline Vosk model, and lets you choose your own wake word (defaulting to `alexa`):
 ```bash
 git clone https://github.com/SPY-Github22/kestrel-desk.git
 cd kestrel-desk
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+./setup.sh
 ```
 
-### 2. Download the Offline Vosk Wake Model
-Wake-word detection requires `models/vosk-model-small-en-us-0.15/` (without it, wake-word listening is disabled):
+Or pass a custom wake word non-interactively:
 ```bash
-mkdir -p models
-curl -L -o models/vosk-model-small-en-us-0.15.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
-unzip models/vosk-model-small-en-us-0.15.zip -d models/
-rm models/vosk-model-small-en-us-0.15.zip
+./setup.sh --wake-word kestrel
 ```
 
-*(Optional)* To opt into Microsoft Edge neural TTS (`en-US-AriaNeural`), install `edge-tts` in `.venv` and add `"use_neural_tts": true` to `config.json` (copy from `config.example.json`).
+You can change `"wake_word"` anytime in `config.json`. *(Optional)* To opt into Microsoft Edge neural TTS (`en-US-AriaNeural`), install `edge-tts` in `.venv` and set `"use_neural_tts": true` in `config.json`.
 
-### 3. Run Directly in Terminal
+### 2. Run Directly in Terminal
 ```bash
 ./start.sh
 ```
@@ -144,19 +139,19 @@ Optional CLI flags:
 - `--no-tts`: Disable spoken voice responses.
 - `--debug`: Enable verbose diagnostic logging.
 
-### 2. Run as a Systemd Background Service
+### 3. Run as a Systemd Background Service
 To have Kestrel Desk run automatically on login and stay active across lockscreens:
 
 ```bash
 mkdir -p ~/.config/systemd/user
-sed "s|%h/kestrel-desk|$PWD|g" mini-alexa.service > ~/.config/systemd/user/mini-alexa.service
+sed "s|%h/kestrel-desk|$PWD|g" kestrel-desk.service > ~/.config/systemd/user/kestrel-desk.service
 systemctl --user daemon-reload
-systemctl --user enable --now mini-alexa.service
+systemctl --user enable --now kestrel-desk.service
 ```
 
 To check service logs:
 ```bash
-journalctl --user -u mini-alexa.service -f
+journalctl --user -u kestrel-desk.service -f
 ```
 
 ---

@@ -13,13 +13,13 @@ mkdir -p "$HOME/.local/state"
 
 # 1. Prefer managing via systemd user service if available
 if command -v systemctl >/dev/null 2>&1; then
-    if systemctl --user is-active --quiet mini-alexa.service; then
-        systemctl --user stop mini-alexa.service
-        notify-send -i "$ICON" "Mini Alexa" "Mini Alexa deactivated."
+    if systemctl --user is-active --quiet kestrel-desk.service; then
+        systemctl --user stop kestrel-desk.service
+        notify-send -i "$ICON" "Kestrel Desk" "Kestrel Desk deactivated."
         exit 0
-    elif [ -f "$HOME/.config/systemd/user/mini-alexa.service" ]; then
-        systemctl --user start mini-alexa.service
-        notify-send -i "$ICON" "Mini Alexa" "Mini Alexa active! Say 'Alexa' anytime."
+    elif [ -f "$HOME/.config/systemd/user/kestrel-desk.service" ]; then
+        systemctl --user start kestrel-desk.service
+        notify-send -i "$ICON" "Kestrel Desk" "Kestrel Desk active!"
         exit 0
     fi
 fi

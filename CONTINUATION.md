@@ -26,7 +26,7 @@
 
 ## Release verification
 
-Run targeted tests after each slice, then check documentation links, byte-compile source and scripts, and run the full suite. Restart and check `mini-alexa.service` when the desktop session bus is accessible. Use mocked radio mutations and clipboard payloads for automated verification.
+Run targeted tests after each slice, then check documentation links, byte-compile source and scripts, and run the full suite. Restart and check `kestrel-desk.service` when the desktop session bus is accessible. Use mocked radio mutations and clipboard payloads for automated verification.
 
 | Area | Integration checks |
 | --- | --- |

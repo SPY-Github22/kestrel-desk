@@ -1226,3 +1226,9 @@ def test_meet_macro_reorders_after_and_preserves_combined_media_control(parser):
 ])
 def test_speaker_lock_and_wake_pause_commands(parser, phrase, intent):
     assert parser.parse(phrase).intent == intent
+
+
+def test_custom_wake_word_is_stripped_in_parse_and_chain():
+    custom = IntentParser(wake_word="kestrel")
+    assert custom.parse("Hey kestrel, system volume").intent == IntentType.SYSTEM_VOLUME
+    assert custom.split_chained_commands("kestrel, pause, and mute") == ["pause", "mute"]

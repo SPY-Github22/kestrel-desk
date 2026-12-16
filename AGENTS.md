@@ -8,7 +8,7 @@ Zero local LLMs; deterministic NLU + AT-SPI2/KWin/OCR vision + KDE D-Bus.
 | Area | Entry / Contract | Purpose |
 | :--- | :--- | :--- |
 | System contract | [CONTEXT.md](./CONTEXT.md) | Runtime inputs, Wayland/D-Bus invariants, global check |
-| Daemon host | [src/daemon.py](./src/daemon.py) | Main service (`mini-alexa.service`) & confirmation/clarification gates |
+| Daemon host | [src/daemon.py](./src/daemon.py) | Main service (`kestrel-desk.service`) & confirmation/clarification gates |
 | CLI client | [src/cli.py](./src/cli.py) | Terminal IPC client (`~/.local/bin/alexa`) & offline fallback |
 | Core NLU & IPC | [src/core/CONTEXT.md](./src/core/CONTEXT.md) | Intent parser, TF-IDF matcher, 90s context, SQLite routines, IPC |
 | Voice pipeline | [src/voice/CONTEXT.md](./src/voice/CONTEXT.md) | Mic watchdog, Vosk wake (`"alexa"`), Whisper STT, TTS, Shazam |
@@ -27,4 +27,4 @@ Zero local LLMs; deterministic NLU + AT-SPI2/KWin/OCR vision + KDE D-Bus.
 - Links: `.venv/bin/python -I _tools/check_links.py`
 - Compile: `.venv/bin/python -m py_compile src/*.py src/*/*.py scripts/*.py`
 - Full suite: `.venv/bin/pytest -q`
-- Service: `systemctl --user restart mini-alexa.service`
+- Service: `systemctl --user restart kestrel-desk.service`

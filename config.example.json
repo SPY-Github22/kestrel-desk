@@ -1,4 +1,6 @@
 {
+  "wake_word": "alexa",
+  "use_neural_tts": false,
   "spotify_client_id": "",
   "spotify_client_secret": "",
   "my_playlists": {

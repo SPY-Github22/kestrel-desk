@@ -1,5 +1,5 @@
 [Unit]
-Description=Mini Alexa Lockscreen Voice Service
+Description=Kestrel Desk Voice Service
 After=pipewire.service sound.target graphical-session.target
 PartOf=graphical-session.target
 

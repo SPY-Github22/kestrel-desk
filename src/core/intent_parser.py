@@ -387,8 +387,14 @@ _NETWORK_CONNECT_RE = re.compile(
 class IntentParser:
     """Parses spoken natural language commands into structured audio/desktop actions."""
 
-    def __init__(self, extra_app_names: Sequence[str] = ()) -> None:
+    def __init__(self, extra_app_names: Sequence[str] = (), wake_word: str = "alexa") -> None:
         self.extra_app_names = tuple(extra_app_names)
+        self.wake_word = (wake_word or "alexa").strip().lower() or "alexa"
+        self._custom_wake_prefix_re = (
+            re.compile(rf"^(?:(?:hey|hi|ok|okay)\s+)?{re.escape(self.wake_word)}(?:\s+|$)", re.IGNORECASE)
+            if self.wake_word != "alexa"
+            else None
+        )
         self._phrase_matcher = PhraseMatcher()
 
     # Leading prefixes to strip (wake words, pleasantries, conversational filler, acoustic artifacts)
@@ -421,6 +427,8 @@ class IntentParser:
         # Repeatedly strip leading prefixes
         while True:
             stripped = self.STRIP_PREFIXES_REGEX.sub("", cleaned).strip()
+            if self._custom_wake_prefix_re is not None:
+                stripped = self._custom_wake_prefix_re.sub("", stripped).strip()
             if stripped == cleaned:
                 break
             cleaned = stripped
@@ -461,9 +469,10 @@ class IntentParser:
         if parse_confirmation_reply(text) is not None:
             return [text]
 
-        # Strip leading wake word ("Alexa, ...") so a comma after Alexa isn't treated as a separate clause
+        # Strip leading wake word ("Alexa, ..." or custom wake word) so a comma isn't treated as a clause
+        wake_alt = f"{re.escape(self.wake_word)}|" if self.wake_word != "alexa" else ""
         work = re.sub(
-            r"^(?:(?:hey|hi|ok|okay)\s+)?(?:alexa|आलेक्सा|एलेक्सा|अलेक्सा)[\s,]+",
+            rf"^(?:(?:hey|hi|ok|okay)\s+)?(?:{wake_alt}alexa|आलेक्सा|एलेक्सा|अलेक्सा)[\s,]+",
             "",
             text,
             flags=re.IGNORECASE,

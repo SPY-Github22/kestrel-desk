@@ -2,7 +2,7 @@
 
 ## Scope & Inputs
 
-- **Runtime Entry:** `mini-alexa.service` executes `.venv/bin/python src/daemon.py`.
+- **Runtime Entry:** `kestrel-desk.service` executes `.venv/bin/python src/daemon.py`.
 - **CLI Entry:** `~/.local/bin/alexa` executes `.venv/bin/python -m src.cli "$@"`.
 - **Config File:** [config.json](./config.json) (gitignored) / [config.example.json](./config.example.json).
 - **Audio & Wake Model:** [models/vosk-model-small-en-us-0.15/](./models/vosk-model-small-en-us-0.15/) + [assets/wake_chime.wav](./assets/wake_chime.wav).

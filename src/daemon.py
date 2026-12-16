@@ -150,6 +150,7 @@ class MiniAlexaDaemon:
         disk_high_pct = 98
         use_neural_tts = False
         tts_voice = "en-us+f3"
+        wake_word = "alexa"
         cfg_path = Path(_PROJECT_ROOT) / "config.json"
         if cfg_path.is_file():
             try:
@@ -158,14 +159,19 @@ class MiniAlexaDaemon:
                 use_neural_tts = bool(cfg_data.get("use_neural_tts", False))
                 default_voice = "en-US-AriaNeural" if use_neural_tts else "en-us+f3"
                 tts_voice = str(cfg_data.get("tts_voice", default_voice))
+                wake_word = str(cfg_data.get("wake_word", "alexa")).strip().lower() or "alexa"
             except Exception:
                 pass
+        self.wake_word = wake_word
         self.telemetry = telemetry_monitor or SystemTelemetryMonitor(
             on_alert=self._on_telemetry_alert,
             disk_high_pct=disk_high_pct,
         )
         self.web_search = web_search or WebSearchClient()
-        self.parser = intent_parser or IntentParser(extra_app_names=self.system.list_known_app_names())
+        self.parser = intent_parser or IntentParser(
+            extra_app_names=self.system.list_known_app_names(),
+            wake_word=wake_word,
+        )
         self.command_router = CommandRouter(
             LinuxPlatformAdapter(self._dispatch_linux_intent), self.memory, self.parser, self.context, self.web_search,
         )
@@ -211,9 +217,11 @@ class MiniAlexaDaemon:
         kwargs = {}
         if model_path:
             kwargs["model_path"] = model_path
+        wake_phrases = [self.wake_word] if " " in self.wake_word else [self.wake_word, f"hey {self.wake_word}"]
 
         self.voice_engine = VoiceEngine(
             tts_feedback=self.tts,
+            wake_phrases=wake_phrases,
             on_wake_detected=self.on_wake_detected,
             on_authorized_command=self.on_command_captured,
             on_listening_timeout=self.on_listening_timeout,
