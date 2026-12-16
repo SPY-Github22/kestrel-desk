@@ -24,13 +24,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$WAKE_WORD" ]]; then
-    echo "Note: Wake word must be a correctly spelled English word (e.g., alexa, kestrel, jarvis)."
-    read -r -p "Choose your wake word [alexa]: " INPUT_WAKE || true
-    WAKE_WORD="${INPUT_WAKE:-alexa}"
+    echo "Note: Wake word must be a correctly spelled English word (e.g., hey kestrel, kestrel, jarvis, alexa)."
+    read -r -p "Choose your wake word [hey kestrel]: " INPUT_WAKE || true
+    WAKE_WORD="${INPUT_WAKE:-hey kestrel}"
 fi
 
 # Normalize whitespace and lowercase
-WAKE_WORD="$(python3 -c 'import sys; print(" ".join(sys.argv[1].strip().lower().split()) or "alexa")' "$WAKE_WORD")"
+WAKE_WORD="$(python3 -c 'import sys; print(" ".join(sys.argv[1].strip().lower().split()) or "hey kestrel")' "$WAKE_WORD")"
 echo "Using wake word: \"$WAKE_WORD\""
 
 # 1. Create virtual environment and install dependencies

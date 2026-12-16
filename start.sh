@@ -6,9 +6,9 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 cd "$DIR"
 export PYTHONPATH="$DIR:${PYTHONPATH:-}"
 
-WAKE_WORD="alexa"
+WAKE_WORD="hey kestrel"
 if [ -f "$DIR/config.json" ] && [ -x "$DIR/.venv/bin/python" ]; then
-    WAKE_WORD="$("$DIR/.venv/bin/python" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("wake_word", "alexa"))' "$DIR/config.json" 2>/dev/null || echo "alexa")"
+    WAKE_WORD="$("$DIR/.venv/bin/python" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("wake_word", "hey kestrel"))' "$DIR/config.json" 2>/dev/null || echo "hey kestrel")"
 fi
 
 echo "=== Starting Kestrel Desk ==="

@@ -150,7 +150,7 @@ class MiniAlexaDaemon:
         disk_high_pct = 98
         use_neural_tts = False
         tts_voice = "en-us+f3"
-        wake_word = "alexa"
+        wake_word = "hey kestrel"
         cfg_path = Path(_PROJECT_ROOT) / "config.json"
         if cfg_path.is_file():
             try:
@@ -159,7 +159,7 @@ class MiniAlexaDaemon:
                 use_neural_tts = bool(cfg_data.get("use_neural_tts", False))
                 default_voice = "en-US-AriaNeural" if use_neural_tts else "en-us+f3"
                 tts_voice = str(cfg_data.get("tts_voice", default_voice))
-                wake_word = str(cfg_data.get("wake_word", "alexa")).strip().lower() or "alexa"
+                wake_word = str(cfg_data.get("wake_word", "hey kestrel")).strip().lower() or "hey kestrel"
             except Exception:
                 pass
         self.wake_word = wake_word

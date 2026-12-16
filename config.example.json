@@ -1,5 +1,5 @@
 {
-  "wake_word": "alexa",
+  "wake_word": "hey kestrel",
   "use_neural_tts": false,
   "spotify_client_id": "",
   "spotify_client_secret": "",

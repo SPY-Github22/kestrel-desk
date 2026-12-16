@@ -67,9 +67,9 @@ def test_voice_engine_wake_detection():
     wake_called = []
     engine.on_wake_detected = lambda: wake_called.append(True)
 
-    # Simulate wake word "alexa" returned in Result()
+    # Simulate default wake word "hey kestrel" returned in Result()
     mock_wake_rec.AcceptWaveform.return_value = True
-    mock_wake_rec.Result.return_value = json.dumps({"text": "alexa"})
+    mock_wake_rec.Result.return_value = json.dumps({"text": "hey kestrel"})
 
     speech_chunk = b"\x50\x05" * 1600  # realistic speech amplitude
     res = engine.process_audio_chunk(speech_chunk)
@@ -89,7 +89,7 @@ def test_voice_engine_wake_detection_partial():
     engine.on_wake_detected = lambda: wake_called.append(True)
 
     mock_wake_rec.AcceptWaveform.return_value = False
-    mock_wake_rec.PartialResult.return_value = json.dumps({"partial": "alexa"})
+    mock_wake_rec.PartialResult.return_value = json.dumps({"partial": "hey kestrel"})
 
     speech_chunk = b"\x50\x00" * 1600  # amplitude 80
 
@@ -110,7 +110,7 @@ def test_voice_engine_wake_detection_partial_multi_streak():
     engine.on_wake_detected = lambda: wake_called.append(True)
 
     mock_wake_rec.AcceptWaveform.return_value = False
-    mock_wake_rec.PartialResult.return_value = json.dumps({"partial": "alexa"})
+    mock_wake_rec.PartialResult.return_value = json.dumps({"partial": "hey kestrel"})
 
     speech_chunk = b"\x50\x00" * 1600
 
@@ -135,16 +135,20 @@ def test_voice_engine_rejects_distractors():
     assert engine._is_wake_phrase("next") is False
     assert engine._is_wake_phrase("check") is False
     # Multiple unknown noise tokens or long conversational sentences must be rejected
-    assert engine._is_wake_phrase("[unk] [unk] alexa") is False
-    assert engine._is_wake_phrase("[unk] [unk] hey alexa") is False
-    assert engine._is_wake_phrase("so i said alexa to him") is False
-    assert engine._is_wake_phrase("and then alexa [unk]") is False
+    assert engine._is_wake_phrase("[unk] [unk] hey kestrel") is False
+    assert engine._is_wake_phrase("so i said hey kestrel to him") is False
+    assert engine._is_wake_phrase("and then kestrel [unk]") is False
     # True wake phrases and natural single breath/onset tokens must pass (medium sensitivity)
-    assert engine._is_wake_phrase("alexa") is True
-    assert engine._is_wake_phrase("hey alexa") is True
-    assert engine._is_wake_phrase("[unk] alexa") is True
-    assert engine._is_wake_phrase("[unk] hey alexa") is True
-    assert engine._is_wake_phrase("alexa [unk]") is True
+    assert engine._is_wake_phrase("hey kestrel") is True
+    assert engine._is_wake_phrase("kestrel") is True
+    assert engine._is_wake_phrase("[unk] hey kestrel") is True
+    assert engine._is_wake_phrase("hey kestrel [unk]") is True
+
+    # Custom wake_phrases=["alexa", "hey alexa"] also works with the same distractor guards
+    alexa_engine = VoiceEngine(model_path="/nonexistent/model", wake_phrases=["alexa", "hey alexa"])
+    assert alexa_engine._is_wake_phrase("[unk] [unk] alexa") is False
+    assert alexa_engine._is_wake_phrase("alexa") is True
+    assert alexa_engine._is_wake_phrase("hey alexa") is True
 
 
 def test_voice_engine_command_capture():

@@ -429,7 +429,7 @@ class VoiceEngine:
         """Initialize Vosk wake recognizer, Whisper multilingual STT, and audio state."""
         self.sample_rate = sample_rate
         self.model_path = model_path
-        self.wake_phrases = wake_phrases or ["alexa", "hey alexa"]
+        self.wake_phrases = wake_phrases or ["hey kestrel", "kestrel"]
         self.command_timeout = command_timeout
         self.silence_timeout = silence_timeout
         self.whisper_model_size = whisper_model_size

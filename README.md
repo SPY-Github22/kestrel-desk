@@ -2,7 +2,7 @@
 
 **Zero-LLM, CPU-first voice & screen assistant for KDE Plasma Wayland (+ Android).**
 
-Kestrel Desk listens for voice commands (default wake word: `"alexa"`) even while your screen is locked (`KScreenLocker`), controls Spotify, PipeWire audio, NetworkManager Wi-Fi, BlueZ Bluetooth, and Chrome tabs, points at UI elements with a 60 FPS Wayland ray, and pairs with an Android companion app—without loading a single LLM into GPU VRAM.
+Kestrel Desk listens for voice commands (default wake word: `"hey kestrel"`, customizable during setup) even while your screen is locked (`KScreenLocker`), controls Spotify, PipeWire audio, NetworkManager Wi-Fi, BlueZ Bluetooth, and Chrome tabs, points at UI elements with a 60 FPS Wayland ray, and pairs with an Android companion app—without loading a single LLM into GPU VRAM.
 
 ## Why Zero-LLM?
 
@@ -115,7 +115,7 @@ System audio uses `wpctl`, Wi-Fi uses `nmcli`, Bluetooth uses `bluetoothctl`, an
 Install system packages for audio, speech, OCR, and accessibility (package names vary slightly by distro):
 - `espeak-ng`, `mpv`, `tesseract`, `wireplumber` (`wpctl`), `networkmanager` (`nmcli`), `bluez` (`bluetoothctl`), `wl-clipboard` (`wl-paste`), and `at-spi2-core` / `gobject-introspection` (for `PyGObject`).
 
-Clone the repo and run `./setup.sh` — it creates `.venv`, installs `requirements.txt`, downloads the offline Vosk + Piper voice models, and lets you choose your own wake word (defaulting to `alexa`):
+Clone the repo and run `./setup.sh` — it creates `.venv`, installs `requirements.txt`, downloads the offline Vosk + Piper voice models, and lets you choose your own wake word (defaulting to `hey kestrel`):
 ```bash
 git clone https://github.com/SPY-Github22/kestrel-desk.git
 cd kestrel-desk
