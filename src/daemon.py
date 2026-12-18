@@ -52,6 +52,13 @@ from src.core.note_formatter import note_command
 from src.core.phrase_matcher import parse_duration_seconds
 from src.core.readback import choice_index, format_choices, format_readback, looks_like_choice
 from src.core.web_targets import assess_url_safety, chrome_url, context_web_url, extract_first_url, peek_url_redirects
+from src.platform_factory import (
+    create_desktop_controller,
+    create_media_controller,
+    create_screen_locator,
+    create_system_controller,
+    get_windows_vision_hooks,
+)
 from src.vision.screen_locator import ScreenLocator, WindowInfo, is_risky_target, window_at_point
 from src.vision.screen_reader import ScreenContextMonitor, ScreenReader, ScreenSnapshot
 from src.ui.screen_pointer_overlay import ScreenPointerOverlay
@@ -123,18 +130,20 @@ class MiniAlexaDaemon:
         model_path: Optional[str] = None,
         enable_tts: bool = True,
     ) -> None:
-        self.spotify = spotify_controller or SpotifyController()
-        self.desktop = desktop_controller or DesktopController()
-        self.screen_locator = screen_locator or ScreenLocator()
+        self.desktop = desktop_controller or create_desktop_controller()
+        self.screen_locator = screen_locator or create_screen_locator()
         self.context = conversation_context or ConversationContext()
         self.lockscreen_monitor = lockscreen_monitor
         atspi = getattr(self.screen_locator, "_atspi_finder", None)
         collect_nodes = getattr(atspi, "_collect_live_nodes", None)
         provider = getattr(self.screen_locator, "_provider", None)
+        win_hooks = get_windows_vision_hooks()
         self.screen_reader = ScreenReader(
             window_lister=self.screen_locator._window_lister,
             atspi_collector=partial(collect_nodes, include_link_urls=True) if collect_nodes else None,
-            cursor_provider=getattr(provider, "get_cursor_pos", None),
+            cursor_provider=win_hooks["cursor_provider"] or getattr(provider, "get_cursor_pos", None),
+            capture_fn=win_hooks["capture_fn"],
+            qr_fn=win_hooks["qr_fn"],
             context_sampler=getattr(provider, "get_screen_context", None),
             desktop_size_provider=getattr(provider, "get_desktop_size", None),
             remember_link=self.context.remember_screen_link,
@@ -143,7 +152,8 @@ class MiniAlexaDaemon:
         self.browser_tabs = BrowserTabController(self.screen_locator, self.desktop)
         self._chain_context = threading.local()
         self.pointer_overlay = pointer_overlay
-        self.system = system_controller or SystemController(screen_locator=self.screen_locator, kwin_provider=provider)
+        self.system = system_controller or create_system_controller(self.screen_locator)
+        self.spotify = spotify_controller or create_media_controller(self.system)
         self.timers = timer_manager or TimerManager(on_timer_expired=self._on_timer_expired)
         self.memory = memory_store or MemoryStore()
         self.reminders = ReminderManager(self.memory, self._on_reminder_due)
@@ -1022,7 +1032,17 @@ class MiniAlexaDaemon:
 
     def _on_reminder_due(self, message: str) -> None:
         speak = self.voice_engine.is_wake_word_enabled and self._notes_session is None
+        if speak:
+            try:
+                self.voice_engine.play_chime()
+            except Exception:
+                pass
         self._notify(message, CircleState.RESPONDING, speak=speak, local_only=True)
+        if self.tray is not None:
+            try:
+                self.tray.show_message("Kestrel Desk Reminder", message, 8000)
+            except Exception:
+                pass
 
     def _execute_terminal_cli(self, cmd_text: str, instance_index: int = 0) -> Tuple[bool, str]:
         """Focus the requested terminal window, verify focus, type CLI command, and press Enter."""

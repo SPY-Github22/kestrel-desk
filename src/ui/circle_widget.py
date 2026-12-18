@@ -7,6 +7,7 @@ animated state pulses (Idle, Listening, Processing, Responding) and playback bad
 from __future__ import annotations
 
 import math
+import sys
 import threading
 from enum import Enum, auto
 from typing import Optional
@@ -90,10 +91,10 @@ class GlowingCircle(QWidget):
             emblem_color = QColor(0, 235, 255)
             ring_width = 3.5
         elif self.state == CircleState.PROCESSING:
-            glow_color = QColor(138, 43, 226, int(180 + 75 * pulse_factor))
-            ring_color = QColor(180, 100, 255)
-            emblem_color = QColor(210, 150, 255)
-            ring_width = 4.0
+            glow_color = QColor(0, 212, 255, int(180 + 75 * pulse_factor))
+            ring_color = QColor(0, 190, 255)
+            emblem_color = QColor(0, 235, 255)
+            ring_width = 3.5
         elif self.state == CircleState.RESPONDING:
             glow_color = QColor(0, 255, 170, int(200 + 55 * pulse_factor))
             ring_color = QColor(0, 230, 140)
@@ -214,6 +215,7 @@ class AlexaLockscreenWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._apply_windows_no_activate()
 
         # Components
         self.circle = GlowingCircle(self, diameter=diameter)
@@ -258,6 +260,19 @@ class AlexaLockscreenWidget(QWidget):
 
         self.center_on_screen()
         self._refresh_visibility()
+
+    def _apply_windows_no_activate(self) -> None:
+        """Ensure Windows never gives keyboard focus or hit-testing to the overlay."""
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+
+            hwnd = int(self.winId())
+            style = ctypes.windll.user32.GetWindowLongW(hwnd, -20)
+            ctypes.windll.user32.SetWindowLongW(hwnd, -20, style | 0x00000020 | 0x00000080 | 0x08000000)
+        except Exception:
+            pass
 
     def center_on_screen(self, *_args) -> None:
         """Track the primary screen and its geometry."""
