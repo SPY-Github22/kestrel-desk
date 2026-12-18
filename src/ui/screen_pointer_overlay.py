@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
 import time
 from enum import Enum, auto
 from typing import List, Optional, Tuple
@@ -144,6 +145,15 @@ class ScreenPointerOverlay(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        if sys.platform == "win32":
+            try:
+                import ctypes
+
+                hwnd = int(self.winId())
+                style = ctypes.windll.user32.GetWindowLongW(hwnd, -20)
+                ctypes.windll.user32.SetWindowLongW(hwnd, -20, style | 0x00000020 | 0x00000080 | 0x08000000)
+            except Exception:
+                pass
 
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._on_tick)

@@ -20,6 +20,7 @@ Zero local LLMs; deterministic NLU + AT-SPI2/KWin/OCR vision + KDE D-Bus.
 | Test suite | [tests/](./tests/) | Subsystem-mirrored unit & integration tests |
 | Link checker | [_tools/check_links.py](./_tools/check_links.py) | Verifies all markdown links across ICM contracts resolve |
 | Android | [android/CONTEXT.md](./android/CONTEXT.md) | Compose, Chaquopy, native voice, permissions, and device checks |
+| Windows | [src/windows/CONTEXT.md](./src/windows/CONTEXT.md) | Win32, pycaw, UIAutomation, SMTC, loopback TCP IPC, and `.exe` packaging |
 | Steps A–C | [CONTINUATION.md](./CONTINUATION.md) | Implementation plan and verification |
 
 ## Verification Gate

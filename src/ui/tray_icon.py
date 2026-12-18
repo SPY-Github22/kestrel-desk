@@ -11,11 +11,16 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
+import sys
 from typing import Callable, Optional
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QAction, QIcon
-from PyQt6.QtDBus import QDBusConnection, QDBusInterface
+try:
+    from PyQt6.QtDBus import QDBusConnection, QDBusInterface
+except ImportError:  # Windows builds may omit QtDBus
+    QDBusConnection = None  # type: ignore[assignment]
+    QDBusInterface = None  # type: ignore[assignment]
 from PyQt6.QtWidgets import QMenu, QSystemTrayIcon
 
 from src.ui.circle_widget import CircleState
@@ -32,11 +37,12 @@ class LockscreenMonitor(QObject):
         super().__init__(parent)
         self._is_locked = False
         self._dbus_locked = False
-        self._bus = QDBusConnection.sessionBus()
-        self._setup_dbus_listener()
-        self._check_initial_state()
+        self._bus = QDBusConnection.sessionBus() if (sys.platform != "win32" and QDBusConnection is not None) else None
+        if self._bus is not None:
+            self._setup_dbus_listener()
+            self._check_initial_state()
 
-        # Quickshell lockscreen monitor timer
+        # Lockscreen monitor timer (Quickshell on Linux, OpenInputDesktop on Windows)
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._check_lock_state)
         self._poll_timer.start(400)
@@ -46,8 +52,25 @@ class LockscreenMonitor(QObject):
         """Return True if screen is currently locked."""
         return self._is_locked
 
+    def _is_windows_locked(self) -> bool:
+        """Return True if the Windows workstation desktop is locked."""
+        if sys.platform != "win32":
+            return False
+        try:
+            import ctypes
+
+            hdesk = ctypes.windll.user32.OpenInputDesktop(0, False, 0)
+            if not hdesk:
+                return True
+            ctypes.windll.user32.CloseDesktop(hdesk)
+            return False
+        except Exception:
+            return False
+
     def _is_quickshell_running(self) -> bool:
         """Check if Quickshell lockscreen process is currently running."""
+        if sys.platform == "win32":
+            return False
         try:
             res = subprocess.run(
                 ["pgrep", "-f", r"^(?:.*/)?quickshell\b.*lock"],
@@ -59,9 +82,13 @@ class LockscreenMonitor(QObject):
             return False
 
     def _check_lock_state(self) -> None:
-        """Evaluate composite lock state (ScreenSaver D-Bus + Quickshell)."""
-        qs_locked = self._is_quickshell_running()
-        composite_locked = self._dbus_locked or qs_locked
+        """Evaluate composite lock state (ScreenSaver D-Bus + Quickshell, or Win32)."""
+        if sys.platform == "win32":
+            composite_locked = self._is_windows_locked()
+            qs_locked = False
+        else:
+            qs_locked = self._is_quickshell_running()
+            composite_locked = self._dbus_locked or qs_locked
         if composite_locked != self._is_locked:
             self._is_locked = composite_locked
             logger.info("Lock state updated: locked=%s (quickshell=%s, dbus=%s)", self._is_locked, qs_locked, self._dbus_locked)

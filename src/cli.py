@@ -17,28 +17,37 @@ if TYPE_CHECKING:
 
 def get_ipc_socket_path() -> Path:
     """Resolve the UNIX socket path for Mini Alexa IPC."""
-    uid = os.getuid()
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}")
-    if not os.path.exists(runtime_dir):
-        runtime_dir = str(Path.home() / ".local" / "state")
-    return Path(runtime_dir) / "mini-alexa" / "events.sock"
+    from src.core.ipc_server import default_ipc_dir
+
+    return default_ipc_dir() / "events.sock"
 
 
 def send_ipc_command(command_text: str, timeout: float = 20.0) -> Optional[Dict[str, Any]]:
     """Return None only when no command could have reached the daemon."""
-    sock_path = get_ipc_socket_path()
-    if not sock_path.exists():
-        return None
+    from src.core.ipc_server import connect_ipc_client
 
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    sock_path = get_ipc_socket_path()
+    sock: Optional[socket.socket] = None
+    token: Optional[str] = None
+    if hasattr(socket, "AF_UNIX") and sock_path.exists():
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(timeout)
         try:
             sock.connect(str(sock_path))
         except OSError:
+            sock.close()
             return None
+    else:
+        conn = connect_ipc_client(sock_path.parent, timeout=timeout)
+        if conn is None:
+            return None
+        sock, token = conn
 
+    with sock:
         try:
-            payload = {"command": "execute", "text": command_text}
+            payload: Dict[str, Any] = {"command": "execute", "text": command_text}
+            if token is not None:
+                payload["token"] = token
             sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
             with sock.makefile("r", encoding="utf-8") as responses:
                 for line in iter(responses.readline, ""):

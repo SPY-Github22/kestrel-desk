@@ -61,6 +61,39 @@ def test_ipc_server_lifecycle_and_broadcast():
             client.close()
         finally:
             server.stop()
+
+
+def test_ipc_tcp_transport_and_token_auth():
+    from src.core.ipc_server import connect_ipc_client
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        commands = []
+        server = AlexaIPCServer(
+            base_dir=tmpdir,
+            transport="tcp",
+            on_command_requested=lambda text: commands.append(text) or {"status": "ok", "message": f"ran {text}", "intent": "TEST"},
+        )
+        server.start()
+        try:
+            assert server.endpoint_file.exists()
+            conn = connect_ipc_client(Path(tmpdir), timeout=5.0)
+            assert conn is not None
+            sock, token = conn
+            assert token is not None
+            with sock:
+                sock_file = sock.makefile("r", encoding="utf-8")
+                _ = sock_file.readline()  # initial state
+                sock.sendall((json.dumps({"command": "execute", "text": "bad", "token": "wrong"}) + "\n").encode("utf-8"))
+                err = json.loads(sock_file.readline())
+                assert err["status"] == "error"
+                assert commands == []
+                sock.sendall((json.dumps({"command": "execute", "text": "what time is it", "token": token}) + "\n").encode("utf-8"))
+                ok = json.loads(sock_file.readline())
+                assert ok["status"] == "ok"
+                assert commands == ["what time is it"]
+        finally:
+            server.stop()
+            assert not server.endpoint_file.exists()
             assert not server.socket_path.exists()
 
 
@@ -100,3 +133,36 @@ def test_ipc_server_command_execution():
             client.close()
         finally:
             server.stop()
+
+
+def test_ipc_tcp_transport_and_token_auth():
+    from src.core.ipc_server import connect_ipc_client
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        commands = []
+        server = AlexaIPCServer(
+            base_dir=tmpdir,
+            transport="tcp",
+            on_command_requested=lambda text: commands.append(text) or {"status": "ok", "message": f"ran {text}", "intent": "TEST"},
+        )
+        server.start()
+        try:
+            assert server.endpoint_file.exists()
+            conn = connect_ipc_client(Path(tmpdir), timeout=5.0)
+            assert conn is not None
+            sock, token = conn
+            assert token is not None
+            with sock:
+                sock_file = sock.makefile("r", encoding="utf-8")
+                _ = sock_file.readline()  # initial state
+                sock.sendall((json.dumps({"command": "execute", "text": "bad", "token": "wrong"}) + "\n").encode("utf-8"))
+                err = json.loads(sock_file.readline())
+                assert err["status"] == "error"
+                assert commands == []
+                sock.sendall((json.dumps({"command": "execute", "text": "what time is it", "token": token}) + "\n").encode("utf-8"))
+                ok = json.loads(sock_file.readline())
+                assert ok["status"] == "ok"
+                assert commands == ["what time is it"]
+        finally:
+            server.stop()
+            assert not server.endpoint_file.exists()

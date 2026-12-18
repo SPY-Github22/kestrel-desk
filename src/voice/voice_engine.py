@@ -16,6 +16,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -184,6 +185,14 @@ class TTSFeedback:
     def _play_audio_file(self, audio_path: str, timeout: float) -> bool:
         """Play a synthesized audio file through the configured system audio player."""
         if not self._player_binary:
+            if sys.platform == "win32" and audio_path.lower().endswith(".wav"):
+                try:
+                    import winsound
+
+                    winsound.PlaySound(audio_path, winsound.SND_FILENAME)
+                    return True
+                except Exception as exc:
+                    logger.debug("Windows winsound playback error: %s", exc)
             return False
 
         play_cmd = [self._player_binary]
@@ -217,7 +226,8 @@ class TTSFeedback:
 
     def _speak_piper(self, text: str) -> bool:
         """Local offline neural speech synthesis via Piper ONNX on CPU."""
-        if not self._piper_model_path or not os.path.isfile(self._piper_model_path) or not self._player_binary:
+        has_player = bool(self._player_binary) or sys.platform == "win32"
+        if not self._piper_model_path or not os.path.isfile(self._piper_model_path) or not has_player:
             return False
 
         try:
@@ -579,6 +589,10 @@ class VoiceEngine:
                         stderr=subprocess.DEVNULL,
                         check=False,
                     )
+                elif sys.platform == "win32":
+                    import winsound
+
+                    winsound.PlaySound(self.chime_path, winsound.SND_FILENAME)
             except Exception as exc:
                 logger.debug("Failed to play wake chime: %s", exc)
 
@@ -897,7 +911,16 @@ class VoiceEngine:
         return False
 
     def _get_default_input_source(self) -> Optional[str]:
-        """Query PipeWire/PulseAudio default input source name, or None if unavailable."""
+        """Query default input source name (PipeWire on Linux, PortAudio on Windows)."""
+        if sys.platform == "win32":
+            try:
+                import sounddevice as sd
+
+                info = sd.query_devices(kind="input")
+                name = str(info.get("name", "")).strip() if isinstance(info, dict) else ""
+                return name or None
+            except Exception:
+                return None
         if not shutil.which("pactl"):
             return None
         try:

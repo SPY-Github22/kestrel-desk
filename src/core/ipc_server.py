@@ -7,18 +7,69 @@ and receive interactive triggers (e.g., click-to-wake).
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
 from pathlib import Path
+import secrets
 import select
 import socket
+import sys
 import tempfile
 import threading
 import time
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 logger = logging.getLogger("mini_alexa.ipc")
+
+
+def default_ipc_dir() -> Path:
+    """Resolve the per-user IPC runtime directory on Linux and Windows."""
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "KestrelDesk"
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    if not os.path.exists(runtime_dir):
+        runtime_dir = str(Path.home() / ".local" / "state")
+    return Path(runtime_dir) / "mini-alexa"
+
+
+def connect_ipc_client(
+    ipc_dir: Optional[Path] = None, timeout: float = 20.0
+) -> Optional[Tuple[socket.socket, Optional[str]]]:
+    """Connect to a running daemon over AF_UNIX (Linux) or authenticated loopback TCP (Windows)."""
+    base = ipc_dir or default_ipc_dir()
+    endpoint_file = base / "ipc.json"
+    sock_path = base / "events.sock"
+
+    if hasattr(socket, "AF_UNIX") and sock_path.exists():
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(str(sock_path))
+            return sock, None
+        except OSError:
+            sock.close()
+
+    if endpoint_file.exists():
+        try:
+            info = json.loads(endpoint_file.read_text(encoding="utf-8"))
+            host = str(info["host"])
+            port = int(info["port"])
+            token = str(info["token"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        try:
+            sock.connect((host, port))
+            return sock, token
+        except OSError:
+            sock.close()
+            return None
+    return None
 
 
 class AlexaIPCServer:
@@ -31,17 +82,19 @@ class AlexaIPCServer:
         on_command_requested: Optional[Callable[[str], Optional[dict]]] = None,
         on_toggle_enabled: Optional[Callable[[bool], None]] = None,
         initial_enabled: bool = True,
+        transport: str = "auto",
     ) -> None:
-        uid = os.getuid()
-        runtime_dir = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}")
-        if not os.path.exists(runtime_dir):
-            runtime_dir = str(Path.home() / ".local" / "state")
-
-        self.ipc_dir = Path(base_dir) if base_dir else Path(runtime_dir) / "mini-alexa"
+        self.ipc_dir = Path(base_dir) if base_dir else default_ipc_dir()
         self.ipc_dir.mkdir(parents=True, exist_ok=True)
 
         self.socket_path = self.ipc_dir / "events.sock"
+        self.endpoint_file = self.ipc_dir / "ipc.json"
         self.state_file = self.ipc_dir / "state.json"
+        if transport == "auto":
+            self.transport = "tcp" if (sys.platform == "win32" or not hasattr(socket, "AF_UNIX")) else "unix"
+        else:
+            self.transport = transport
+        self._token: Optional[str] = secrets.token_hex(24) if self.transport == "tcp" else None
 
         self.on_wake_requested = on_wake_requested
         self.on_command_requested = on_command_requested
@@ -63,32 +116,47 @@ class AlexaIPCServer:
         self._write_state_file()
 
     def start(self) -> None:
-        """Start listening on the UNIX domain socket."""
+        """Start listening on the UNIX domain socket or loopback TCP endpoint."""
         if self._running:
             return
 
-        # Clean up stale socket file if it exists
-        if self.socket_path.exists():
+        if self.transport == "tcp":
+            self._server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self._server_sock.bind(("127.0.0.1", 0))
+            self._server_sock.listen(8)
+            self._server_sock.setblocking(False)
+            _, port = self._server_sock.getsockname()
+            payload = json.dumps({"host": "127.0.0.1", "port": port, "token": self._token})
+            self.endpoint_file.write_text(payload, encoding="utf-8")
             try:
-                self.socket_path.unlink()
-            except OSError as exc:
-                logger.warning("Could not unlink stale socket %s: %s", self.socket_path, exc)
+                os.chmod(str(self.endpoint_file), 0o600)
+            except OSError:
+                pass
+            listen_target = f"127.0.0.1:{port}"
+        else:
+            # Clean up stale socket file if it exists
+            if self.socket_path.exists():
+                try:
+                    self.socket_path.unlink()
+                except OSError as exc:
+                    logger.warning("Could not unlink stale socket %s: %s", self.socket_path, exc)
 
-        self._server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self._server_sock.bind(str(self.socket_path))
-        self._server_sock.listen(8)
-        self._server_sock.setblocking(False)
+            self._server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self._server_sock.bind(str(self.socket_path))
+            self._server_sock.listen(8)
+            self._server_sock.setblocking(False)
 
-        # Ensure permissions allow current user processes
-        try:
-            os.chmod(str(self.socket_path), 0o700)
-        except OSError:
-            pass
+            # Ensure permissions allow current user processes
+            try:
+                os.chmod(str(self.socket_path), 0o700)
+            except OSError:
+                pass
+            listen_target = str(self.socket_path)
 
         self._running = True
         self._thread = threading.Thread(target=self._run_server, name="AlexaIPCServer", daemon=True)
         self._thread.start()
-        logger.info("Alexa IPC Server listening on %s", self.socket_path)
+        logger.info("Alexa IPC Server listening on %s", listen_target)
 
     def stop(self) -> None:
         """Stop server and disconnect clients cleanly."""
@@ -109,11 +177,12 @@ class AlexaIPCServer:
                     pass
             self._clients.clear()
 
-        if self.socket_path.exists():
-            try:
-                self.socket_path.unlink()
-            except OSError:
-                pass
+        for path in (self.socket_path, self.endpoint_file):
+            if path.exists():
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
 
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.0)
@@ -242,6 +311,15 @@ class AlexaIPCServer:
                 if not line.strip():
                     continue
                 cmd = json.loads(line)
+                if self._token is not None:
+                    supplied = str(cmd.get("token", ""))
+                    if not hmac.compare_digest(supplied, self._token):
+                        if client_sock:
+                            try:
+                                client_sock.sendall((json.dumps({"status": "error", "message": "Unauthorized IPC client."}) + "\n").encode("utf-8"))
+                            except OSError:
+                                pass
+                        continue
                 action = cmd.get("command")
                 if action == "wake":
                     logger.info("Wake trigger received from client.")

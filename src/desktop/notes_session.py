@@ -21,7 +21,7 @@ from src.core.note_formatter import DiscussionNoteFormatter, NoteStats, format_f
 from src.vision.screen_locator import WindowInfo
 
 logger = logging.getLogger(__name__)
-_EDITORS = {"kwrite", "kate", "gedit", "mousepad"}
+_EDITORS = {"kwrite", "kate", "gedit", "mousepad", "notepad", "notepad++"}
 _TAG = "application/x-mini-alexa-live-notes"
 
 
@@ -179,7 +179,8 @@ class LiveNotesSession:
             runtime = Path(tempfile.gettempdir())
         self._scratch = None
         if launch_editor:
-            for name in ("kwrite", "kate", "gedit", "mousepad"):
+            candidates = ("notepad", "notepad++") if os.name == "nt" else ("kwrite", "kate", "gedit", "mousepad")
+            for name in candidates:
                 binary = shutil.which(name)
                 if not binary:
                     continue
