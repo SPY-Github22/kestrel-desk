@@ -120,6 +120,13 @@ class TTSFeedback:
         self._current_process: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
         self._is_speaking = False
+        self._speech_seq = 0
+        self._on_speech_finished: Optional[Callable[[], None]] = None
+
+    def set_on_speech_finished(self, callback: Optional[Callable[[], None]]) -> None:
+        """Register a callback invoked when the active speech utterance ends."""
+        with self._lock:
+            self._on_speech_finished = callback
 
     def is_speaking(self) -> bool:
         """Check if speech synthesis audio is currently actively playing."""
@@ -361,6 +368,8 @@ class TTSFeedback:
 
         def _run_synthesis() -> None:
             with self._lock:
+                self._speech_seq += 1
+                my_seq = self._speech_seq
                 self._is_speaking = True
                 if self._current_process and self._current_process.poll() is None:
                     try:
@@ -388,8 +397,16 @@ class TTSFeedback:
                     logger.error("espeak fallback error: %s", exc)
 
             time.sleep(0.3)
+            callback: Optional[Callable[[], None]] = None
             with self._lock:
-                self._is_speaking = False
+                if my_seq == self._speech_seq:
+                    self._is_speaking = False
+                    callback = self._on_speech_finished
+            if callback is not None:
+                try:
+                    callback()
+                except Exception as exc:
+                    logger.debug("Speech-finished callback error: %s", exc)
 
         if non_blocking:
             thread = threading.Thread(target=_run_synthesis, daemon=True)

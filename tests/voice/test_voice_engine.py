@@ -415,3 +415,12 @@ def test_tts_prefers_offline_piper_when_model_present(tmp_path):
         cloud.assert_not_called()
         piper.assert_called_once_with("Hello from Piper")
         espeak.assert_not_called()
+
+
+def test_tts_invokes_on_speech_finished_callback(tmp_path):
+    tts = TTSFeedback(tts_binary="/usr/bin/espeak-ng", piper_model_path="")
+    done = []
+    tts.set_on_speech_finished(lambda: done.append(True))
+    with patch.object(tts, "_speak_espeak", return_value=True):
+        assert tts.speak("Done speaking", non_blocking=False) is True
+    assert done == [True]

@@ -186,6 +186,8 @@ class MiniAlexaDaemon:
             LinuxPlatformAdapter(self._dispatch_linux_intent), self.memory, self.parser, self.context, self.web_search,
         )
         self.tts = tts or TTSFeedback(voice=tts_voice, use_neural=use_neural_tts)
+        if isinstance(self.tts, TTSFeedback):
+            self.tts.set_on_speech_finished(self._on_speech_finished)
         self.widget = widget
         self.tray = tray_icon
         self.enable_tts = enable_tts
@@ -1974,18 +1976,30 @@ class MiniAlexaDaemon:
         with self._interaction_lock:
             if threading.current_thread() is not self._idle_timer:
                 return
-            self._idle_timer = None
-            state = CircleState.LISTENING if self._notes_session is not None and not self._notes_finishing else CircleState.IDLE
-            self.ipc.broadcast(state.name, "Taking live discussion notes." if state == CircleState.LISTENING else "")
-            if self.widget and state == CircleState.LISTENING:
-                self.widget.update_state(state)
-            if self.tray:
-                self.tray.update_state(state)
-            try:
-                if not (self.spotify.is_running() and self.spotify.get_playback_status() == "Playing"):
-                    self._mute_quickshell_audio(False)
-            except Exception:
-                pass
+            self._finish_interaction_locked()
+
+    def _on_speech_finished(self) -> None:
+        with self._interaction_lock:
+            if self._idle_timer is None:
+                return
+            self._idle_timer.cancel()
+            self._finish_interaction_locked()
+
+    def _finish_interaction_locked(self) -> None:
+        self._idle_timer = None
+        state = CircleState.LISTENING if self._notes_session is not None and not self._notes_finishing else CircleState.IDLE
+        self.ipc.broadcast(state.name, "Taking live discussion notes." if state == CircleState.LISTENING else "")
+        if self.widget and state == CircleState.LISTENING:
+            self.widget.update_state(state)
+        elif self.widget and state == CircleState.IDLE:
+            self.widget.update_state(state)
+        if self.tray:
+            self.tray.update_state(state)
+        try:
+            if not (self.spotify.is_running() and self.spotify.get_playback_status() == "Playing"):
+                self._mute_quickshell_audio(False)
+        except Exception:
+            pass
 
     def _is_screen_locked(self) -> bool:
         return bool(self.lockscreen_monitor and self.lockscreen_monitor.is_locked)
@@ -2165,9 +2179,11 @@ class MiniAlexaDaemon:
     ) -> None:
         """Display transient feedback and optionally speak it."""
         logger.info("Notification: %s", message)
-        self._update_interaction(state, message, duration=duration)
+        will_speak = speak and self.enable_tts and self._notes_session is None
+        caption_duration = max(duration, 30.0) if (will_speak and isinstance(self.tts, TTSFeedback)) else duration
+        self._update_interaction(state, message, duration=caption_duration)
 
-        if speak and self.enable_tts and self._notes_session is None:
+        if will_speak:
             self.voice_engine.mute_for(1.2)
             if local_only:
                 self.tts.speak(message, non_blocking=True, local_only=True)
