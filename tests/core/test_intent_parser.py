@@ -1232,3 +1232,19 @@ def test_custom_wake_word_is_stripped_in_parse_and_chain():
     custom = IntentParser(wake_word="kestrel")
     assert custom.parse("Hey kestrel, system volume").intent == IntentType.SYSTEM_VOLUME
     assert custom.split_chained_commands("kestrel, pause, and mute") == ["pause", "mute"]
+
+
+def test_set_a_reminder_saying_that_with_conjunction():
+    from datetime import datetime, timezone
+    from src.core.reminder_schedule import parse_reminder_schedule
+
+    parser = IntentParser()
+    phrase = "alexa, set a reminder for me for 5:00 pm today saying that I should do this and this"
+    assert parser.split_chained_commands(phrase) == [phrase]
+    parsed = parser.parse(phrase)
+    assert parsed.intent == IntentType.REMINDER_SET
+
+    now = datetime(2026, 12, 18, 9, 10, tzinfo=timezone.utc)
+    label, due = parse_reminder_schedule(parsed.query, now)
+    assert label == "I should do this and this"
+    assert datetime.fromtimestamp(due, timezone.utc) == datetime(2026, 12, 18, 17, 0, tzinfo=timezone.utc)

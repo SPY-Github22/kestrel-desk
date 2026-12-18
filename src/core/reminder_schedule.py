@@ -13,9 +13,11 @@ from src.core.phrase_matcher import parse_duration_seconds
 
 _HORIZON = 30 * 86400
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_DAY_TOKEN = rf"(?:today|tomorrow|(?:on )?(?:{'|'.join(_WEEKDAYS)}))"
 _CLOCK = re.compile(
-    rf"(?:(today|tomorrow|(?:on )?(?:{'|'.join(_WEEKDAYS)})) )?"
-    r"at ([0-9]{1,2})(?:(?::| )([0-9]{2}))?\s*([ap]\.?\s*m\.?)?"
+    rf"(?:({_DAY_TOKEN})\s+)?"
+    r"(?:(?:at|for)\s+)?([0-9]{1,2})(?:(?::| )([0-9]{2}))?\s*([ap]\.?\s*m\.?)?"
+    rf"(?:\s+({_DAY_TOKEN}))?"
 )
 _RELATIVE = re.compile(
     r"(?:(?:[0-9]{1,8}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
@@ -41,7 +43,10 @@ def parse_reminder_time(text: str, now: datetime) -> float:
         match = _CLOCK.fullmatch(text)
         if not match:
             raise ValueError("Give me a time such as at 5 pm, at 17:30, or tomorrow at 9 am.")
-        day, hour_text, minute_text, period = match.groups()
+        day_prefix, hour_text, minute_text, period, day_suffix = match.groups()
+        day = day_prefix or day_suffix
+        if day_prefix and day_suffix:
+            raise ValueError("Specify the reminder day once.")
         hour, minute = int(hour_text), int(minute_text or "0")
         if minute >= 60 or (period and not 1 <= hour <= 12) or (not period and hour >= 24):
             raise ValueError("That clock time is invalid.")
@@ -75,10 +80,16 @@ def _resolve_wall_time(day: date, hour: int, minute: int, now: datetime) -> floa
 
 
 def parse_reminder_schedule(request: str, now: datetime) -> tuple[str, float]:
-    match = re.fullmatch(r"(.+?)\s+to\s+(.+)", request.strip(), re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"^\s*for\s+me\b\s*", "", request.strip(), flags=re.IGNORECASE)
+    match = re.fullmatch(
+        r"(.+?)\s+(?:to|saying(?:\s+that)?|that\s+says?)\s+(.+)",
+        cleaned,
+        re.DOTALL | re.IGNORECASE,
+    )
     if not match:
         raise ValueError("Say when and what to remember, for example remind me in 20 minutes to check the build.")
     when, label = match.groups()
+    when = re.sub(r"^\s*for\s+(?=[0-9]|today|tomorrow|at\b|in\b)", "", when, flags=re.IGNORECASE)
     label = " ".join(label.split()).rstrip(".?!")
     if not label or len(label) > 240:
         raise ValueError("Use a reminder label between 1 and 240 characters.")

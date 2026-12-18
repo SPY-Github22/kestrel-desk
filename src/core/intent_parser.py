@@ -453,7 +453,7 @@ class IntentParser:
             return [text]
 
         norm_full = self.normalize(text)
-        if re.match(r"^remind me\b", norm_full):
+        if re.match(r"^(?:remind me|(?:set|add|create)(?: a)? reminder)\b", norm_full):
             return [text]
         if re.match(r"^(?:remember(?:\s+that)?|save\s+routine|define\s+routine)\s+.+?\s+(?:means|to\s+run|as)\s+.+$", norm_full):
             return [text]
@@ -535,8 +535,12 @@ class IntentParser:
         if re.fullmatch(r"(?:learn|enroll|train|register) (?:me|(?:my|the owner) (?:voice|voiceprint))", normalized):
             return ParsedIntent(IntentType.UNKNOWN, raw_transcript)
 
-        if re.match(r"^remind me\b", normalized):
-            original = re.search(r"\bremind\s+me\s*(.*)", raw_transcript, re.IGNORECASE | re.DOTALL)
+        if re.match(r"^(?:remind me|(?:set|add|create)(?: a)? reminder)\b", normalized):
+            original = re.search(
+                r"(?:\bremind\s+me\b|\b(?:set|add|create)(?:\s+a)?\s+reminder\b(?:\s+for\s+me)?)\s*(.*)",
+                raw_transcript,
+                re.IGNORECASE | re.DOTALL,
+            )
             return ParsedIntent(IntentType.REMINDER_SET, raw_transcript, query=original[1].strip() if original else "")
         if re.fullmatch(r"(?:what are my|list(?: my)?|show(?: me)?(?: my)?) reminders", normalized):
             return ParsedIntent(IntentType.REMINDER_LIST, raw_transcript)
