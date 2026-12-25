@@ -1493,7 +1493,7 @@ def test_speaker_lock_checks_pcm_before_dispatch_and_cli_can_unlock(mock_compone
 
     def command_audio():
         engine.state = VoiceState.RECORDING_COMMAND
-        engine._command_start_time = time.monotonic() - 5
+        engine._command_start_time = time.monotonic() - (engine.command_timeout + 1)
         engine._mute_until = 0
         return engine.process_audio_chunk(b"\x00\x04" * 16000)
 

@@ -604,9 +604,9 @@ class IntentParser:
         if re.fullmatch(r"(?:learn|enroll|train|register) (?:me|(?:my|the owner) (?:voice|voiceprint))", normalized):
             return ParsedIntent(IntentType.UNKNOWN, raw_transcript)
 
-        if re.match(r"^(?:remind me|(?:set|add|create)(?: a)? reminder)\b", normalized):
+        if re.match(r"^(?:remind me|(?:set|said|add|create)(?: a)? (?:reminder|alarm))\b", normalized):
             original = re.search(
-                r"(?:\bremind\s+me\b|\b(?:set|add|create)(?:\s+a)?\s+reminder\b(?:\s+for\s+me)?)\s*(.*)",
+                r"(?:\bremind\s+me\b|\b(?:set|said|add|create)(?:\s+a)?\s+(?:reminder|alarm)\b(?:\s+for\s+me)?)\s*(.*)",
                 raw_transcript,
                 re.IGNORECASE | re.DOTALL,
             )

@@ -1248,3 +1248,22 @@ def test_set_a_reminder_saying_that_with_conjunction():
     label, due = parse_reminder_schedule(parsed.query, now)
     assert label == "I should do this and this"
     assert datetime.fromtimestamp(due, timezone.utc) == datetime(2026, 12, 18, 17, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(("phrase", "expected_query"), [
+    ("set alarm for today 16 30 p.m", "for today 16 30 p.m"),
+    ("said reminder for today's 1630", "for today's 1630"),
+    ("set reminder for 4.30 pm saying call mom", "for 4.30 pm saying call mom"),
+])
+def test_reminder_accepts_whisper_variants_and_dotted_or_compact_times(parser, phrase, expected_query):
+    from datetime import datetime, timezone
+    from src.core.reminder_schedule import parse_reminder_time
+
+    parsed = parser.parse(phrase)
+    assert parsed.intent == IntentType.REMINDER_SET
+    assert parsed.query == expected_query
+
+    now = datetime(2026, 12, 25, 14, 0, tzinfo=timezone.utc)
+    time_part = expected_query.split(" saying ", 1)[0]
+    due = parse_reminder_time(time_part, now)
+    assert datetime.fromtimestamp(due, timezone.utc) == datetime(2026, 12, 25, 16, 30, tzinfo=timezone.utc)

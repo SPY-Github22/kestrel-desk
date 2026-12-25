@@ -13,10 +13,10 @@ from src.core.phrase_matcher import parse_duration_seconds
 
 _HORIZON = 30 * 86400
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-_DAY_TOKEN = rf"(?:today|tomorrow|(?:on )?(?:{'|'.join(_WEEKDAYS)}))"
+_DAY_TOKEN = rf"(?:today(?:'s)?|tomorrow|(?:on )?(?:{'|'.join(_WEEKDAYS)}))"
 _CLOCK = re.compile(
-    rf"(?:({_DAY_TOKEN})\s+)?"
-    r"(?:(?:at|for)\s+)?([0-9]{1,2})(?:(?::| )([0-9]{2}))?\s*([ap]\.?\s*m\.?)?"
+    rf"(?:(?:at|for)\s+)?(?:({_DAY_TOKEN})\s+)?"
+    r"(?:(?:at|for)\s+)?(?:([0-9]{1,2})(?:(?::|\.| )([0-9]{2}))?|([0-9]{2})([0-9]{2}))\s*([ap]\.?\s*m\.?)?"
     rf"(?:\s+({_DAY_TOKEN}))?"
 )
 _RELATIVE = re.compile(
@@ -43,14 +43,20 @@ def parse_reminder_time(text: str, now: datetime) -> float:
         match = _CLOCK.fullmatch(text)
         if not match:
             raise ValueError("Give me a time such as at 5 pm, at 17:30, or tomorrow at 9 am.")
-        day_prefix, hour_text, minute_text, period, day_suffix = match.groups()
+        day_prefix, hour_text, minute_text, compact_hour, compact_minute, period, day_suffix = match.groups()
         day = day_prefix or day_suffix
         if day_prefix and day_suffix:
             raise ValueError("Specify the reminder day once.")
-        hour, minute = int(hour_text), int(minute_text or "0")
-        if minute >= 60 or (period and not 1 <= hour <= 12) or (not period and hour >= 24):
+        if day == "today's":
+            day = "today"
+        if compact_hour is not None:
+            hour, minute = int(compact_hour), int(compact_minute)
+        else:
+            hour, minute = int(hour_text), int(minute_text or "0")
+        redundant_pm = bool(period and period.startswith("p") and 13 <= hour <= 23)
+        if minute >= 60 or (period and not redundant_pm and not 1 <= hour <= 12) or (not period and hour >= 24):
             raise ValueError("That clock time is invalid.")
-        if period:
+        if period and not redundant_pm:
             hour = hour % 12 + (12 if period.startswith("p") else 0)
         days = 0
         weekday = day.removeprefix("on ") if day else ""

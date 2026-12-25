@@ -439,7 +439,7 @@ class VoiceEngine:
         model_path: str = DEFAULT_MODEL_PATH,
         sample_rate: int = 16000,
         wake_phrases: Optional[List[str]] = None,
-        command_timeout: float = 4.0,
+        command_timeout: float = 8.0,
         silence_timeout: float = 0.8,
         whisper_model_size: str = "small",
         whisper_prompt: Optional[str] = None,

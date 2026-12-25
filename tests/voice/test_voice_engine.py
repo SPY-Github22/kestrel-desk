@@ -175,7 +175,7 @@ def test_voice_engine_command_capture():
     speech_chunk = b"\x50\x05" * 8000  # amplitude ~1360
     engine._command_audio_buffer.extend(speech_chunk)
 
-    with patch("time.monotonic", return_value=105.0):  # trigger timeout
+    with patch("time.monotonic", return_value=109.0):  # trigger timeout
         res = engine.process_audio_chunk(speech_chunk)
 
     assert res == "channa mere ya"
