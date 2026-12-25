@@ -10,7 +10,7 @@ def qapp():
     """Create a headless offscreen QApplication instance for testing."""
     app = QApplication.instance()
     if app is None:
-        app = QApplication(["-platform", "offscreen"])
+        app = QApplication(["pytest", "-platform", "offscreen"])
     return app
 
 

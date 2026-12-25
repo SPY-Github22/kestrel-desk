@@ -13,7 +13,7 @@ from src.ui.screen_pointer_overlay import (
 def _ensure_qapp():
     app = QApplication.instance()
     if app is None:
-        app = QApplication(["-platform", "offscreen"])
+        app = QApplication(["pytest", "-platform", "offscreen"])
     return app
 
 
@@ -119,7 +119,7 @@ def test_overlay_zero_distance_and_retrigger_edge_cases():
 def test_pointer_translates_global_coordinates_on_target_display(monkeypatch):
     from PyQt6.QtCore import QPoint
 
-    app = QApplication.instance() or QApplication(["-platform", "offscreen"])
+    app = QApplication.instance() or QApplication(["pytest", "-platform", "offscreen"])
     overlay = ScreenPointerOverlay()
     monkeypatch.setattr(overlay, "_fit_to_screen", lambda target: QPoint(-1920, 100))
     overlay._start_animation_slot(50, 77, -1800, 160, "Chrome: Close tab")

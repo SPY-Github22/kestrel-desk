@@ -14,7 +14,10 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from src.core.command_router import CommandRouter
-from src.core.intent_parser import IntentParser, IntentType
+from src.core.intent_parser import IntentParser, IntentType, extract_device_target
+from src.core.link_protocol import (
+    action_signature, clipboard_action, compile_link_routine, compile_remote_actions, extract_online_task, parse_actions,
+)
 from src.core.memory_store import MemoryStore
 from src.core.note_formatter import DiscussionNoteFormatter, format_footer, format_header, split_note_stop
 from src.core.platform_adapter import CommandResult
@@ -371,6 +374,73 @@ def process_text(transcript: str, source: str = "voice") -> dict:
 
 def process_json(transcript: str, source: str = "voice") -> str:
     return json.dumps(process_text(transcript, source), ensure_ascii=False)
+
+
+def link_route_json(transcript: str, aliases_json: str = "[]") -> str:
+    router = _get_bridge().router
+    zone = router.adapter.execute("DEVICE_ZONE", {})
+    try:
+        timezone = ZoneInfo(str((zone.action_payload or {}).get("zone", "")))
+    except (AttributeError, ValueError, KeyError):
+        timezone = datetime.now().astimezone().tzinfo
+    if queued := extract_online_task(transcript, datetime.now(timezone)):
+        return json.dumps(dict(zip(("target", "command", "deadline"), queued)))
+    target, command = extract_device_target(transcript, json.loads(aliases_json))
+    return json.dumps({"target": target, "command": command})
+
+
+def link_compile_json(transcript: str) -> str:
+    router = _get_bridge().router
+
+    def lookup(command: str) -> str | None:
+        routine = router.memory.get_routine(command)
+        return routine.command_chain if routine else None
+
+    actions = compile_remote_actions(transcript, router.parser, lookup)
+    return json.dumps([action.to_dict() for action in actions])
+
+
+def link_routine_json(transcript: str, aliases_json: str) -> str:
+    router = _get_bridge().router
+
+    def lookup(command: str) -> str | None:
+        routine = router.memory.get_routine(command)
+        return routine.command_chain if routine else None
+
+    plan = compile_link_routine(transcript, router.parser, lookup, json.loads(aliases_json))
+    return json.dumps([{"target": target, "actions": [action.to_dict() for action in actions]} for target, actions in plan or []])
+
+
+def clear_follow_up() -> None:
+    _get_bridge().router.clear_follow_up()
+
+
+def link_clipboard_json(text: str, use_link: bool = False) -> str:
+    return json.dumps([clipboard_action(text, use_link=use_link).to_dict()])
+
+
+def link_handoff_json() -> str:
+    url = _get_bridge().router.context.recent_screen_link()
+    return link_clipboard_json(url or "", True)
+
+
+def link_action_hash_json(raw_actions: str) -> str:
+    return action_signature(parse_actions(json.loads(raw_actions)))
+
+
+def link_reminder_json(query: str, peer: str, operation_id: str) -> str:
+    router = _get_bridge().router
+    reminders = router._reminders()
+    ok, message = reminders.schedule(query, remote_operation=(peer, operation_id))
+    if not ok:
+        return json.dumps({"ok": False, "message": message})
+    entry = router.memory.linked_reminder(peer, operation_id, query)
+    if entry is None:
+        return json.dumps({"ok": False, "message": "The reminder could not be saved."})
+    if entry.due_at <= time.time() or not any(item.id == entry.id for item in router.memory.list_pending_reminders()):
+        return json.dumps({"ok": True, "message": "Reminder set."})
+    alarm = router.adapter.execute("REMINDER_ALARM_SET", {"id": entry.id, "due_ms": round(entry.due_at * 1000)})
+    return json.dumps({"ok": bool(alarm and alarm.ok), "message": "Reminder set." if alarm and alarm.ok else "Reminder saved. Android could not schedule its alarm."})
 
 
 def reminder_event_json(event: str) -> str:

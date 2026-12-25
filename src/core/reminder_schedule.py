@@ -117,13 +117,19 @@ class ReminderSchedule:
     def _format(self, stamp: float) -> str:
         return format_reminder_time(stamp, self._timezone)
 
-    def schedule(self, request: str, *, on_added: Callable[[int], None] | None = None) -> tuple[bool, str]:
+    def schedule(
+        self, request: str, *, on_added: Callable[[int], None] | None = None,
+        remote_operation: tuple[str, str] | None = None,
+    ) -> tuple[bool, str]:
         now = self._clock()
+        operation = (*remote_operation, request) if remote_operation else None
         try:
+            if operation and (prior := self._store.linked_reminder(*operation)) is not None:
+                return True, f"Reminder {prior.id} set for {self._format(prior.due_at)} to {prior.label}."
             label, due = parse_reminder_schedule(request, datetime.fromtimestamp(now, self._timezone))
+            entry = self._store.add_reminder(label, due, created_at=now, link_operation=operation)
         except ValueError as exc:
             return False, str(exc)
-        entry = self._store.add_reminder(label, due, created_at=now)
         if entry is None:
             return False, "You have 50 pending reminders. Cancel one before adding another."
         if on_added:

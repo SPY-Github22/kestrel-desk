@@ -1,6 +1,9 @@
 {
   "wake_word": "hey kestrel",
   "use_neural_tts": false,
+  "link_enabled": false,
+  "link_bind": "0.0.0.0",
+  "link_port": 8765,
   "spotify_client_id": "",
   "spotify_client_secret": "",
   "my_playlists": {

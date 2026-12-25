@@ -25,7 +25,7 @@ def qapp():
     """Create a headless offscreen QApplication instance for testing."""
     app = QApplication.instance()
     if app is None:
-        app = QApplication(["-platform", "offscreen"])
+        app = QApplication(["pytest", "-platform", "offscreen"])
     return app
 
 
@@ -1529,3 +1529,47 @@ def test_missing_voiceprint_cannot_enable_lock_and_stop_overall_pauses_capture(m
     assert not engine.is_wake_word_enabled
     assert daemon.execute_terminal_command("turn on")["ok"]
     assert engine.is_wake_word_enabled
+
+
+def test_link_command_and_confirmation_use_remote_dispatch_only(mock_components, tmp_path, monkeypatch):
+    from src.core.link_protocol import LinkAction, new_id
+    from src.core.link_store import Peer
+    from src.desktop.link_controller import DesktopLinkController
+
+    daemon, _, _, _ = mock_components
+    daemon.link = DesktopLinkController(daemon, tmp_path / "link", {})
+    phone = Peer(new_id(), "phone", "phone", "a" * 64, "certificate")
+    daemon.link.service.store.add_peer(phone)
+    send = MagicMock(side_effect=[
+        {"ok": False, "message": "So you want me to lock the phone?", "confirm_id": "temporary"},
+        {"ok": True, "message": "Phone locked."},
+    ])
+    monkeypatch.setattr(daemon.link.service, "send", send)
+    prompt = daemon.execute_terminal_command("lock my phone")
+    assert prompt["confirmation_required"]
+    assert "lock the phone" in prompt["message"]
+    confirmed = daemon.execute_terminal_command("yes")
+    assert confirmed["ok"]
+    assert send.call_args_list[0].args == (phone, (LinkAction("LOCK_SCREEN"),))
+    assert send.call_args_list[1].kwargs == {
+        "op_id": send.call_args_list[0].kwargs["op_id"], "confirm_id": "temporary", "deadline": None,
+    }
+    daemon.system.lock_screen.assert_not_called()
+
+
+def test_inbound_link_battery_does_not_enter_local_transcript_dispatch(mock_components, tmp_path, monkeypatch):
+    from src.core.link_protocol import LinkAction, new_id
+    from src.core.link_store import Peer
+    from src.desktop.link_controller import DesktopLinkController
+
+    daemon, _, _, _ = mock_components
+    daemon.link = DesktopLinkController(daemon, tmp_path / "link", {})
+    peer = Peer(new_id(), "phone", "phone", "a" * 64, "certificate")
+    daemon.link.service.store.add_peer(peer)
+    monkeypatch.setattr(daemon, "execute_terminal_command", MagicMock())
+    linked = daemon.link.service.receiver.receive(peer.device_id, new_id(), {
+        "actions": [LinkAction("BATTERY_STATUS").to_dict()],
+    })
+    assert linked["ok"]
+    assert "80 percent" in linked["message"]
+    daemon.execute_terminal_command.assert_not_called()

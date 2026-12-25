@@ -115,6 +115,15 @@ class MemoryStore:
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS reminders_pending ON reminders(due_at) WHERE status = 'pending'"
             )
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS linked_reminders (
+                    peer_id TEXT NOT NULL,
+                    op_id TEXT NOT NULL,
+                    request TEXT NOT NULL,
+                    reminder_id INTEGER NOT NULL REFERENCES reminders(id),
+                    PRIMARY KEY (peer_id, op_id)
+                )
+            """)
             self._conn.commit()
 
     def save_routine(self, trigger: str, command_chain: str) -> Tuple[bool, str]:
@@ -236,18 +245,44 @@ class MemoryStore:
             except Exception:
                 pass
 
-    def add_reminder(self, label: str, due_at: float, *, created_at: Optional[float] = None) -> Optional[ReminderEntry]:
+    def _linked_reminder(self, peer_id: str, op_id: str, request: str) -> Optional[ReminderEntry]:
+        row = self._conn.execute("""
+            SELECT r.id, r.label, r.due_at, r.created_at, l.request FROM linked_reminders l
+            JOIN reminders r ON r.id = l.reminder_id WHERE l.peer_id = ? AND l.op_id = ?
+        """, (peer_id, op_id)).fetchone()
+        if row is None:
+            return None
+        if row["request"] != request:
+            raise ValueError("This operation ID already belongs to a different reminder.")
+        return ReminderEntry(row["id"], row["label"], row["due_at"], row["created_at"])
+
+    def linked_reminder(self, peer_id: str, op_id: str, request: str) -> Optional[ReminderEntry]:
+        with self._lock:
+            return self._linked_reminder(peer_id, op_id, request)
+
+    def add_reminder(
+        self, label: str, due_at: float, *, created_at: Optional[float] = None,
+        link_operation: tuple[str, str, str] | None = None,
+    ) -> Optional[ReminderEntry]:
         """Insert a pending reminder while enforcing the shared 50-reminder limit."""
         label = " ".join(label.split())
         created = time.time() if created_at is None else created_at
         if not label or not math.isfinite(due_at) or due_at <= created:
             raise ValueError("A reminder needs a label and a future time.")
         with self._lock, self._conn:
+            if link_operation:
+                # Serialize operation lookup with insertion, including across SQLite connections.
+                self._conn.execute("BEGIN IMMEDIATE")
+                prior = self._linked_reminder(*link_operation)
+                if prior is not None:
+                    return prior
             row = self._conn.execute("""
                 INSERT INTO reminders (label, due_at, created_at)
                 SELECT ?, ?, ? WHERE (SELECT count(*) FROM reminders WHERE status = 'pending') < 50
                 RETURNING id, label, due_at, created_at
             """, (label, due_at, created)).fetchone()
+            if link_operation and row is not None:
+                self._conn.execute("INSERT INTO linked_reminders VALUES (?, ?, ?, ?)", (*link_operation, row["id"]))
         return ReminderEntry(**dict(row)) if row is not None else None
 
     def list_pending_reminders(self) -> List[ReminderEntry]:

@@ -14,7 +14,7 @@ import subprocess
 import sys
 from typing import Callable, Optional
 
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QThread, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QAction, QIcon
 try:
     from PyQt6.QtDBus import QDBusConnection, QDBusInterface
@@ -142,6 +142,8 @@ class LockscreenMonitor(QObject):
 class MiniAlexaTrayIcon(QSystemTrayIcon):
     """System tray icon living in the desktop's top panel with wake-word toggle."""
 
+    _message_requested = pyqtSignal(str, str, int)
+
     def __init__(
         self,
         icon_path: str,
@@ -174,6 +176,7 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
 
         self._build_menu()
         self.activated.connect(self._on_tray_activated)
+        self._message_requested.connect(self._show_message_on_thread)
 
     @staticmethod
     def _format_wake_label(wake_word: str) -> str:
@@ -241,6 +244,26 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
             if self._on_toggle_wake_word:
                 self._on_toggle_wake_word(new_state)
 
+    def add_link_actions(
+        self, pair: Callable[[], None], pause: Callable[[bool], None], is_paused: Callable[[], bool],
+    ) -> None:
+        menu = self.contextMenu()
+        before = menu.actions()[-1]
+        pair_action = QAction("Link Phone…", menu)
+        pause_action = QAction("Pause Link", menu)
+        pair_action.triggered.connect(pair)
+        pause_action.triggered.connect(lambda: pause(not is_paused()))
+
+        def refresh() -> None:
+            paused = is_paused()
+            pause_action.setText("Resume Link" if paused else "Pause Link")
+            pair_action.setEnabled(not paused)
+
+        menu.insertAction(before, pair_action)
+        menu.insertAction(before, pause_action)
+        menu.insertSeparator(before)
+        menu.aboutToShow.connect(refresh)
+
     def _handle_menu_wake_toggle(self, checked: bool) -> None:
         """Handle toggling wake word from context menu."""
         self.set_wake_word_enabled(checked)
@@ -282,4 +305,11 @@ class MiniAlexaTrayIcon(QSystemTrayIcon):
 
     def show_message(self, title: str, message: str, msec: int = 4000) -> None:
         """Display a system notification balloon from the top panel tray icon."""
+        if QThread.currentThread() != self.thread():
+            self._message_requested.emit(title, message, msec)
+            return
+        self._show_message_on_thread(title, message, msec)
+
+    @pyqtSlot(str, str, int)
+    def _show_message_on_thread(self, title: str, message: str, msec: int) -> None:
         self.showMessage(title, message, QSystemTrayIcon.MessageIcon.Information, msec)

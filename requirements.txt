@@ -11,6 +11,9 @@ PyGObject>=3.46.0
 pytesseract>=0.3.10
 Pillow>=10.0.0
 piper-tts>=1.2.0
+cryptography>=45.0.0
+websockets>=15.0
+zeroconf>=0.132.0
 
 # Optional integrations (uncomment if needed)
 # edge-tts>=6.1.0        # Opt-in online neural TTS (disabled by default; enable via config.json)

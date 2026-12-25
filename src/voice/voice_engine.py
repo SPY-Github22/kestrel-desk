@@ -465,6 +465,7 @@ class VoiceEngine:
         self.tts = tts_feedback
 
         self.on_wake_detected = on_wake_detected
+        self.on_wake_claim: Optional[Callable[[float], bool]] = None
         self.on_command_captured = on_command_captured
         self.on_authorized_command = on_authorized_command
         self.on_listening_timeout = on_listening_timeout
@@ -726,7 +727,7 @@ class VoiceEngine:
                     text = res.get("text", "")
                     if self._is_wake_phrase(text):
                         logger.info("Wake word matched from utterance: '%s'", text)
-                        self._trigger_wake()
+                        self._trigger_detected_wake(samples)
                         return None
             elif above_threshold:
                 try:
@@ -744,7 +745,7 @@ class VoiceEngine:
                                     self._partial_wake_streak,
                                 )
                                 self._partial_wake_streak = 0
-                                self._trigger_wake()
+                                self._trigger_detected_wake(samples)
                                 return None
                         else:
                             self._partial_wake_streak = 0
@@ -782,6 +783,15 @@ class VoiceEngine:
             return None
 
         return None
+
+    def _trigger_detected_wake(self, samples: np.ndarray) -> None:
+        if self.on_wake_claim:
+            rms = float(np.sqrt(np.mean(samples.astype(np.float64) ** 2)))
+            if not self.on_wake_claim(rms):
+                if self._wake_recognizer:
+                    self._wake_recognizer.Reset()
+                return
+        self._trigger_wake()
 
     def _trigger_wake(self) -> None:
         """Handle wake-word detection event."""

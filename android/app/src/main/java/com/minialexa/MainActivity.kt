@@ -51,12 +51,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.minialexa.bridge.AlexaRuntime
+import com.minialexa.link.LinkForegroundService
 import com.minialexa.media.SessionListener
 import com.minialexa.notes.LiveNotesScreen
 import com.minialexa.system.ShizukuBridge
 import com.minialexa.vision.AlexaAccessibilityService
 import com.minialexa.voice.AlexaForegroundService
 import com.minialexa.voice.SpeakerSetup
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
 import java.lang.ref.WeakReference
 
 class MainActivity : ComponentActivity() {
@@ -85,7 +88,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         runtime.activity = WeakReference(this)
+        LinkForegroundService.ensureRunning(this)
         resumeTick++
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        runtime.link.userActive()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -188,6 +197,101 @@ class MainActivity : ComponentActivity() {
                 } else {
                     OutlinedButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
                         Text("Enable", maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun LinkSetup(runtime: AlexaRuntime) {
+        val state by runtime.link.state.collectAsState()
+        var invitation by remember { mutableStateOf("") }
+        fun pair(text: String) {
+            runtime.link.pair(text) { runOnUiThread { LinkForegroundService.ensureRunning(this) } }
+        }
+        val scan = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { photo ->
+            if (photo != null) {
+                val scanner = BarcodeScanning.getClient()
+                scanner.process(InputImage.fromBitmap(photo, 0)).addOnCompleteListener { task ->
+                    scanner.close()
+                    val uri = if (task.isSuccessful) task.result.firstNotNullOfOrNull {
+                        it.rawValue?.takeIf { value -> value.startsWith("kestrel://pair?") }
+                    } else null
+                    if (uri == null) runtime.status("No Kestrel pairing QR found. Try a closer photo or paste the invitation.")
+                    else pair(uri)
+                }
+            }
+        }
+        val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+            if (allowed) runCatching { scan.launch(null) }.onFailure { runtime.status("The camera is unavailable.") }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Kestrel Link", style = MaterialTheme.typography.titleMedium)
+                if (Build.VERSION.SDK_INT < 29) {
+                    Text("Device linking requires Android 10 or later.")
+                    return@Column
+                }
+                if (state.detail.isNotEmpty()) Text(state.detail, style = MaterialTheme.typography.bodySmall)
+                for (peer in state.devices) {
+                    var mesh by remember(peer.id, peer.mesh) { mutableStateOf(peer.mesh.orEmpty()) }
+                    var alias by remember(peer.id, peer.name) { mutableStateOf(peer.name) }
+                    var confirmUnpair by remember(peer.id) { mutableStateOf(false) }
+                    val path = state.paths[peer.id]
+                    Text("${peer.name} · " + when {
+                        state.paused -> "Paused"
+                        path != null -> "Connected ($path)"
+                        else -> "Offline"
+                    })
+                    OutlinedTextField(value = mesh, onValueChange = { mesh = it }, label = { Text("Mesh host or IP") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(value = alias, onValueChange = { alias = it.take(64) }, label = { Text("Device name") },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            runtime.link.setMesh(peer, mesh)
+                            runtime.link.rename(peer, alias)
+                        }) { Text("Save device") }
+                        OutlinedButton(onClick = {
+                            if (confirmUnpair) runtime.forgetLinkedDevice(peer) else confirmUnpair = true
+                        }) { Text(if (confirmUnpair) "Confirm unpair" else "Unpair") }
+                    }
+                }
+                if (state.devices.isNotEmpty() || state.paused) {
+                    OutlinedButton(onClick = { runtime.pauseDeviceLink(!state.paused) }) {
+                        Text(if (state.paused) "Resume link" else "Pause link")
+                    }
+                    if (!state.paused && state.devices.size == 1) {
+                        OutlinedButton(onClick = { runtime.submit("Send what I copied to my laptop") }) { Text("Send clipboard") }
+                    }
+                }
+                if (state.devices.isNotEmpty()) {
+                    val controls = mapOf("app opening" to setOf("OPEN_APP"), "screen locking" to setOf("LOCK_SCREEN"),
+                        "clipboard, links and notes" to setOf("CLIPBOARD_PUSH", "LINK_PUSH", "NOTE_PUSH"))
+                    for ((label, group) in controls) {
+                        val enabled = state.capabilities.containsAll(group)
+                        OutlinedButton(onClick = { runtime.link.toggleCapabilities(group) }) {
+                            Text(if (enabled) "Block remote $label" else "Allow remote $label")
+                        }
+                    }
+                    OutlinedButton(onClick = { settings(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) }) {
+                        Text("Battery optimization settings")
+                    }
+                }
+                if (!state.paused) {
+                    OutlinedTextField(value = invitation, onValueChange = { invitation = it.take(2048) },
+                        label = { Text("Pairing invitation") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = invitation.isNotBlank() && !state.pairing, onClick = {
+                            pair(invitation)
+                            invitation = ""
+                        }) { Text("Pair laptop") }
+                        OutlinedButton(enabled = !state.pairing, onClick = {
+                            if (hasPermission(Manifest.permission.CAMERA)) {
+                                runCatching { scan.launch(null) }.onFailure { runtime.status("The camera is unavailable.") }
+                            } else cameraPermission.launch(Manifest.permission.CAMERA)
+                        }) { Text("Scan QR") }
                     }
                 }
             }
@@ -313,6 +417,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 speakerSetup.Content(state.voiceprintPresent, state.speakerLocked)
+                LinkSetup(runtime)
                 SetupStep("Notifications", "Shows reminders and timer alerts when Kestrel Desk is in the background.", notificationsOk) {
                     startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
                 }

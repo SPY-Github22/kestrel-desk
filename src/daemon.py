@@ -42,6 +42,7 @@ from src.core.intent_parser import (
     IntentParser,
     IntentType,
     ParsedIntent,
+    extract_device_target,
     get_capabilities_summary,
     get_sassy_how_are_you_response,
     parse_confirmation_reply,
@@ -161,10 +162,12 @@ class MiniAlexaDaemon:
         use_neural_tts = False
         tts_voice = "en-us+f3"
         wake_word = "hey kestrel"
+        cfg_data = {}
         cfg_path = Path(_PROJECT_ROOT) / "config.json"
         if cfg_path.is_file():
             try:
-                cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+                cfg_data = loaded if isinstance(loaded, dict) else {}
                 disk_high_pct = int(cfg_data.get("telemetry_disk_high_pct", 98))
                 use_neural_tts = bool(cfg_data.get("use_neural_tts", False))
                 default_voice = "en-US-AriaNeural" if use_neural_tts else "en-us+f3"
@@ -209,6 +212,15 @@ class MiniAlexaDaemon:
         self._pending_confirmation: Optional[PendingConfirmation] = None
         self._pending_clarification: Optional[PendingClarification] = None
         self._recent_window_ids: Dict[str, List[str]] = {}
+        self.link = None
+        if cfg_data.get("link_enabled") is True:
+            try:
+                from src.desktop.link_controller import DesktopLinkController
+
+                directory = Path(self.memory.db_path).expanduser().parent / "link"
+                self.link = DesktopLinkController(self, directory, cfg_data)
+            except (ImportError, OSError, ValueError):
+                logger.exception("Could not configure Kestrel Link.")
 
         # Initialize real-time IPC server for Quickshell lockscreen widget
         self.ipc = AlexaIPCServer(
@@ -224,6 +236,10 @@ class MiniAlexaDaemon:
 
         if self.tray:
             self.tray._on_toggle_wake_word = self.set_wake_word_enabled
+            if self.link is not None:
+                self.tray.add_link_actions(
+                    self.link.show_pairing, self.link.set_paused, lambda: self.link is not None and self.link.service.paused,
+                )
 
         # Initialize VoiceEngine with event callbacks
         kwargs = {}
@@ -240,6 +256,8 @@ class MiniAlexaDaemon:
             on_notes_chunk_captured=self.on_notes_chunk_captured,
             **kwargs,
         )
+        if self.link is not None:
+            self.voice_engine.on_wake_claim = self.link.service.should_answer_wake
         if self.memory.get_fact("speaker lock") == "on":
             self.voice_engine.set_speaker_lock(True)
 
@@ -412,6 +430,24 @@ class MiniAlexaDaemon:
         clar_res = self._try_consume_clarification(raw_transcript, speak=True, arm_voice=True)
         if clar_res is not None:
             return clar_res[0]
+
+        if self.link is not None and (linked := self.link.handle(raw_transcript)) is not None:
+            self._notify(linked["message"], CircleState.RESPONDING, local_only=True)
+            if linked.get("confirmation_required"):
+                pending = self.link.confirmation()
+
+                def rearm_link() -> None:
+                    time.sleep(1.3)
+                    while self.link is not None and self.link.confirmation() is pending and self.tts.is_speaking() is True:
+                        time.sleep(0.1)
+                    if pending is not None and self.link is not None and self.link.confirmation() is pending:
+                        self.voice_engine._trigger_wake()
+
+                threading.Thread(target=rearm_link, daemon=True).start()
+            return bool(linked.get("ok"))
+        if self.link is None and extract_device_target(raw_transcript)[0] is not None:
+            self._notify("Kestrel Link is disabled.", CircleState.IDLE, local_only=True)
+            return False
 
         # Support "click there" / "click it" directly using last pointed coordinate
         ctx_click = self.context.resolve_click_target(raw_transcript)
@@ -679,6 +715,16 @@ class MiniAlexaDaemon:
 
     def execute_terminal_command(self, raw_command: str, _routine_depth: int = 0) -> Dict[str, Any]:
         """Execute a text command received over IPC (CLI) and return status payload."""
+        if self.link is not None and (linked := self.link.handle(raw_command, local_cli=True)) is not None:
+            if linked.get("confirmation_required"):
+                with self._confirmation_lock:
+                    self._pending_confirmation = None
+                self._pending_clarification = None
+            return {"status": "ok", **linked}
+        if raw_command.casefold().split(" ", 1)[0] in {"link", "pair"} or (
+            self.link is None and extract_device_target(raw_command)[0] is not None
+        ):
+            return {"status": "error", "message": "Enable Kestrel Link in config.json and restart Kestrel Desk."}
         logger.info("Executing terminal command: '%s'", raw_command)
 
         conf_res = self._try_consume_confirmation(raw_command, speak=True)
@@ -2199,6 +2245,8 @@ class MiniAlexaDaemon:
         self.screen_context_monitor.start()
         self.voice_engine.start_listening()
         self.reminders.start()
+        if self.link is not None:
+            self.link.service.start()
 
     def stop(self) -> None:
         """Stop voice engine listening cleanly."""
@@ -2207,6 +2255,10 @@ class MiniAlexaDaemon:
         if self._notes_session is not None:
             self._stop_notes(speak=False)
         self.ipc.stop()
+        if self.link is not None:
+            self.voice_engine.on_wake_claim = None
+            self.link.service.stop()
+            self.link = None
         self.reminders.stop()
         self.timers.stop()
         self.telemetry.stop()

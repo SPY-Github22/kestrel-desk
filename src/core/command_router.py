@@ -58,6 +58,11 @@ class CommandRouter:
         self._pending = DeferredCommand(prompt, execute, self._clock() + 15)
         return CommandResult(True, prompt, confirmation_required=True)
 
+    def clear_follow_up(self) -> None:
+        with self._lock:
+            self._pending = None
+            self._choice = None
+
     def ask_choice(
         self, question: str, options: list[tuple[str, tuple[str, ...], Callable[[], CommandResult]]],
     ) -> CommandResult:

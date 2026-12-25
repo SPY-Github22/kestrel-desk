@@ -1,8 +1,10 @@
 """Unit tests for MiniAlexaTrayIcon and LockscreenMonitor."""
 
+import threading
 from unittest.mock import MagicMock, patch
 import pytest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import QThread
+from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
 from src.ui.circle_widget import CircleState
 from src.ui.tray_icon import LockscreenMonitor, MiniAlexaTrayIcon
@@ -13,7 +15,7 @@ def qapp():
     """Create a headless offscreen QApplication instance for testing."""
     app = QApplication.instance()
     if app is None:
-        app = QApplication(["-platform", "offscreen"])
+        app = QApplication(["pytest", "-platform", "offscreen"])
     return app
 
 
@@ -111,3 +113,25 @@ def test_tray_icon_menu_and_states(qapp, tmp_path):
     assert tray._wake_word_enabled is True
     assert "Ready" in tray.toolTip()
     assert toggled_states == [True]
+
+
+def test_tray_show_message_marshals_to_qt_thread(qapp, tmp_path):
+    dummy_icon = str(tmp_path / "icon.png")
+    with open(dummy_icon, "wb") as f:
+        f.write(b"")
+
+    tray = MiniAlexaTrayIcon(icon_path=dummy_icon)
+    observed_threads = []
+
+    def fake_show_message(title, message, icon, msec):
+        observed_threads.append((QThread.currentThread(), title, message, icon, msec))
+
+    with patch.object(tray, "showMessage", side_effect=fake_show_message):
+        worker = threading.Thread(target=lambda: tray.show_message("Kestrel Desk Reminder", "Hello", 8000))
+        worker.start()
+        worker.join(timeout=2)
+        qapp.processEvents()
+
+    assert observed_threads == [
+        (tray.thread(), "Kestrel Desk Reminder", "Hello", QSystemTrayIcon.MessageIcon.Information, 8000)
+    ]

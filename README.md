@@ -156,6 +156,25 @@ journalctl --user -u kestrel-desk.service -f
 
 ---
 
+## Kestrel Link
+
+Set `"link_enabled": true` in the desktop `config.json`, install the dependencies for your platform, and restart Kestrel Desk. The desktop uses TCP 8765 for mutually authenticated TLS 1.3 and TCP 8766 for receiving pairing requests. Both ports are configurable together through `link_port`. Use `link_bind` to limit the interfaces that listen. Commands require a paired device.
+
+1. Run `alexa pair` on the computer. Use `alexa pair host <address>` if the phone needs a specific LAN address. If `qrencode` is installed, the CLI also displays the invitation as a QR code.
+2. In Android **Setup → Kestrel Link**, scan the QR code or paste the full invitation. Kestrel Link on Android requires Android 10 or later.
+3. Run `alexa pair pending` and compare the fingerprint with the one shown on the phone. Approve it with `alexa pair approve <fingerprint>`. To pair another computer, repeat the process on that computer.
+4. For cellular or other non-local access, install and connect your private Tailscale or WireGuard network on both devices and enter the computer's **Mesh host or IP** in Android Setup.
+
+Try “On my laptop, open VS Code,” “check my phone battery,” or “when my work laptop comes online, before 7 PM, open VS Code.” Use the name shown in Setup when several paired computers match. Saved routines can assign each step to a device, for example “on my laptop, open VS Code, then on my phone, set a timer for 25 minutes.”
+
+- `alexa link status` shows the desktop's peers and connection paths.
+- `alexa link tasks` shows local pending and recent tasks. From another computer paired with the same phone, use `alexa link tasks on phone` to inspect the phone's queue.
+- Say “cancel queued task 3” or “approve queued task 3.” Sensitive steps ask for fresh confirmation when ready to run.
+- Use `alexa link audit` to inspect action names and outcomes. Clipboard and note content stays out of the audit.
+- Say “Kestrel, lock down link” to suspend linked actions. You can also use `alexa link pause`, the desktop tray, or the phone's foreground notification. Use `alexa link resume` or Android Setup to resume.
+
+Remote actions use a receiver-side allowlist. The desktop `link_actions` config can restrict it further, and Android Setup provides controls for sharing content, opening apps, and locking the screen. Shell commands are local-only. Open Kestrel Desk on the phone before sending its clipboard. “Send my live notes to my laptop” saves a Markdown copy on the receiver. “Continue this on my laptop” shares the last link Kestrel read.
+
 ## Running the Automated Test Suite
 ```bash
 .venv/bin/pytest -v

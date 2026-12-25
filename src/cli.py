@@ -537,6 +537,12 @@ def format_command(args: List[str]) -> str:
     if not args:
         return ""
 
+    from src.core.intent_parser import extract_device_target
+
+    raw = " ".join(args).strip()
+    if extract_device_target(raw)[0] is not None:
+        return raw
+
     first = args[0].lower()
     rest = " ".join(args[1:]).strip()
 
@@ -679,6 +685,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     res = send_ipc_command(command_text)
 
     if res is None:
+        from src.core.intent_parser import extract_device_target
+
+        if argv[0].casefold() in {"pair", "link"} or extract_device_target(command_text)[0] is not None:
+            print("Kestrel Link needs the running Kestrel Desk daemon.", file=sys.stderr)
+            return 1
         res = execute_direct_fallback(command_text)
 
     status = res.get("status", "ok")
@@ -687,6 +698,18 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if status == "ok" and res.get("ok") is not False:
         print(f"\033[1;32m▶ {msg}\033[0m")
+        if uri := res.get("pairing_uri"):
+            import shutil
+            import subprocess
+
+            qrencode = shutil.which("qrencode")
+            try:
+                if qrencode:
+                    subprocess.run([qrencode, "-t", "UTF8"], input=uri, text=True, check=True, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            print(uri)
+            print("After scanning, run `alexa pair pending` to review the request.")
         if res.get("confirmation_required"):
             print("Run `alexa yes` to confirm or `alexa cancel` to cancel.")
         if track and track.get("title"):

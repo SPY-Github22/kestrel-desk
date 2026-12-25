@@ -174,7 +174,15 @@ class AlexaForegroundService : Service() {
                     val followUp = state.confirmation || state.clarification
                     val confirm = followUp && armedConfirmation != state.followUpId
                     if (confirm) armedConfirmation = state.followUpId
-                    val awake = manualWake.getAndSet(false) || confirm || detectWake(wake, frame, wakePhrases)
+                    val manual = manualWake.getAndSet(false)
+                    val detected = !manual && !confirm && detectWake(wake, frame, wakePhrases)
+                    if (detected && !runtime.link.shouldAnswerWake(kotlin.math.sqrt(frame.sumOf {
+                        it.toDouble() * it.toDouble()
+                    } / frame.size))) {
+                        wake?.reset()
+                        continue
+                    }
+                    val awake = manual || confirm || detected
                     if (awake) {
                         recording = true
                         commandEpoch = runtime.currentVoiceEpoch()

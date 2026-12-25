@@ -102,6 +102,66 @@ class IntentType(Enum):
     RECALL_HISTORY = auto()
     HELP = auto()
     UNKNOWN = auto()
+    SEND_CLIPBOARD = auto()
+    RING_DEVICE = auto()
+    LINK_STATUS = auto()
+
+
+_DEVICE_NAMES = {
+    "laptop": "laptop", "pc": "laptop", "computer": "laptop",
+    "phone": "phone", "android": "phone", "mobile": "phone",
+}
+_DEVICE_CLAUSE = r"(?:my\s+)?(?P<device>{names})"
+_PROTECTED_LINK_TEXT = re.compile(r'''"[^"\n]*"|“[^”\n]*”|(?<!\w)'[^'\n]*'(?!\w)|https?://\S+''', re.I)
+_EXPLICIT_LINK_CHAIN = re.compile(r"\s*;\s*|(?:\s*,\s*|\s+)(?:and\s+then|then)\s+", re.I)
+_FREE_TEXT_COMMAND = re.compile(
+    r"^(?:remind\s+me\b|(?:set|add|create|schedule)\s+(?:a\s+)?reminder\b|"
+    r"(?:type|write|dictate|teach|remember|save|define|create)\b)", re.I,
+)
+
+
+def extract_device_target(
+    raw_transcript: str, aliases: Sequence[str] = (),
+) -> tuple[str | None, str]:
+    """Extract an explicit route while preserving original case and command arguments."""
+    names = {**_DEVICE_NAMES, **{name.casefold(): name.casefold() for name in aliases}}
+    pattern = _DEVICE_CLAUSE.format(names="|".join(re.escape(name) for name in sorted(names, key=len, reverse=True)))
+    text = raw_transcript.strip()
+    masked = _PROTECTED_LINK_TEXT.sub(lambda match: "\0" * len(match[0]), text)
+    leading = re.match(rf"^on\s+{pattern}(?:\s*[, :]\s*|\s+)(?=\S)", masked, re.I)
+    if leading:
+        return names[leading["device"].casefold()], text[leading.end():].strip()
+    direct = re.fullmatch(rf"(?:ring|find)\s+{pattern}[.?!]?", masked, re.I)
+    direct = direct or re.fullmatch(rf"is\s+{pattern}\s+(?:connected|linked|online)[.?!]?", masked, re.I)
+    if direct:
+        return names[direct["device"].casefold()], text
+    if battery := re.fullmatch(rf"(?:check\s+|what(?:'s| is)\s+)?{pattern}(?:'s)?\s+battery(?:\s+status)?[.?!]?", masked, re.I):
+        return names[battery["device"].casefold()], "check battery"
+    if lock := re.fullmatch(rf"lock\s+{pattern}[.?!]?", masked, re.I):
+        return names[lock["device"].casefold()], "lock screen"
+    clipboard = re.fullmatch(
+        rf"send\s+(?:what i copied|this link|(?:my|the) clipboard|(?:my|these) live notes|this tab)\s+to\s+{pattern}[.?!]?",
+        masked, re.I,
+    )
+    if clipboard:
+        return names[clipboard["device"].casefold()], text
+    trailing = re.search(rf"\s+on\s+{pattern}[.?!]?$", masked, re.I)
+    if trailing and not _FREE_TEXT_COMMAND.match(masked):
+        return names[trailing["device"].casefold()], text[:trailing.start()].rstrip(" ,")
+    return None, raw_transcript
+
+
+def split_link_steps(text: str) -> list[str]:
+    masked = _PROTECTED_LINK_TEXT.sub(lambda match: "\0" * len(match[0]), text)
+    if _FREE_TEXT_COMMAND.match(masked):
+        return [text]
+    chunks = []
+    start = 0
+    for delimiter in _EXPLICIT_LINK_CHAIN.finditer(masked):
+        chunks.append(text[start:delimiter.start()].strip())
+        start = delimiter.end()
+    chunks.append(text[start:].strip())
+    return chunks
 
 
 @dataclass
@@ -527,6 +587,15 @@ class IntentParser:
         normalized = self.normalize(raw_transcript)
         if not normalized:
             return ParsedIntent(intent=IntentType.UNKNOWN, raw_text=raw_transcript)
+
+        target, command = extract_device_target(raw_transcript)
+        explicit_link = target and command == raw_transcript.strip()
+        if explicit_link and re.match(r"^(?:ring|find)\b", normalized):
+            return ParsedIntent(IntentType.RING_DEVICE, raw_transcript, query=target)
+        if explicit_link and re.match(r"^is\b", normalized):
+            return ParsedIntent(IntentType.LINK_STATUS, raw_transcript, query=target)
+        if explicit_link and re.match(r"^send\b", normalized):
+            return ParsedIntent(IntentType.SEND_CLIPBOARD, raw_transcript, query=target)
 
         if re.fullmatch(r"(?:(?:don ?t|do not) listen to others|only listen to me|ignore other voices)", normalized):
             return ParsedIntent(IntentType.SPEAKER_LOCK_ON, raw_transcript)
