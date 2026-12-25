@@ -85,7 +85,7 @@ Browser tab operations use Chrome or Chromium's native accessibility tree. For a
 - “Open Gmail”, “Open Google Calendar”, and “Open Google Meet” launch their websites in Chrome. Direct shortcuts also cover Drive, Docs, Sheets, LinkedIn, Notion, WhatsApp Web, Discord, Amazon, and Stack Overflow.
 - Copy a Meet code or link, then say “Open Google Meet, paste copied code and join the meeting after turning off mic and cam”. Kestrel checks the active Meet page, opens the lobby, and verifies both devices are off before joining. “Join the meeting” on its own asks for confirmation. [Google Meet screen-reader controls](https://support.google.com/meet/answer/15738543)
 
-Kestrel reads back a target before acting on requests such as “click it”, “open that link”, or “join it”. Say “yes” or “cancel”, or use `alexa yes` or `alexa cancel`. If several reminders, Chrome tabs, or windows match, reply with the title, the time, or “the first one”. Giving the exact number of a reminder cancels it immediately.
+Kestrel reads back a target before acting on requests such as “click it”, “open that link”, or “join it”. Say “yes” or “cancel”, or use `kestrel yes` or `kestrel cancel`. If several reminders, Chrome tabs, or windows match, reply with the title, the time, or “the first one”. Giving the exact number of a reminder cancels it immediately.
 
 ### Owner-only voice commands
 
@@ -101,9 +101,9 @@ Run enrollment yourself from a terminal and read the five displayed phrases in y
 
 Enrollment keeps audio in memory and writes a read-only embedding to `~/.local/share/mini-alexa/owner_voiceprint.npz`, or the corresponding `XDG_DATA_HOME` location. Voiceprints are tied to the selected model.
 
-Say “Only listen to me” to enable the lock and “You can listen to others now” to disable it. With the lock enabled, the second command also requires a matching voice. From the terminal, `alexa "listen to everyone again"` always provides a recovery path. “Stop overall” pauses wake listening for everyone. Resume with the tray toggle or `alexa "turn on"`.
+Say “Only listen to me” to enable the lock and “You can listen to others now” to disable it. With the lock enabled, the second command also requires a matching voice. From the terminal, `kestrel "listen to everyone again"` always provides a recovery path. “Stop overall” pauses wake listening for everyone. Resume with the tray toggle or `kestrel "turn on"`.
 
-The terminal client accepts the same desktop commands, for example `alexa read what I copied` prints the text. Use `alexa yes` or `alexa cancel` within ten seconds of a radio or connection prompt. These changes require the daemon. For a named connection, use the saved Wi-Fi profile name or the paired Bluetooth device name. Use `alexa unmute microphone` to restore voice pickup after muting the default microphone.
+The terminal client accepts the same desktop commands, for example `kestrel read what I copied` prints the text. Use `kestrel yes` or `kestrel cancel` within ten seconds of a radio or connection prompt. These changes require the daemon. For a named connection, use the saved Wi-Fi profile name or the paired Bluetooth device name. Use `kestrel unmute microphone` to restore voice pickup after muting the default microphone.
 
 System audio uses `wpctl`, Wi-Fi uses `nmcli`, Bluetooth uses `bluetoothctl`, and clipboard reading uses `wl-paste` on Wayland or `xclip` on X11. Clipboard voice readback uses `espeak-ng` or `espeak`. Chrome commands use an installed `google-chrome-stable` or `google-chrome` binary.
 
@@ -160,18 +160,18 @@ journalctl --user -u kestrel-desk.service -f
 
 Set `"link_enabled": true` in the desktop `config.json`, install the dependencies for your platform, and restart Kestrel Desk. The desktop uses TCP 8765 for mutually authenticated TLS 1.3 and TCP 8766 for receiving pairing requests. Both ports are configurable together through `link_port`. Use `link_bind` to limit the interfaces that listen. Commands require a paired device.
 
-1. Run `alexa pair` on the computer. Use `alexa pair host <address>` if the phone needs a specific LAN address. If `qrencode` is installed, the CLI also displays the invitation as a QR code.
+1. Run `kestrel pair` on the computer. Use `kestrel pair host <address>` if the phone needs a specific LAN address. If `qrencode` is installed, the CLI also displays the invitation as a QR code.
 2. In Android **Setup → Kestrel Link**, scan the QR code or paste the full invitation. Kestrel Link on Android requires Android 10 or later.
-3. Run `alexa pair pending` and compare the fingerprint with the one shown on the phone. Approve it with `alexa pair approve <fingerprint>`. To pair another computer, repeat the process on that computer.
+3. Run `kestrel pair pending` and compare the fingerprint with the one shown on the phone. Approve it with `kestrel pair approve <fingerprint>`. To pair another computer, repeat the process on that computer.
 4. For cellular or other non-local access, install and connect your private Tailscale or WireGuard network on both devices and enter the computer's **Mesh host or IP** in Android Setup.
 
 Try “On my laptop, open VS Code,” “check my phone battery,” or “when my work laptop comes online, before 7 PM, open VS Code.” Use the name shown in Setup when several paired computers match. Saved routines can assign each step to a device, for example “on my laptop, open VS Code, then on my phone, set a timer for 25 minutes.”
 
-- `alexa link status` shows the desktop's peers and connection paths.
-- `alexa link tasks` shows local pending and recent tasks. From another computer paired with the same phone, use `alexa link tasks on phone` to inspect the phone's queue.
+- `kestrel link status` shows the desktop's peers and connection paths.
+- `kestrel link tasks` shows local pending and recent tasks. From another computer paired with the same phone, use `kestrel link tasks on phone` to inspect the phone's queue.
 - Say “cancel queued task 3” or “approve queued task 3.” Sensitive steps ask for fresh confirmation when ready to run.
-- Use `alexa link audit` to inspect action names and outcomes. Clipboard and note content stays out of the audit.
-- Say “Kestrel, lock down link” to suspend linked actions. You can also use `alexa link pause`, the desktop tray, or the phone's foreground notification. Use `alexa link resume` or Android Setup to resume.
+- Use `kestrel link audit` to inspect action names and outcomes. Clipboard and note content stays out of the audit.
+- Say “Kestrel, lock down link” to suspend linked actions. You can also use `kestrel link pause`, the desktop tray, or the phone's foreground notification. Use `kestrel link resume` or Android Setup to resume.
 
 Remote actions use a receiver-side allowlist. The desktop `link_actions` config can restrict it further, and Android Setup provides controls for sharing content, opening apps, and locking the screen. Shell commands are local-only. Open Kestrel Desk on the phone before sending its clipboard. “Send my live notes to my laptop” saves a Markdown copy on the receiver. “Continue this on my laptop” shares the last link Kestrel read.
 
@@ -182,7 +182,7 @@ Remote actions use a receiver-side allowlist. The desktop `link_actions` config 
 
 ## Live discussion notes
 
-Say “Hey Kestrel, start taking notes” or run `alexa start taking notes`. Kestrel keeps listening through pauses, formats the discussion into Markdown, and stops on “Hey Kestrel, stop taking notes” or `alexa stop taking notes`. Topics, decisions, questions, and action items are extracted locally.
+Say “Hey Kestrel, start taking notes” or run `kestrel start taking notes`. Kestrel keeps listening through pauses, formats the discussion into Markdown, and stops on “Hey Kestrel, stop taking notes” or `kestrel stop taking notes`. Topics, decisions, questions, and action items are extracted locally.
 
 The saved file is in `~/Documents/AlexaNotes`. The editor shows a separate live preview and catches up when its window is focused. If Kestrel exits mid-session, the hidden `.live_discussion_*.md` file contains the last committed notes. Note text stays out of spoken status messages and the shared overlay feed.
 

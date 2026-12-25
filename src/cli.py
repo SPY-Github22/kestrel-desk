@@ -612,57 +612,57 @@ def format_command(args: List[str]) -> str:
 def print_help() -> None:
     """Display playback and desktop command examples."""
     print(
-        """\033[1;36mAlexa Spotify Terminal Controller\033[0m
+        """\033[1;36mKestrel Desk Terminal Controller\033[0m
 Control Spotify playback and search songs directly from the terminal.
 
 \033[1;33mUSAGE:\033[0m
-  alexa <command> [arguments...]
+  kestrel <command> [arguments...]
 
 \033[1;33mPLAYBACK COMMANDS:\033[0m
-  \033[1;32malexa play <song>\033[0m           Search and play a song (e.g. \033[3m'alexa play muskaane jhoothi hain'\033[0m)
-  \033[1;32malexa artist <artist>\033[0m       Play top tracks of an artist (e.g. \033[3m'alexa artist arijit singh'\033[0m)
-  \033[1;32malexa playlist <name>\033[0m       Play a public or personal playlist
-  \033[1;32malexa random [genre]\033[0m        Play random curated mix (hindi / english / auto)
+  \033[1;32mkestrel play <song>\033[0m           Search and play a song (e.g. \033[3m'kestrel play muskaane jhoothi hain'\033[0m)
+  \033[1;32mkestrel artist <artist>\033[0m       Play top tracks of an artist (e.g. \033[3m'kestrel artist arijit singh'\033[0m)
+  \033[1;32mkestrel playlist <name>\033[0m       Play a public or personal playlist
+  \033[1;32mkestrel random [genre]\033[0m        Play random curated mix (hindi / english / auto)
 
 \033[1;33mCONTROLS:\033[0m
-  \033[1;32malexa pause\033[0m                 Pause playback
-  \033[1;32malexa resume\033[0m                Resume playback
-  \033[1;32malexa next\033[0m                  Skip to next track
-  \033[1;32malexa prev\033[0m                  Go back to previous track
-  \033[1;32malexa current\033[0m               Show currently playing song info
-  \033[1;32malexa vol <0-100|+10|-10>\033[0m  Adjust or set volume level
+  \033[1;32mkestrel pause\033[0m                 Pause playback
+  \033[1;32mkestrel resume\033[0m                Resume playback
+  \033[1;32mkestrel next\033[0m                  Skip to next track
+  \033[1;32mkestrel prev\033[0m                  Go back to previous track
+  \033[1;32mkestrel current\033[0m               Show currently playing song info
+  \033[1;32mkestrel vol <0-100|+10|-10>\033[0m  Adjust or set volume level
 
 \033[1;33mDESKTOP COMMANDS:\033[0m
-  alexa system volume
-  alexa set system volume to 45 percent
-  alexa mute microphone
-  alexa wi-fi status
-  alexa turn off wi-fi                 Confirm separately with 'alexa yes'
-  alexa connect wi-fi to Home Office   Use a saved NetworkManager profile
-  alexa connect bluetooth Pixel Buds   Use a paired device
-  alexa read what I copied
-  alexa look up what I copied
-  alexa start taking notes
-  alexa stop taking notes
-  alexa open example.com in chrome
-  alexa "where is my mouse"
-  alexa "summarize my screen"
-  alexa "what did I have open before this"
-  alexa "open that link"
-  alexa "check redirects for https://bit.ly/example"
-  alexa "remind me tomorrow at 9 am to check the build"
-  alexa "what are my reminders"
-  alexa "open google meet"
-  alexa "listen to everyone again"
-  alexa switch to the YouTube tab in chrome
-  alexa where can I close my current Chrome tab
-  alexa list my tabs in chrome
+  kestrel system volume
+  kestrel set system volume to 45 percent
+  kestrel mute microphone
+  kestrel wi-fi status
+  kestrel turn off wi-fi                 Confirm separately with 'kestrel yes'
+  kestrel connect wi-fi to Home Office   Use a saved NetworkManager profile
+  kestrel connect bluetooth Pixel Buds   Use a paired device
+  kestrel read what I copied
+  kestrel look up what I copied
+  kestrel start taking notes
+  kestrel stop taking notes
+  kestrel open example.com in chrome
+  kestrel "where is my mouse"
+  kestrel "summarize my screen"
+  kestrel "what did I have open before this"
+  kestrel "open that link"
+  kestrel "check redirects for https://bit.ly/example"
+  kestrel "remind me tomorrow at 9 am to check the build"
+  kestrel "what are my reminders"
+  kestrel "open google meet"
+  kestrel "listen to everyone again"
+  kestrel switch to the YouTube tab in chrome
+  kestrel where can I close my current Chrome tab
+  kestrel list my tabs in chrome
 
 \033[1;33mEXAMPLES:\033[0m
-  alexa play starboy
-  alexa koi gaana baja do
-  alexa vol 80
-  alexa current
+  kestrel play starboy
+  kestrel koi gaana baja do
+  kestrel vol 80
+  kestrel current
 """
     )
 
@@ -709,9 +709,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             except (OSError, subprocess.SubprocessError):
                 pass
             print(uri)
-            print("After scanning, run `alexa pair pending` to review the request.")
+            print("After scanning, run `kestrel pair pending` to review the request.")
         if res.get("confirmation_required"):
-            print("Run `alexa yes` to confirm or `alexa cancel` to cancel.")
+            print("Run `kestrel yes` to confirm or `kestrel cancel` to cancel.")
         if track and track.get("title"):
             title = track.get("title")
             artist = track.get("artist") or "Unknown Artist"

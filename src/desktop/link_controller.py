@@ -427,11 +427,11 @@ class DesktopLinkController:
                 peer = self.service.pending_pairing()
                 if peer is None:
                     return result(False, "No device is waiting for pairing approval.")
-                return result(True, f"{peer.name} is waiting. Compare this fingerprint with the phone, then run:\nalexa pair approve {peer.fingerprint}")
+                return result(True, f"{peer.name} is waiting. Compare this fingerprint with the phone, then run:\nkestrel pair approve {peer.fingerprint}")
             if verb in {"", "host"}:
                 invitation = self.service.create_pairing_session(host=arguments.strip() or None)
                 return result(True, "Scan this invitation with Kestrel Desk. It expires in two minutes.", pairing_uri=invitation.uri())
-            return result(False, "Use alexa pair, alexa pair pending, or alexa pair approve <fingerprint>.")
+            return result(False, "Use kestrel pair, kestrel pair pending, or kestrel pair approve <fingerprint>.")
         match verb:
             case "pause" | "resume":
                 self.set_paused(verb == "pause")
@@ -443,7 +443,7 @@ class DesktopLinkController:
             case "rename":
                 device, separator, alias = arguments.partition(" as ")
                 if not separator or not 1 <= len(alias.strip()) <= 64 or not alias.isprintable():
-                    return result(False, "Use alexa link rename <device> as <name>.")
+                    return result(False, "Use kestrel link rename <device> as <name>.")
                 peer = self.service.resolve(device)
                 self.service.store.rename_peer(peer.device_id, alias.strip())
                 return result(True, f"Device renamed to {alias.strip()}.")
@@ -456,7 +456,7 @@ class DesktopLinkController:
                 if separator and re.fullmatch(r"[0-9]{1,10}", number):
                     peer = self.service.resolve(target)
                     return self.service.remote_tasks(peer, int(number)) or result(False, f"{peer.name} is offline.")
-                return result(False, "Use alexa link cancel <number> on <device>.")
+                return result(False, "Use kestrel link cancel <number> on <device>.")
             case "audit":
                 names = {peer.device_id: peer.name for peer in self.service.store.peers()}
                 return result(True, "\n".join(
@@ -469,7 +469,7 @@ class DesktopLinkController:
                     return result(True, "Kestrel Link is paused.")
                 devices = self.service.status()
                 return result(True, "\n".join(f"{item['name']}: {item['path'] or 'Offline'}" for item in devices) or "No devices paired.")
-        return result(False, "Use alexa link status, pause, resume, unpair, rename, tasks, cancel, or audit.")
+        return result(False, "Use kestrel link status, pause, resume, unpair, rename, tasks, cancel, or audit.")
 
     def _remote_tasks(self, peer: Peer) -> dict:
         reply = self.service.remote_tasks(peer)

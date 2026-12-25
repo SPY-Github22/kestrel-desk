@@ -162,7 +162,7 @@ def test_main_cli_help(capsys):
     ret = main(["--help"])
     assert ret == 0
     captured = capsys.readouterr().out
-    assert "Alexa Spotify Terminal Controller" in captured
+    assert "Kestrel Desk Terminal Controller" in captured
 
 
 def test_main_cli_ipc_execution(capsys):
@@ -321,7 +321,7 @@ def test_cli_prints_exact_confirmation_command(capsys):
     response = {"status": "ok", "message": "Confirm closing the Chrome tab YouTube?", "confirmation_required": True}
     with patch("src.cli.send_ipc_command", return_value=response):
         assert main(["close", "the", "YouTube", "tab", "in", "Chrome"]) == 0
-    assert "Run `alexa yes` to confirm" in capsys.readouterr().out
+    assert "Run `kestrel yes` to confirm" in capsys.readouterr().out
 
 
 def test_offline_browser_guidance_allowed_but_close_requires_daemon():
